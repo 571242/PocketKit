@@ -1,7 +1,6 @@
 package cn.xianhua.pocketkit.proxy;
 
 import android.app.Activity;
-import android.content.Context;
 import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -11,14 +10,13 @@ import android.os.Handler;
 import android.os.Looper;
 import android.view.Gravity;
 import android.view.View;
-import android.widget.CompoundButton;
 import android.widget.LinearLayout;
 import android.widget.Switch;
 import android.widget.TextView;
 import cn.xianhua.pocketkit.ToolUi;
 
 /**
- * Compact quick-control card embedded in MainActivity home page.
+ * 嵌入主页面的紧凑型代理快捷控制卡片，支持一键开关、模式切换、实时吞吐概览与测速台直达。
  */
 public final class ProxyQuickPanel extends LinearLayout implements ProxyState.StateListener {
     public static final int REQ_VPN_PERMISSION = 2048;
@@ -53,7 +51,7 @@ public final class ProxyQuickPanel extends LinearLayout implements ProxyState.St
         setBackground(ToolUi.fill(surface, dp(20), Color.TRANSPARENT, 0));
         setFocusable(true);
 
-        // Header Row: Status Indicator + IP + Switch
+        // 顶部状态栏：呼吸灯 + 模式/节点状态 + 出口 IP + 主开关
         LinearLayout headerRow = new LinearLayout(activity);
         headerRow.setOrientation(HORIZONTAL);
         headerRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -70,12 +68,14 @@ public final class ProxyQuickPanel extends LinearLayout implements ProxyState.St
         statusText.setTextColor(ink);
         statusText.setTextSize(15);
         statusText.setTypeface(null, Typeface.BOLD);
+        statusText.setSingleLine(true);
         statusText.setText(ProxyState.get().getMode().label + " · 未连接");
         titleCol.addView(statusText);
 
         ipText = new TextView(activity);
         ipText.setTextColor(muted);
         ipText.setTextSize(12);
+        ipText.setSingleLine(true);
         ipText.setText("出口 IP: 未检测 (点击检测)");
         ipText.setOnClickListener(v -> OutboundIpDetector.refresh());
         titleCol.addView(ipText);
@@ -90,14 +90,14 @@ public final class ProxyQuickPanel extends LinearLayout implements ProxyState.St
         headerRow.addView(toggleSwitch, new LinearLayout.LayoutParams(-2, -2));
         addView(headerRow);
 
-        // Divider
+        // 分割线
         View div = new View(activity);
         div.setBackgroundColor(Color.argb(20, 128, 128, 128));
         LinearLayout.LayoutParams divLp = new LinearLayout.LayoutParams(-1, dp(1));
         divLp.setMargins(0, dp(10), 0, dp(10));
         addView(div, divLp);
 
-        // Mode Row + Traffic Info
+        // 中部行：模式切换胶囊 + 测速台快捷胶囊 + 实时速度/流量
         LinearLayout middleRow = new LinearLayout(activity);
         middleRow.setOrientation(HORIZONTAL);
         middleRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -116,17 +116,35 @@ public final class ProxyQuickPanel extends LinearLayout implements ProxyState.St
         modePill.addView(btnDirect);
         middleRow.addView(modePill);
 
+        // 直达专业测速台胶囊按钮
+        TextView btnSpeedTab = new TextView(activity);
+        btnSpeedTab.setText("测速台");
+        btnSpeedTab.setTextSize(11.5f);
+        btnSpeedTab.setTypeface(null, Typeface.BOLD);
+        btnSpeedTab.setTextColor(accent);
+        btnSpeedTab.setPadding(dp(9), dp(5), dp(9), dp(5));
+        btnSpeedTab.setBackground(ToolUi.ripple(activity, Color.argb(22, Color.red(accent), Color.green(accent), Color.blue(accent)), dp(10), Color.TRANSPARENT, 0));
+        btnSpeedTab.setOnClickListener(v -> {
+            Intent intent = new Intent(activity, ProxyActivity.class)
+                    .putExtra("tool_id", "P01")
+                    .putExtra("initial_tab", 1);
+            activity.startActivity(intent);
+        });
+        LinearLayout.LayoutParams speedBtnLp = new LinearLayout.LayoutParams(-2, -2);
+        speedBtnLp.setMargins(dp(8), 0, 0, 0);
+        middleRow.addView(btnSpeedTab, speedBtnLp);
+
         View spacer = new View(activity);
         middleRow.addView(spacer, new LinearLayout.LayoutParams(0, 0, 1));
 
-        // Speed & Data
+        // 实时吞吐与本次流量
         LinearLayout statsCol = new LinearLayout(activity);
         statsCol.setOrientation(VERTICAL);
         statsCol.setGravity(Gravity.END);
 
         speedText = new TextView(activity);
         speedText.setTextColor(accent);
-        speedText.setTextSize(12);
+        speedText.setTextSize(11.5f);
         speedText.setTypeface(null, Typeface.BOLD);
         speedText.setText("↑ 0 B/s  ↓ 0 B/s");
         statsCol.addView(speedText);
@@ -134,15 +152,15 @@ public final class ProxyQuickPanel extends LinearLayout implements ProxyState.St
         totalText = new TextView(activity);
         totalText.setTextColor(muted);
         totalText.setTextSize(11);
-        totalText.setText("本次运行: 0 MB · 点击管理 >");
+        totalText.setText("累计: 0 MB · 管理 >");
         statsCol.addView(totalText);
 
         middleRow.addView(statsCol);
         addView(middleRow);
 
-        // Open detail activity on click
+        // 整卡点击进入代理与测速工作台
         setOnClickListener(v -> {
-            Intent intent = new Intent(activity, ProxyActivity.class);
+            Intent intent = new Intent(activity, ProxyActivity.class).putExtra("tool_id", "P01");
             activity.startActivity(intent);
         });
 
@@ -153,11 +171,9 @@ public final class ProxyQuickPanel extends LinearLayout implements ProxyState.St
         TextView tv = new TextView(activity);
         tv.setText(text);
         tv.setTextSize(12);
-        tv.setPadding(dp(10), dp(4), dp(10), dp(4));
+        tv.setPadding(dp(9), dp(4), dp(9), dp(4));
         tv.setGravity(Gravity.CENTER);
-        tv.setOnClickListener(v -> {
-            ProxyState.get().setMode(targetMode, activity);
-        });
+        tv.setOnClickListener(v -> ProxyState.get().setMode(targetMode, activity));
         return tv;
     }
 
@@ -176,15 +192,15 @@ public final class ProxyQuickPanel extends LinearLayout implements ProxyState.St
         int color;
         switch (status) {
             case CONNECTED:
-                color = Color.parseColor("#10B981"); // emerald green
+                color = Color.parseColor("#10B981");
                 break;
             case CONNECTING:
             case DISCONNECTING:
-                color = Color.parseColor("#F59E0B"); // amber
+                color = Color.parseColor("#F59E0B");
                 break;
             case DISCONNECTED:
             default:
-                color = Color.parseColor("#9CA3AF"); // neutral gray
+                color = Color.parseColor("#9CA3AF");
                 break;
         }
         GradientDrawable shape = new GradientDrawable();
@@ -255,7 +271,7 @@ public final class ProxyQuickPanel extends LinearLayout implements ProxyState.St
     public void onTrafficUpdated(long uploadSpeedBps, long downloadSpeedBps, long totalUpload, long totalDownload) {
         handler.post(() -> {
             speedText.setText("↑ " + ProxyState.formatSpeed(uploadSpeedBps) + "  ↓ " + ProxyState.formatSpeed(downloadSpeedBps));
-            totalText.setText("本次运行: " + ProxyState.formatBytes(totalUpload + totalDownload) + " · 节点管理 >");
+            totalText.setText("累计: " + ProxyState.formatBytes(totalUpload + totalDownload) + " · 管理 >");
         });
     }
 

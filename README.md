@@ -4,6 +4,12 @@
 
 仓库：<https://github.com/571242/PocketKit>。更新检查也在应用内「全部 → 右上角 ⋯」里，仓库地址可以改。
 
+## MT 管理器、代理测速与开发者工具 0.14.0
+
+文件管理器换成 MT 风格双窗，带进压缩包免解压、APK 透视、Myers 差异对比、十六进制/代码编辑器等一整套离线工具；网络侧补齐全协议 HTTP 204 并发测速、纯 Canvas 实时仪表盘、双路出口诊断与局域网/端口诊断仪，另新增开发者编码工作台与密钥/链接净化两组工具。在线阅读中心不在本版内。
+
+安装包：[0.14.0 APK](https://github.com/571242/PocketKit/releases/download/v0.14.0/PocketKit-0.14.0.apk)，校验和：[SHA256](https://github.com/571242/PocketKit/releases/download/v0.14.0/PocketKit-0.14.0.apk.sha256)（`647de09ed3da67a48ba6cbe8db80483f466cd118a95472c9d66efe6223365ed4`）。签名与 0.13.7 一致，覆盖安装即可。用法与边界见 [0.14.0 说明](docs/release-0.14.0.md)。
+
 ## 全能提取 0.13.7
 
 沿用 0.13.6 的代理与订阅功能，不包含在线阅读中心；原有本地文档预览不变。安装包：[0.13.7 APK](https://github.com/571242/PocketKit/releases/download/v0.13.7/PocketKit-0.13.7.apk)，校验和：[SHA256](https://github.com/571242/PocketKit/releases/download/v0.13.7/PocketKit-0.13.7.apk.sha256)（`2bcb9e50d1d4fc69a37471f06c4974ceefeeb73bbaf6985be8d6fb5a4718e8a5`）。

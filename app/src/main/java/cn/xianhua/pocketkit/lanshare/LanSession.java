@@ -203,7 +203,7 @@ public final class LanSession {
     /**
      * 启动会话。会抛出让界面直接显示的失败原因。
      *
-     * @param receiverTree 用户选定的 SAF 接收目录；为 null 时不允许上传（只会是启动方的 bug）。
+     * @param receiverTree 用户选定的 SAF 接收目录；为 null 时进入「仅发送/文字互传模式」，拒绝浏览器上传并明确提示。
      */
     public static void start(Context context, String bindAddress, String pageHtml, Uri receiverTree)
             throws IOException {
@@ -215,7 +215,9 @@ public final class LanSession {
         }
         try {
             String token = newToken();
-            SafStore store = new SafStore(context.getContentResolver(), receiverTree);
+            LanServer.Store store = receiverTree != null
+                    ? new SafStore(context.getContentResolver(), receiverTree)
+                    : new SendOnlyStore();
             LanServer created = new LanServer(token, store, pageHtml, LanSession::notifyEvent,
                     java.net.InetAddress.getByName(bindAddress), 0, 4L * 1024 * 1024 * 1024);
             created.start();
@@ -235,6 +237,19 @@ public final class LanSession {
                     : ex.getMessage());
             throw ex instanceof IOException ? (IOException) ex : new IOException(ex);
         }
+    }
+
+    /** 仅发送模式存储实现：允许浏览器下载手机共享文件与文字互传，但不允许写入手机存储。 */
+    private static final class SendOnlyStore implements LanServer.Store {
+        @Override public java.util.Set<String> existingNames() { return java.util.Collections.emptySet(); }
+        @Override public LanServer.Sink create(String uniqueName, long expectedBytes) throws IOException {
+            throw new IOException("当前手机端为「仅发送模式」，未授权接收目录，请先在手机端选择接收目录并重启共享");
+        }
+        @Override public List<LanServer.SharedFile> uploaded() { return java.util.Collections.emptyList(); }
+        @Override public InputStream open(LanServer.SharedFile file) throws IOException {
+            throw new IOException("当前未开启接收目录");
+        }
+        @Override public boolean delete(LanServer.SharedFile file) { return false; }
     }
 
     /** 停止并释放端口。可重复调用。 */

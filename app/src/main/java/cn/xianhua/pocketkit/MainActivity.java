@@ -334,5 +334,26 @@ public final class MainActivity extends BaseToolActivity {
             }
         }
     }
-    @Override protected void onResume() { super.onResume(); if (results != null) reload(); }
+    private void syncUserLists() {
+        if (prefs == null) return;
+        Set<String> nextPinned = new HashSet<>();
+        for (String id : prefs.getStringSet("pinned", Collections.emptySet())) nextPinned.add(ToolCatalog.canonicalId(id));
+        List<String> nextRecent = new ArrayList<>();
+        for (String id : prefs.getString("recent", "").split(",")) {
+            String canonical = ToolCatalog.canonicalId(id);
+            if (!canonical.isEmpty() && !nextRecent.contains(canonical)) nextRecent.add(canonical);
+        }
+        boolean changed = !Objects.equals(pinned, nextPinned) || !Objects.equals(recent, nextRecent);
+        pinned = nextPinned;
+        recent.clear();
+        recent.addAll(nextRecent);
+        if (changed) render();
+    }
+    @Override protected void onResume() {
+        super.onResume();
+        if (results != null) {
+            if (tools.isEmpty()) reload();
+            else syncUserLists();
+        }
+    }
 }

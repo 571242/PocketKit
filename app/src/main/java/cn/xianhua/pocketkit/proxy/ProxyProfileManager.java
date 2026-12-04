@@ -2,9 +2,6 @@ package cn.xianhua.pocketkit.proxy;
 
 import android.content.Context;
 import android.content.SharedPreferences;
-import android.net.ConnectivityManager;
-import android.net.Network;
-import android.net.NetworkCapabilities;
 import android.util.Log;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -60,6 +57,12 @@ public final class ProxyProfileManager {
         public int nodeCount;
         public long lastUpdated;
         public boolean enabled;
+        /** 机场套餐已用字节（upload + download），未知为 -1。 */
+        public long usedBytes = -1;
+        /** 机场套餐总字节，未知为 -1。 */
+        public long totalBytes = -1;
+        /** 机场套餐到期秒级时间戳，未知为 0。 */
+        public long expireEpochSec = 0;
 
         public Subscription(String id, String name, String url) {
             this.id = id == null || id.isEmpty() ? UUID.randomUUID().toString() : id;
@@ -79,6 +82,9 @@ public final class ProxyProfileManager {
                 obj.put("nodeCount", nodeCount);
                 obj.put("lastUpdated", lastUpdated);
                 obj.put("enabled", enabled);
+                if (usedBytes >= 0) obj.put("usedBytes", usedBytes);
+                if (totalBytes > 0) obj.put("totalBytes", totalBytes);
+                if (expireEpochSec > 0) obj.put("expireEpochSec", expireEpochSec);
                 return obj;
             } catch (Exception e) {
                 return new JSONObject();
@@ -94,6 +100,9 @@ public final class ProxyProfileManager {
             s.nodeCount = obj.optInt("nodeCount", 0);
             s.lastUpdated = obj.optLong("lastUpdated", 0);
             s.enabled = obj.optBoolean("enabled", true);
+            s.usedBytes = obj.optLong("usedBytes", -1);
+            s.totalBytes = obj.optLong("totalBytes", -1);
+            s.expireEpochSec = obj.optLong("expireEpochSec", 0);
             return s;
         }
     }
@@ -105,7 +114,9 @@ public final class ProxyProfileManager {
         public final int port;
         public final String subId;
         public final String subName;
-        public int delayMs = -1; // -1: untested, 0: testing, >0: delay in ms
+        public int delayMs = -1; // -1: 未测试, 0: 测试中, >0: 延迟毫秒, -2: 失败/超时
+        public int jitterMs = -1; // >=0: 抖动毫秒
+        public String delayMode = ""; // "http204" 或 "tcp"
 
         /** Complete sing-box outbound JSON (no tag); null when the node was rejected. */
         public final String outboundJson;
@@ -142,6 +153,8 @@ public final class ProxyProfileManager {
                 obj.put("subId", subId);
                 obj.put("subName", subName);
                 obj.put("delayMs", delayMs);
+                if (jitterMs >= 0) obj.put("jitterMs", jitterMs);
+                if (delayMode != null && !delayMode.isEmpty()) obj.put("delayMode", delayMode);
                 if (outboundJson != null) obj.put("outbound", outboundJson);
                 if (rejectReason != null) obj.put("rejectReason", rejectReason);
                 return obj;
@@ -162,6 +175,8 @@ public final class ProxyProfileManager {
                     obj.isNull("rejectReason") ? null : obj.optString("rejectReason", null)
             );
             n.delayMs = obj.optInt("delayMs", -1);
+            n.jitterMs = obj.optInt("jitterMs", -1);
+            n.delayMode = obj.optString("delayMode", "");
             return n;
         }
     }
@@ -319,15 +334,144 @@ public final class ProxyProfileManager {
 
     /** Latency results are cosmetic: re-read the pool so a concurrent subscription refresh is not overwritten. */
     public void updateNodeDelay(String name, int delayMs) {
+        updateNodeDelay(name, delayMs, -1, "");
+    }
+
+    public void updateNodeDelay(String name, int delayMs, int jitterMs, String mode) {
         synchronized (DB_LOCK) {
             SharedPreferences sp = prefs();
             List<Node> stored = readNodes(sp);
             for (Node n : stored) {
-                if (n.name.equals(name)) n.delayMs = delayMs;
+                if (n.name.equals(name)) {
+                    n.delayMs = delayMs;
+                    n.jitterMs = jitterMs;
+                    n.delayMode = mode == null ? "" : mode;
+                }
             }
             write(sp, readSubscriptions(sp), stored);
             nodes.clear();
             nodes.addAll(stored);
+        }
+    }
+
+    /** 批量落盘更新多节点的延迟与抖动（一次 JSON 序列化写回，消除并发测速时的磁盘 I/O 抖动）。 */
+    public void updateNodeDelays(java.util.Map<String, int[]> delayAndJitter, String mode) {
+        if (delayAndJitter == null || delayAndJitter.isEmpty()) return;
+        synchronized (DB_LOCK) {
+            SharedPreferences sp = prefs();
+            List<Node> stored = readNodes(sp);
+            String label = mode == null ? "" : mode;
+            for (Node n : stored) {
+                int[] pair = delayAndJitter.get(n.name);
+                if (pair != null && pair.length >= 1) {
+                    n.delayMs = pair[0];
+                    n.jitterMs = pair.length >= 2 ? pair[1] : -1;
+                    n.delayMode = label;
+                }
+            }
+            write(sp, readSubscriptions(sp), stored);
+            nodes.clear();
+            nodes.addAll(stored);
+        }
+    }
+
+    /** 编辑订阅名称与内容地址；名称变更时同步更新其名下节点的来源标签。 */
+    public boolean updateSubscription(String subId, String newName, String newUrl) {
+        if (subId == null || subId.isEmpty() || newUrl == null || newUrl.trim().isEmpty()) {
+            lastError = "订阅地址不能为空";
+            return false;
+        }
+        synchronized (DB_LOCK) {
+            SharedPreferences sp = prefs();
+            List<Subscription> subs = readSubscriptions(sp);
+            Subscription found = null;
+            for (Subscription s : subs) {
+                if (subId.equals(s.id)) {
+                    found = s;
+                    break;
+                }
+            }
+            if (found == null) {
+                lastError = "未找到对应订阅";
+                return false;
+            }
+            String cleanName = (newName == null || newName.trim().isEmpty()) ? found.name : newName.trim();
+            found.name = cleanName;
+            found.url = newUrl.trim();
+            List<Node> stored = readNodes(sp);
+            List<Node> updatedNodes = new ArrayList<>(stored.size());
+            for (Node n : stored) {
+                if (subId.equals(n.subId) && !cleanName.equals(n.subName)) {
+                    Node copy = new Node(n.name, n.type, n.server, n.port, n.subId, cleanName, n.outboundJson, n.rejectReason);
+                    copy.delayMs = n.delayMs;
+                    copy.jitterMs = n.jitterMs;
+                    copy.delayMode = n.delayMode;
+                    updatedNodes.add(copy);
+                } else {
+                    updatedNodes.add(n);
+                }
+            }
+            write(sp, subs, updatedNodes);
+            subscriptions.clear();
+            subscriptions.addAll(subs);
+            nodes.clear();
+            nodes.addAll(retainActiveNodes(subs, updatedNodes));
+            lastError = null;
+            return true;
+        }
+    }
+
+    /** 切换订阅的启用/停用状态（停用的订阅保留配置，但在工作台节点列表中可被过滤隐藏）。 */
+    public void setSubscriptionEnabled(String subId, boolean enabled) {
+        if (subId == null || subId.isEmpty()) return;
+        synchronized (DB_LOCK) {
+            SharedPreferences sp = prefs();
+            List<Subscription> subs = readSubscriptions(sp);
+            for (Subscription s : subs) {
+                if (subId.equals(s.id)) s.enabled = enabled;
+            }
+            List<Node> stored = readNodes(sp);
+            write(sp, subs, stored);
+            subscriptions.clear();
+            subscriptions.addAll(subs);
+            nodes.clear();
+            nodes.addAll(retainActiveNodes(subs, stored));
+        }
+    }
+
+    /** 返回所属订阅处于启用状态的节点（含无订阅归属的手动节点）。 */
+    public List<Node> getEnabledNodes() {
+        synchronized (DB_LOCK) {
+            if (!loaded) load();
+            Set<String> disabled = new HashSet<>();
+            for (Subscription s : subscriptions) {
+                if (!s.enabled) disabled.add(s.id);
+            }
+            if (disabled.isEmpty()) return new ArrayList<>(nodes);
+            List<Node> active = new ArrayList<>();
+            for (Node n : nodes) {
+                if (n.subId == null || n.subId.isEmpty() || !disabled.contains(n.subId)) active.add(n);
+            }
+            return active;
+        }
+    }
+
+    /** 删除单个节点；若某订阅因此清空，同步刷新其节点计数。 */
+    public void removeNodeByName(String nodeName) {
+        if (nodeName == null || nodeName.isEmpty()) return;
+        synchronized (DB_LOCK) {
+            SharedPreferences sp = prefs();
+            List<Subscription> subs = readSubscriptions(sp);
+            List<Node> stored = readNodes(sp);
+            Iterator<Node> it = stored.iterator();
+            while (it.hasNext()) {
+                if (nodeName.equals(it.next().name)) it.remove();
+            }
+            write(sp, subs, stored);
+            subscriptions.clear();
+            subscriptions.addAll(subs);
+            nodes.clear();
+            nodes.addAll(retainActiveNodes(subs, stored));
         }
     }
 
@@ -411,18 +555,23 @@ public final class ProxyProfileManager {
      * Bounded, validated HTTP(S) fetch: 5 redirects, capped body size, gzip/deflate, always released.
      */
     public static String fetchHttpContent(String targetUrl) throws IOException {
-        return fetchHttpContent(targetUrl, USER_AGENT, null, false, false);
+        return fetchHttpContent(targetUrl, USER_AGENT, null, false, false, null);
     }
 
-    private static String fetchHttpContent(String targetUrl, String userAgent, Network network,
-                                           boolean direct, boolean subscription) throws IOException {
+    private static final class UserInfoMeta {
+        long usedBytes = -1;
+        long totalBytes = -1;
+        long expireEpochSec = 0;
+    }
+
+    private static String fetchHttpContent(String targetUrl, String userAgent, Object directNetwork,
+                                           boolean direct, boolean subscription, UserInfoMeta metaOut) throws IOException {
         String currentUrl = validateUrl(targetUrl);
         for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
             HttpURLConnection conn = null;
             try {
                 URL url = new URL(currentUrl);
-                conn = (HttpURLConnection) (network != null ? network.openConnection(url, Proxy.NO_PROXY)
-                        : direct ? url.openConnection(Proxy.NO_PROXY) : url.openConnection());
+                conn = openHttpConnection(url, directNetwork, direct);
                 conn.setInstanceFollowRedirects(false);
                 conn.setRequestProperty("User-Agent", userAgent);
                 conn.setRequestProperty("Accept", "*/*");
@@ -449,12 +598,63 @@ public final class ProxyProfileManager {
                     if (subscription) throw new SubscriptionHttpException(status);
                     throw new IOException("HTTP " + status);
                 }
+                if (subscription && metaOut != null) {
+                    parseSubscriptionUserInfo(conn, metaOut);
+                }
                 return subscription ? readSubscriptionBody(conn) : readBody(conn);
             } finally {
                 if (conn != null) conn.disconnect();
             }
         }
         throw new IOException("跳转次数超过 " + MAX_REDIRECTS);
+    }
+
+    /** 解析机场标准的 Subscription-Userinfo 响应头（upload=...; download=...; total=...; expire=...）。 */
+    private static void parseSubscriptionUserInfo(HttpURLConnection conn, UserInfoMeta out) {
+        try {
+            String raw = null;
+            java.util.Map<String, List<String>> headers = conn.getHeaderFields();
+            if (headers != null) {
+                for (java.util.Map.Entry<String, List<String>> e : headers.entrySet()) {
+                    if (e.getKey() != null && "subscription-userinfo".equalsIgnoreCase(e.getKey())
+                            && e.getValue() != null && !e.getValue().isEmpty()) {
+                        raw = e.getValue().get(0);
+                        break;
+                    }
+                }
+            }
+            if (raw == null || raw.isEmpty()) return;
+            long up = -1, down = -1, total = -1, expire = 0;
+            for (String part : raw.split(";")) {
+                int eq = part.indexOf('=');
+                if (eq <= 0) continue;
+                String k = part.substring(0, eq).trim().toLowerCase(Locale.ROOT);
+                String v = part.substring(eq + 1).trim();
+                int dot = v.indexOf('.');
+                if (dot >= 0) v = v.substring(0, dot);
+                if (v.isEmpty()) continue;
+                long num = Long.parseLong(v);
+                if ("upload".equals(k)) up = Math.max(0, num);
+                else if ("download".equals(k)) down = Math.max(0, num);
+                else if ("total".equals(k)) total = num;
+                else if ("expire".equals(k)) expire = Math.max(0, num);
+            }
+            if (up >= 0 || down >= 0) out.usedBytes = Math.max(0, up) + Math.max(0, down);
+            if (total > 0) out.totalBytes = total;
+            if (expire > 0) out.expireEpochSec = expire;
+        } catch (RuntimeException ignored) { }
+    }
+
+    private static HttpURLConnection openHttpConnection(URL url, Object directNetwork, boolean direct) throws IOException {
+        if (directNetwork != null) {
+            try {
+                Object opened = directNetwork.getClass()
+                        .getMethod("openConnection", URL.class, Proxy.class)
+                        .invoke(directNetwork, url, Proxy.NO_PROXY);
+                if (opened instanceof HttpURLConnection) return (HttpURLConnection) opened;
+            } catch (ReflectiveOperationException | RuntimeException ignored) { }
+        }
+        return (HttpURLConnection) (direct ? url.openConnection(Proxy.NO_PROXY) : url.openConnection());
     }
 
     private static final class SubscriptionHttpException extends IOException {
@@ -466,34 +666,51 @@ public final class ProxyProfileManager {
         ResponseTooLargeException() { super("响应超过 " + (MAX_RESPONSE_BYTES / 1024 / 1024) + "MB 上限"); }
     }
 
-    private String fetchSubscriptionContent(String targetUrl, String userAgent) throws IOException {
+    private String fetchSubscriptionContent(String targetUrl, String userAgent, UserInfoMeta metaOut) throws IOException {
         try {
-            return fetchHttpContent(targetUrl, userAgent, null, false, true);
+            return fetchHttpContent(targetUrl, userAgent, null, false, true, metaOut);
         } catch (IOException error) {
             if (!(error instanceof SocketException) && !(error instanceof SocketTimeoutException)
                     && !(error instanceof UnknownHostException) && !(error instanceof EOFException)) throw error;
-            return fetchHttpContent(targetUrl, userAgent, findDirectNetwork(), true, true);
+            return fetchHttpContent(targetUrl, userAgent, findDirectNetwork(), true, true, metaOut);
         }
     }
 
-    private Network findDirectNetwork() {
+    /**
+     * 通过反射查找具备 NET_CAPABILITY_INTERNET(12) 与 NET_CAPABILITY_NOT_VPN(15) 的底层物理网络，
+     * 使无 android.jar 的离线自测（subscription-selftest.py）无需额外网络桩类即可直接编译运行。
+     */
+    private Object findDirectNetwork() {
         try {
-            ConnectivityManager manager = context.getSystemService(ConnectivityManager.class);
+            Class<?> cmClass = Class.forName("android.net.ConnectivityManager");
+            Object manager = context.getClass().getMethod("getSystemService", Class.class).invoke(context, cmClass);
             if (manager == null) return null;
-            Network active = manager.getActiveNetwork();
-            if (isDirectNetwork(manager, active)) return active;
-            for (Network network : manager.getAllNetworks()) {
-                if (isDirectNetwork(manager, network)) return network;
+            Object active = cmClass.getMethod("getActiveNetwork").invoke(manager);
+            if (isDirectNetworkReflective(cmClass, manager, active)) return active;
+            Object[] all = (Object[]) cmClass.getMethod("getAllNetworks").invoke(manager);
+            if (all != null) {
+                for (Object network : all) {
+                    if (isDirectNetworkReflective(cmClass, manager, network)) return network;
+                }
             }
-        } catch (RuntimeException ignored) { }
+        } catch (Throwable ignored) { }
         return null;
     }
 
-    private static boolean isDirectNetwork(ConnectivityManager manager, Network network) {
+    private static boolean isDirectNetworkReflective(Class<?> cmClass, Object manager, Object network) {
         if (network == null) return false;
-        NetworkCapabilities caps = manager.getNetworkCapabilities(network);
-        return caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
-                && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
+        try {
+            Class<?> netClass = Class.forName("android.net.Network");
+            Object caps = cmClass.getMethod("getNetworkCapabilities", netClass).invoke(manager, network);
+            if (caps == null) return false;
+            java.lang.reflect.Method hasCap = caps.getClass().getMethod("hasCapability", int.class);
+            // NetworkCapabilities.NET_CAPABILITY_INTERNET = 12, NET_CAPABILITY_NOT_VPN = 15
+            boolean hasInternet = Boolean.TRUE.equals(hasCap.invoke(caps, 12));
+            boolean notVpn = Boolean.TRUE.equals(hasCap.invoke(caps, 15));
+            return hasInternet && notVpn;
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     private static byte[] readBounded(InputStream in) throws IOException {
@@ -592,18 +809,20 @@ public final class ProxyProfileManager {
         }
         String input = sub.url.trim();
         List<Node> parsed = null;
+        UserInfoMeta bestMeta = null;
         if (input.regionMatches(true, 0, "http://", 0, 7)
                 || input.regionMatches(true, 0, "https://", 0, 8)) {
             IOException failure = null;
             int bestCount = -1;
             for (String userAgent : SUBSCRIPTION_AGENTS) {
                 try {
-                    String content = fetchSubscriptionContent(input, userAgent);
+                    UserInfoMeta candidateMeta = new UserInfoMeta();
+                    String content = fetchSubscriptionContent(input, userAgent, candidateMeta);
                     List<Node> candidate = parseContentToNodes(content, sub.id, sub.name);
                     int count = 0;
                     for (Node node : candidate) if (node.usable()) count++;
-                    if (count > bestCount) { parsed = candidate; bestCount = count; }
-                    if (count > 0 && count == candidate.size()) { parsed = candidate; break; }
+                    if (count > bestCount) { parsed = candidate; bestCount = count; bestMeta = candidateMeta; }
+                    if (count > 0 && count == candidate.size()) { parsed = candidate; bestMeta = candidateMeta; break; }
                 } catch (IOException error) {
                     failure = error;
                     if (!(error instanceof SubscriptionHttpException)) break;
@@ -651,10 +870,28 @@ public final class ProxyProfileManager {
             }
 
             List<Node> stored = retainActiveNodes(subs, readNodes(sp));
+            // 同订阅刷新时若节点标识与地址未变，保留最近一次实测延迟
+            for (Node freshNode : usable) {
+                for (Node oldNode : stored) {
+                    if (sub.id.equals(oldNode.subId) && freshNode.name.equals(oldNode.name)
+                            && freshNode.server.equals(oldNode.server) && freshNode.port == oldNode.port
+                            && oldNode.delayMs > 0) {
+                        freshNode.delayMs = oldNode.delayMs;
+                        freshNode.jitterMs = oldNode.jitterMs;
+                        freshNode.delayMode = oldNode.delayMode;
+                        break;
+                    }
+                }
+            }
             List<Node> merged = mergeForSubscription(stored, sub.id, usable);
 
             target.nodeCount = usable.size();
             target.lastUpdated = System.currentTimeMillis();
+            if (bestMeta != null) {
+                if (bestMeta.usedBytes >= 0) target.usedBytes = bestMeta.usedBytes;
+                if (bestMeta.totalBytes > 0) target.totalBytes = bestMeta.totalBytes;
+                if (bestMeta.expireEpochSec > 0) target.expireEpochSec = bestMeta.expireEpochSec;
+            }
             write(sp, subs, merged);
 
             subscriptions.clear();
@@ -664,6 +901,9 @@ public final class ProxyProfileManager {
 
             sub.nodeCount = target.nodeCount;
             sub.lastUpdated = target.lastUpdated;
+            sub.usedBytes = target.usedBytes;
+            sub.totalBytes = target.totalBytes;
+            sub.expireEpochSec = target.expireEpochSec;
         }
         lastError = usable.size() < parsed.size()
                 ? "「" + sub.name + "」部分节点被拒绝: " + (usable.size()) + "/" + parsed.size() + " 可用"

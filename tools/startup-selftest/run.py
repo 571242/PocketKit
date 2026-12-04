@@ -14,6 +14,6 @@ with tempfile.TemporaryDirectory(prefix='registry-host-',dir=scratch) as directo
  base=pathlib.Path(directory);sources=[]
  for name,source in stubs.items():
   path=base/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_text(source,encoding='utf-8');sources.append(str(path))
- sources += [str(root/'app/src/main/java/cn/xianhua/pocketkit/ToolRegistry.java'),str(root/'tools/startup-selftest/RegistryInitializationTest.java')]
+ sources += [str(root/'app/src/main/java/cn/xianhua/pocketkit/ToolCatalog.java'),str(root/'app/src/main/java/cn/xianhua/pocketkit/ToolRegistry.java'),str(root/'tools/startup-selftest/RegistryInitializationTest.java')]
  subprocess.run([str(jdk/'javac.exe'),'-encoding','UTF-8','-d',str(base),*sources],check=True,cwd=root)
  subprocess.run([str(jdk/'java.exe'),'-Dfile.encoding=UTF-8','-cp',str(base),'cn.xianhua.pocketkit.RegistryInitializationTest'],check=True,cwd=root)

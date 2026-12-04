@@ -37,6 +37,7 @@ public final class ProxyState {
     private volatile Mode mode = Mode.RULE;
     private volatile String selectedProxy = "未选择节点", outboundIp = "未检测", outboundLocation = "", lastError = "";
     private volatile long uploadSpeedBps, downloadSpeedBps, totalUpload, totalDownload;
+    private volatile long connectedSinceMs, peakUploadBps, peakDownloadBps;
     private ProxyState() { }
     public static ProxyState get() { return INSTANCE; }
     public synchronized void init(Context context) {
@@ -86,12 +87,19 @@ public final class ProxyState {
     public long getDownloadSpeedBps() { return downloadSpeedBps; }
     public long getTotalUpload() { return totalUpload; }
     public long getTotalDownload() { return totalDownload; }
+    public long getConnectedSinceMs() { return connectedSinceMs; }
+    public long getPeakUploadBps() { return peakUploadBps; }
+    public long getPeakDownloadBps() { return peakDownloadBps; }
     public synchronized void setStatus(Status value) {
         if (status == value) return;
         status = value;
         connectionVersion.incrementAndGet();
-        if (value == Status.DISCONNECTED) {
+        if (value == Status.CONNECTED) {
+            connectedSinceMs = System.currentTimeMillis();
+        } else if (value == Status.DISCONNECTED) {
+            connectedSinceMs = 0;
             uploadSpeedBps = downloadSpeedBps = 0;
+            peakUploadBps = peakDownloadBps = 0;
             updateOutboundIp("未连接", "");
             emit(l -> l.onTrafficUpdated(0, 0, totalUpload, totalDownload));
         }
@@ -124,6 +132,8 @@ public final class ProxyState {
     }
     public synchronized void updateTraffic(long up, long down, long deltaUp, long deltaDown) {
         uploadSpeedBps = Math.max(0, up); downloadSpeedBps = Math.max(0, down);
+        if (uploadSpeedBps > peakUploadBps) peakUploadBps = uploadSpeedBps;
+        if (downloadSpeedBps > peakDownloadBps) peakDownloadBps = downloadSpeedBps;
         totalUpload += Math.max(0, deltaUp); totalDownload += Math.max(0, deltaDown);
         long sent = totalUpload, received = totalDownload;
         emit(l -> l.onTrafficUpdated(Math.max(0, up), Math.max(0, down), sent, received));
@@ -142,8 +152,14 @@ public final class ProxyState {
     }
     public static String formatBytes(long bytes) {
         if (bytes <= 0) return "0 MB";
+        if (bytes < 1024) return bytes + " B";
         if (bytes < 1024 * 1024) return String.format(java.util.Locale.ROOT, "%.1f KB", bytes / 1024.0);
         if (bytes < 1024L * 1024 * 1024) return String.format(java.util.Locale.ROOT, "%.1f MB", bytes / (1024.0 * 1024.0));
         return String.format(java.util.Locale.ROOT, "%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0));
+    }
+    public static String formatDuration(long durationMs) {
+        long sec = Math.max(0L, durationMs / 1000L);
+        long h = sec / 3600L, m = (sec % 3600L) / 60L, s = sec % 60L;
+        return String.format(java.util.Locale.ROOT, "%02d:%02d:%02d", h, m, s);
     }
 }

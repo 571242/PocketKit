@@ -3,13 +3,29 @@ package cn.xianhua.pocketkit.proxy;
 import android.app.*;
 import android.app.Notification;
 import android.content.*;
+import android.net.ConnectivityManager;
+import android.net.LinkAddress;
+import android.net.LinkProperties;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.NetworkRequest;
+import android.net.RouteInfo;
 import android.net.VpnService;
 import android.os.*;
+import android.system.OsConstants;
 import android.widget.Toast;
 import cn.xianhua.pocketkit.R;
 import cn.xianhua.pocketkit.update.UpdateManager;
 import io.nekohasekai.libbox.*;
 import java.io.File;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -23,10 +39,36 @@ public final class PocketVpnService extends VpnService {
     private static final String ACTION_RELOAD = "cn.xianhua.pocketkit.proxy.RELOAD";
     /** Silent cloud-rule check while the tunnel stays up; the timer dies with the service. */
     private static final long RULES_CHECK_INTERVAL_MS = TimeUnit.MINUTES.toMillis(15);
+    /** 主内核额外注册用于并发 HTTP 204 测速的候选出站上限，避免超大订阅拖慢主连接启动。 */
+    private static final int MAX_POOL_PROBES = 120;
+
     private static boolean coreInitialized;
     private static final Object CORE_LOCK = new Object();
     private static final AtomicInteger SERVICE_EPOCH = new AtomicInteger();
     private static PocketVpnService coreOwner;
+
+    /** 主 VPN 运行中或临时测速内核暴露的本机 Clash API 句柄（仅限 127.0.0.1，一次性随机秘钥）。 */
+    public static final class ProbeSession {
+        public final int port;
+        public final String secret;
+        private final Map<String, String> nameToTag;
+
+        ProbeSession(int port, String secret, Map<String, String> nameToTag) {
+            this.port = port;
+            this.secret = secret == null ? "" : secret;
+            this.nameToTag = nameToTag == null ? Collections.emptyMap() : new LinkedHashMap<>(nameToTag);
+        }
+
+        public String tagFor(String nodeName) {
+            return nodeName == null ? null : nameToTag.get(nodeName);
+        }
+    }
+
+    private static ProbeSession activeProbeSession;
+    private static CommandServer tempProbeCore;
+    private static HeadlessProbePlatform tempProbePlatform;
+    private static ProbeSession tempProbeSession;
+
     private int serviceEpoch;
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
@@ -54,6 +96,123 @@ public final class PocketVpnService extends VpnService {
         ProxyState.Status status = ProxyState.get().getStatus();
         if (status == ProxyState.Status.CONNECTED || status == ProxyState.Status.CONNECTING) {
             context.startService(new Intent(context, PocketVpnService.class).setAction(ACTION_RELOAD));
+        }
+    }
+
+    /** 若主 VPN 已运行且注册了候选出站，直接复用其 Clash API 进行不中断主连接的 HTTP 204 测速。 */
+    public static ProbeSession getActiveProbeSession(List<ProxyProfileManager.Node> nodes) {
+        synchronized (CORE_LOCK) {
+            if (coreOwner == null || !coreOwner.running || activeProbeSession == null) return null;
+            if (nodes == null || nodes.isEmpty()) return activeProbeSession;
+            for (ProxyProfileManager.Node n : nodes) {
+                if (n != null && activeProbeSession.tagFor(n.name) != null) return activeProbeSession;
+            }
+            return null;
+        }
+    }
+
+    /** VPN 未连接时按需启动无 TUN 的本机环回 sing-box 实例，供全协议（含 Hysteria2 QUIC）真连接测速，用完即毁。 */
+    public static ProbeSession startTempProbeSession(Context context, Map<String, String> outbounds,
+                                                     Map<String, String> nameToTag) {
+        if (context == null || outbounds == null || outbounds.isEmpty() || nameToTag == null) return null;
+        synchronized (CORE_LOCK) {
+            if (coreOwner != null && coreOwner.running) return null;
+            stopTempProbeSessionLocked();
+            try {
+                Context appCtx = context.getApplicationContext();
+                initializeCore(appCtx);
+
+                // 过滤并校验待测出站，避免单条坏配置导致整批测速内核无法启动
+                Map<String, String> validOutbounds = new LinkedHashMap<>();
+                Map<String, String> validNameToTag = new LinkedHashMap<>();
+                int port = findFreeLoopbackPort();
+                if (port <= 0) return null;
+                String secret = UUID.randomUUID().toString();
+
+                int count = 0;
+                for (Map.Entry<String, String> e : outbounds.entrySet()) {
+                    if (count >= MAX_POOL_PROBES) break;
+                    validOutbounds.put(e.getKey(), e.getValue());
+                    count++;
+                }
+
+                String config = ProxyConfig.buildUrlTestConfig(validOutbounds, port, secret);
+                try {
+                    Libbox.checkConfig(config);
+                } catch (Exception | LinkageError batchError) {
+                    // 整批校验失败时降级为逐条过滤，剔除坏节点保留其余可用节点
+                    validOutbounds.clear();
+                    count = 0;
+                    for (Map.Entry<String, String> e : outbounds.entrySet()) {
+                        if (count >= MAX_POOL_PROBES) break;
+                        Map<String, String> single = Collections.singletonMap(e.getKey(), e.getValue());
+                        try {
+                            Libbox.checkConfig(ProxyConfig.buildUrlTestConfig(single, port, secret));
+                            validOutbounds.put(e.getKey(), e.getValue());
+                            count++;
+                        } catch (Exception | LinkageError ignored) { }
+                    }
+                    if (validOutbounds.isEmpty()) return null;
+                    config = ProxyConfig.buildUrlTestConfig(validOutbounds, port, secret);
+                    Libbox.checkConfig(config);
+                }
+
+                for (Map.Entry<String, String> e : nameToTag.entrySet()) {
+                    if (validOutbounds.containsKey(e.getValue())) {
+                        validNameToTag.put(e.getKey(), e.getValue());
+                    }
+                }
+                if (validNameToTag.isEmpty()) return null;
+
+                HeadlessProbePlatform headless = new HeadlessProbePlatform(appCtx);
+                CommandServer server = new CommandServer(new CommandServerHandler() {
+                    public int connectSSHAgent() { return -1; }
+                    public SystemProxyStatus getSystemProxyStatus() { return new SystemProxyStatus(); }
+                    public void serviceReload() { }
+                    public void serviceStop() { }
+                    public void setSystemProxyEnabled(boolean enabled) { throw new UnsupportedOperationException(); }
+                    public void triggerNativeCrash() { throw new UnsupportedOperationException(); }
+                    public void writeDebugMessage(String message) { }
+                }, headless);
+                server.start();
+                server.startOrReloadService(config, new OverrideOptions());
+
+                tempProbePlatform = headless;
+                tempProbeCore = server;
+                tempProbeSession = new ProbeSession(port, secret, validNameToTag);
+                return tempProbeSession;
+            } catch (Exception | LinkageError ignored) {
+                stopTempProbeSessionLocked();
+                return null;
+            }
+        }
+    }
+
+    /** 立即关闭并释放无 TUN 临时测速内核。 */
+    public static void stopTempProbeSession() {
+        synchronized (CORE_LOCK) {
+            stopTempProbeSessionLocked();
+        }
+    }
+
+    private static void stopTempProbeSessionLocked() {
+        tempProbeSession = null;
+        if (tempProbeCore != null) {
+            try { tempProbeCore.closeService(); } catch (Exception | LinkageError ignored) { }
+            try { tempProbeCore.close(); } catch (Exception | LinkageError ignored) { }
+            tempProbeCore = null;
+        }
+        if (tempProbePlatform != null) {
+            tempProbePlatform.close();
+            tempProbePlatform = null;
+        }
+    }
+
+    private static int findFreeLoopbackPort() {
+        try (ServerSocket socket = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
+            return socket.getLocalPort();
+        } catch (Exception ignored) {
+            return 19090;
         }
     }
 
@@ -96,7 +255,9 @@ public final class PocketVpnService extends VpnService {
                 main.postDelayed(() -> {
                     if (!destroyed && !stopping && !running
                             && ProxyState.get().getStatus() != ProxyState.Status.CONNECTING) {
-                        startCore(serviceEpoch, lastStartId);
+                        int reToken = generation.incrementAndGet();
+                        ProxyState.get().setStatus(ProxyState.Status.CONNECTING);
+                        worker.execute(() -> startCore(reToken, lastStartId));
                     }
                 }, 400);
             }
@@ -121,6 +282,7 @@ public final class PocketVpnService extends VpnService {
     private void startCore(int token, int startId) {
         synchronized (CORE_LOCK) {
             if (token != generation.get()) return;
+            stopTempProbeSessionLocked();
             if (coreOwner != null && coreOwner != this) coreOwner.closeCore();
             startCoreLocked(token, startId);
         }
@@ -130,13 +292,55 @@ public final class PocketVpnService extends VpnService {
         if (token != generation.get()) return;
         ProxyState.Mode requestedMode = ProxyState.get().getMode();
         String requestedProxy = ProxyState.get().getSelectedProxy();
+        String clashSecret = UUID.randomUUID().toString();
+        Map<String, String> nameToTag = new LinkedHashMap<>();
         String config;
         try {
             ProxyProfileManager profiles = new ProxyProfileManager(this);
-            config = profiles.buildRuntimeConfig(requestedProxy, requestedMode, UUID.randomUUID().toString(),
-                    new ProxyRulesStore(this).load());
+            ProxyRules rules = new ProxyRulesStore(this).load();
             initializeCore(this);
-            Libbox.checkConfig(config);
+
+            // 优先将可用节点池一并注册到 Clash API，以便 VPN 连接时并发测速无需中断主连接
+            String baseConfig = profiles.buildRuntimeConfig(requestedProxy, requestedMode, clashSecret, rules);
+            Map<String, String> extraOutbounds = new LinkedHashMap<>();
+            Map<String, String> candidateNameToTag = new LinkedHashMap<>();
+            String chosenOutbound = null;
+            int probeIdx = 0;
+            for (ProxyProfileManager.Node node : profiles.getNodes()) {
+                if (node == null || !node.usable()) continue;
+                if (requestedMode != ProxyState.Mode.DIRECT && node.name.equals(requestedProxy) && chosenOutbound == null) {
+                    chosenOutbound = node.outboundJson;
+                    candidateNameToTag.put(node.name, "proxy");
+                } else if (probeIdx < MAX_POOL_PROBES) {
+                    String tag = "probe_" + (probeIdx++);
+                    extraOutbounds.put(tag, node.outboundJson);
+                    candidateNameToTag.put(node.name, tag);
+                }
+            }
+
+            if (!extraOutbounds.isEmpty() && (requestedMode == ProxyState.Mode.DIRECT || chosenOutbound != null)) {
+                String pooledConfig = ProxyConfig.buildRuntimeConfigWithPool(
+                        requestedMode == ProxyState.Mode.DIRECT ? null : chosenOutbound,
+                        extraOutbounds, requestedMode.coreValue, clashSecret, rules);
+                try {
+                    Libbox.checkConfig(pooledConfig);
+                    config = pooledConfig;
+                    nameToTag.putAll(candidateNameToTag);
+                } catch (Exception | LinkageError poolError) {
+                    // 候选池含异常节点时自动回退至纯净主配置，绝不阻断主隧道启动
+                    Libbox.checkConfig(baseConfig);
+                    config = baseConfig;
+                    if (requestedMode != ProxyState.Mode.DIRECT && chosenOutbound != null) {
+                        nameToTag.put(requestedProxy, "proxy");
+                    }
+                }
+            } else {
+                Libbox.checkConfig(baseConfig);
+                config = baseConfig;
+                if (requestedMode != ProxyState.Mode.DIRECT && chosenOutbound != null) {
+                    nameToTag.put(requestedProxy, "proxy");
+                }
+            }
         } catch (Exception | LinkageError error) {
             if (token != generation.get()) return;
             if (running) {
@@ -172,6 +376,7 @@ public final class PocketVpnService extends VpnService {
             if (token != generation.get()) { closeCore(); return; }
             activeMode = requestedMode;
             activeProxy = requestedProxy;
+            activeProbeSession = nameToTag.isEmpty() ? null : new ProbeSession(9090, clashSecret, nameToTag);
             running = true;
             main.post(() -> {
                 if (token != generation.get()) return;
@@ -281,6 +486,7 @@ public final class PocketVpnService extends VpnService {
     }
     private void closeCore() {
         running = false;
+        activeProbeSession = null;
         main.removeCallbacks(rulesCheck);
         if (stats != null) { try { stats.disconnect(); } catch (Exception ignored) { } stats = null; }
         // libbox owns a duplicated descriptor; both native and Java TUN handles must close.
@@ -344,7 +550,8 @@ public final class PocketVpnService extends VpnService {
     }
 
     private Notification notification(String text) {
-        PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, ProxyActivity.class), PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        Intent openIntent = new Intent(this, ProxyActivity.class).putExtra("tool_id", "P01");
+        PendingIntent open = PendingIntent.getActivity(this, 0, openIntent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         PendingIntent stop = PendingIntent.getService(this, 1, new Intent(this, PocketVpnService.class).setAction(ACTION_STOP), PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         return new Notification.Builder(this, CHANNEL_ID).setContentTitle("拾用 · " + ProxyState.get().getMode().label)
                 .setContentText(text).setSmallIcon(R.drawable.ic_stat_pocketkit)
@@ -356,5 +563,144 @@ public final class PocketVpnService extends VpnService {
         ProxyState state = ProxyState.get();
         String text = state.getSelectedProxy() + " · " + state.getMode().label + " ↑ " + ProxyState.formatSpeed(state.getUploadSpeedBps()) + " ↓ " + ProxyState.formatSpeed(state.getDownloadSpeedBps());
         getSystemService(NotificationManager.class).notify(NOTIFICATION_ID, notification(text));
+    }
+
+    /** 无 TUN 环回测速专用轻量平台桥接，仅上报物理网卡拓扑，绝不接管系统流量。 */
+    private static final class HeadlessProbePlatform implements PlatformInterface {
+        private final ConnectivityManager connectivity;
+        private volatile InterfaceUpdateListener listener;
+        private ConnectivityManager.NetworkCallback callback;
+
+        HeadlessProbePlatform(Context context) {
+            this.connectivity = context.getSystemService(ConnectivityManager.class);
+        }
+
+        public boolean usePlatformAutoDetectInterfaceControl() { return false; }
+        public void autoDetectInterfaceControl(int fd) { }
+        public int openTun(TunOptions options) throws Exception { throw new UnsupportedOperationException("Probe session has no TUN"); }
+        public boolean useProcFS() { return false; }
+        public ConnectionOwner findConnectionOwner(int protocol, String src, int srcPort, String dst, int dstPort) {
+            throw new UnsupportedOperationException();
+        }
+
+        public synchronized void startDefaultInterfaceMonitor(InterfaceUpdateListener update) {
+            listener = update;
+            if (connectivity == null) return;
+            if (callback == null) {
+                callback = new ConnectivityManager.NetworkCallback() {
+                    public void onAvailable(Network network) { refreshDefault(); }
+                    public void onLost(Network network) { refreshDefault(); }
+                    public void onLinkPropertiesChanged(Network network, LinkProperties links) { refreshDefault(); }
+                };
+                try {
+                    connectivity.registerNetworkCallback(new NetworkRequest.Builder()
+                            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build(), callback);
+                } catch (RuntimeException ignored) { callback = null; }
+            }
+            refreshDefault();
+        }
+
+        private void refreshDefault() {
+            InterfaceUpdateListener update = listener;
+            if (update == null || connectivity == null) return;
+            Network chosen = null;
+            Network active = connectivity.getActiveNetwork();
+            if (usable(active)) chosen = active;
+            if (chosen == null) {
+                for (Network net : connectivity.getAllNetworks()) {
+                    if (usable(net)) { chosen = net; break; }
+                }
+            }
+            if (chosen == null) { update.updateDefaultInterface("", -1, false, false); return; }
+            LinkProperties links = connectivity.getLinkProperties(chosen);
+            NetworkCapabilities caps = connectivity.getNetworkCapabilities(chosen);
+            if (links == null || links.getInterfaceName() == null || caps == null) return;
+            try {
+                java.net.NetworkInterface ni = java.net.NetworkInterface.getByName(links.getInterfaceName());
+                if (ni != null) {
+                    update.updateDefaultInterface(ni.getName(), ni.getIndex(),
+                            !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED), false);
+                }
+            } catch (Exception ignored) { }
+        }
+
+        private boolean usable(Network network) {
+            if (network == null || connectivity == null) return false;
+            NetworkCapabilities caps = connectivity.getNetworkCapabilities(network);
+            return caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                    && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
+        }
+
+        public synchronized void closeDefaultInterfaceMonitor(InterfaceUpdateListener ignored) {
+            listener = null;
+            if (callback != null && connectivity != null) {
+                ConnectivityManager.NetworkCallback prev = callback;
+                callback = null;
+                try { connectivity.unregisterNetworkCallback(prev); } catch (RuntimeException ignoredErr) { }
+            }
+        }
+
+        void close() { closeDefaultInterfaceMonitor(null); }
+
+        public NetworkInterfaceIterator getInterfaces() throws Exception {
+            List<io.nekohasekai.libbox.NetworkInterface> result = new ArrayList<>();
+            if (connectivity != null) {
+                for (Network network : connectivity.getAllNetworks()) {
+                    if (!usable(network)) continue;
+                    LinkProperties links = connectivity.getLinkProperties(network);
+                    NetworkCapabilities caps = connectivity.getNetworkCapabilities(network);
+                    if (links == null || links.getInterfaceName() == null || caps == null) continue;
+                    java.net.NetworkInterface nativeIf = java.net.NetworkInterface.getByName(links.getInterfaceName());
+                    if (nativeIf == null) continue;
+                    io.nekohasekai.libbox.NetworkInterface item = new io.nekohasekai.libbox.NetworkInterface();
+                    item.setName(nativeIf.getName());
+                    item.setIndex(nativeIf.getIndex());
+                    item.setMTU(nativeIf.getMTU());
+                    int flags = OsConstants.IFF_UP | OsConstants.IFF_RUNNING;
+                    if (nativeIf.isLoopback()) flags |= OsConstants.IFF_LOOPBACK;
+                    if (nativeIf.isPointToPoint()) flags |= OsConstants.IFF_POINTOPOINT;
+                    if (nativeIf.supportsMulticast()) flags |= OsConstants.IFF_MULTICAST;
+                    item.setFlags(flags);
+                    item.setType(caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ? Libbox.InterfaceTypeWIFI
+                            : caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ? Libbox.InterfaceTypeCellular
+                            : caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ? Libbox.InterfaceTypeEthernet : Libbox.InterfaceTypeOther);
+                    item.setMetered(!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED));
+                    List<String> addresses = new ArrayList<>(), dns = new ArrayList<>(), gateways = new ArrayList<>();
+                    for (LinkAddress address : links.getLinkAddresses()) addresses.add(address.toString());
+                    for (java.net.InetAddress address : links.getDnsServers()) dns.add(address.getHostAddress());
+                    for (RouteInfo route : links.getRoutes()) if (route.isDefaultRoute() && route.getGateway() != null) gateways.add(route.getGateway().getHostAddress());
+                    item.setAddresses(ProxyPlatform.strings(addresses));
+                    item.setDNSServer(ProxyPlatform.strings(dns));
+                    item.setGateway(ProxyPlatform.strings(gateways));
+                    result.add(item);
+                }
+            }
+            Iterator<io.nekohasekai.libbox.NetworkInterface> it = result.iterator();
+            return new NetworkInterfaceIterator() {
+                public boolean hasNext() { return it.hasNext(); }
+                public io.nekohasekai.libbox.NetworkInterface next() { return it.next(); }
+            };
+        }
+
+        public boolean underNetworkExtension() { return false; }
+        public boolean includeAllNetworks() { return false; }
+        public LocalDNSTransport localDNSTransport() { return null; }
+        public void clearDNSCache() { }
+        public WIFIState readWIFIState() { return null; }
+        public void registerMyInterface(String name) { }
+        public void sendNotification(io.nekohasekai.libbox.Notification notification) { }
+        public void cancelNotification(String id, int type) { }
+        public void startNeighborMonitor(NeighborUpdateListener listener) { }
+        public void closeNeighborMonitor(NeighborUpdateListener listener) { }
+        public boolean usePlatformShell() { return false; }
+        public boolean usePlatformBridge() { return false; }
+        public void checkPlatformShell() { throw new UnsupportedOperationException(); }
+        public ShellSession openShellSession(PlatformUser user, String cmd, StringIterator env, String term, int rows, int cols) { throw new UnsupportedOperationException(); }
+        public String readSystemSSHHostKey() { throw new UnsupportedOperationException(); }
+        public String lookupSFTPServer() { throw new UnsupportedOperationException(); }
+        public PlatformUser lookupUser(String name) { throw new UnsupportedOperationException(); }
+        public String tailscaleHostname() { return "PocketKit"; }
+        public BridgeSession createBridge(BridgeOptions options) { throw new UnsupportedOperationException(); }
     }
 }

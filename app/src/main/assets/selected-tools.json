@@ -803,5 +803,41 @@
     "category": "设备测量",
     "module": "MockLocationActivity",
     "enhancements": []
+  },
+  {
+    "id": "P01",
+    "name": "网络代理与测速",
+    "category": "网络工具",
+    "module": "proxy.ProxyActivity",
+    "enhancements": [
+      "HTTP 204 全协议高并发测速、纯 Canvas 实时带宽测速台、双路出口与分流规则诊断"
+    ]
+  },
+  {
+    "id": "N04",
+    "name": "局域网与端口诊断仪",
+    "category": "网络工具",
+    "module": "DeviceToolsActivity",
+    "enhancements": [
+      "网卡全景、TCP Ping、并发端口扫描、局域网设备雷达、多源 UDP DNS 与 TLS 证书透视"
+    ]
+  },
+  {
+    "id": "D02",
+    "name": "开发者编码工作台",
+    "category": "文字处理",
+    "module": "LocalToolsActivity",
+    "enhancements": [
+      "时间戳多时区互转、JWT 离线拆解与 HMAC 验签、JSON/URL 格式化拆解、正则高亮调试与全量文本哈希"
+    ]
+  },
+  {
+    "id": "D03",
+    "name": "密钥生成与链接净化",
+    "category": "文字处理",
+    "module": "LocalToolsActivity",
+    "enhancements": [
+      "高强度随机口令与信息熵评估、UUID v4/v7、随机密钥、跨平台分享链接追踪参数一键净化"
+    ]
   }
 ]

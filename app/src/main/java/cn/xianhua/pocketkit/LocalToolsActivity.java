@@ -10,49 +10,51 @@ import android.widget.TextView;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.function.Supplier;
 
 import cn.xianhua.pocketkit.local.CalcTools;
 import cn.xianhua.pocketkit.local.ColorTools;
+import cn.xianhua.pocketkit.local.DevWorkbenchTool;
+import cn.xianhua.pocketkit.local.KeyCleanTool;
 import cn.xianhua.pocketkit.local.LifeTools;
 import cn.xianhua.pocketkit.local.LocalTool;
 import cn.xianhua.pocketkit.local.MoneyTools;
 import cn.xianhua.pocketkit.local.TextTools;
 
 /**
- * 本地工具宿主（002 003 035–066 与 B02 B05）。
+ * 本地工具宿主（002 003 035–066、B02 B05 以及开发者编码/安全套件 D02 D03）。
  *
- * 每个工具是一个 LocalTool 实现，自己在 install() 里用本类的 uiXxx 方法搭界面。
- * 之所以要这层 ui* 桥接：BaseToolActivity 的组装方法是 protected，而工具类在
- * local 子包里，跨包访问 protected 成员是不允许的；本类与 BaseToolActivity 同包，
- * 由它转发即可，不改动公共基类。
- *
- * supports(id) / limitation(id) 是主界面判断入口状态的依据。
+ * 每个工具是一个 LocalTool 实现，每次 Activity 创建时通过工厂生成独立实例，
+ * 彻底杜绝屏幕旋转或深浅色切换重建时旧实例 onDestroy 误释放新实例资源的竞态问题。
  */
 public class LocalToolsActivity extends BaseToolActivity {
 
-    private static final Map<String, LocalTool> TOOLS = new LinkedHashMap<>();
+    private static final Map<String, Supplier<LocalTool>> FACTORIES = new LinkedHashMap<>();
     private static final Map<String, String> LIMITS = new LinkedHashMap<>();
 
     static {
-        register(new ColorTools());
-        register(new TextTools());
-        register(new CalcTools());
-        register(new LifeTools());
-        register(new MoneyTools());
+        register(ColorTools::new);
+        register(TextTools::new);
+        register(CalcTools::new);
+        register(LifeTools::new);
+        register(MoneyTools::new);
+        register(DevWorkbenchTool::new);
+        register(KeyCleanTool::new);
     }
 
-    private static void register(LocalTool tool) {
-        for (String id : tool.ids()) {
-            TOOLS.put(id, tool);
+    protected static void register(Supplier<LocalTool> factory) {
+        LocalTool sample = factory.get();
+        for (String id : sample.ids()) {
+            FACTORIES.put(id, factory);
         }
-        for (Map.Entry<String, String> e : tool.limitations().entrySet()) {
+        for (Map.Entry<String, String> e : sample.limitations().entrySet()) {
             LIMITS.put(e.getKey(), e.getValue());
         }
     }
 
     /** 主界面用：该入口是否有真实实现。 */
     public static boolean supports(String id) {
-        return id != null && TOOLS.containsKey(id);
+        return id != null && FACTORIES.containsKey(id);
     }
 
     /** 主界面用：入口说明或已知边界。空字符串表示无特别说明。 */
@@ -60,7 +62,7 @@ public class LocalToolsActivity extends BaseToolActivity {
         if (id == null) {
             return "缺少 tool_id。";
         }
-        if (!TOOLS.containsKey(id)) {
+        if (!FACTORIES.containsKey(id)) {
             return LIMITS.getOrDefault(id, "暂时没有这个工具。");
         }
         return LIMITS.getOrDefault(id, "");
@@ -68,8 +70,8 @@ public class LocalToolsActivity extends BaseToolActivity {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
-        LocalTool tool = TOOLS.get(toolId);
-        if (tool == null) {
+        Supplier<LocalTool> factory = FACTORIES.get(toolId);
+        if (factory == null) {
             String why = limitation(toolId);
             note(toolId.isEmpty() ? "没有指定要打开的工具。" : "工具 " + toolId + " 暂时不可用。");
             if (!why.isEmpty()) {
@@ -77,6 +79,7 @@ public class LocalToolsActivity extends BaseToolActivity {
             }
             return;
         }
+        LocalTool tool = factory.get();
         activeTool = tool;
         String why = LIMITS.get(toolId);
         if (why != null && !why.isEmpty()) {
@@ -92,7 +95,7 @@ public class LocalToolsActivity extends BaseToolActivity {
     private LocalTool activeTool;
 
     @Override protected void onDestroy() {
-        // 工具实例在多个 Activity 之间共享，必须在这里释放它持有的 Activity 引用。
+        // 仅释放归属当前 Activity 独立持有的工具实例资源
         if (activeTool != null) {
             try {
                 activeTool.release();
@@ -190,8 +193,8 @@ public class LocalToolsActivity extends BaseToolActivity {
         v.setTextSize(15);
         v.setTextColor(ink);
         v.setTextIsSelectable(true);
-        v.setPadding(dp(10), dp(10), dp(10), dp(10));
-        v.setBackgroundColor(surface);
+        v.setPadding(dp(12), dp(12), dp(12), dp(12));
+        v.setBackground(ToolUi.fill(surface, dp(14), android.graphics.Color.TRANSPARENT, 0));
         body.addView(v, new LinearLayout.LayoutParams(-1, -2));
         return v;
     }

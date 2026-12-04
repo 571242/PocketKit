@@ -255,6 +255,15 @@ public final class ProxyConfig {
      * GLOBAL and DIRECT ignore the bundle entirely.
      */
     public static String buildRuntimeConfig(String outboundJson, String mode, String secret, ProxyRules rules) {
+        return buildRuntimeConfigWithPool(outboundJson, null, mode, secret, rules);
+    }
+
+    /**
+     * 构建完整运行时配置，并可选地将候选节点池以独立 tag 注册到 outbounds（不挂载路由，仅供本机
+     * Clash API 并发发起 HTTP 204 真连接测速）。当 {@code extraOutbounds} 为空时，输出与原四参方法完全一致。
+     */
+    public static String buildRuntimeConfigWithPool(String outboundJson, Map<String, String> extraOutbounds,
+                                                    String mode, String secret, ProxyRules rules) {
         String normalized = mode == null ? "" : mode.trim();
         boolean direct = "direct".equalsIgnoreCase(normalized);
         boolean global = "global".equalsIgnoreCase(normalized);
@@ -269,6 +278,21 @@ public final class ProxyConfig {
             Map<String, Object> proxy = new LinkedHashMap<>(readFlatJson(outboundJson));
             proxy.put("tag", "proxy");
             outbounds.add(proxy);
+        }
+        if (extraOutbounds != null && !extraOutbounds.isEmpty()) {
+            for (Map.Entry<String, String> item : extraOutbounds.entrySet()) {
+                String tag = item.getKey();
+                String raw = item.getValue();
+                if (tag == null || tag.isEmpty() || "direct".equals(tag) || "proxy".equals(tag)) continue;
+                if (raw == null || raw.trim().isEmpty()) continue;
+                try {
+                    Map<String, Object> candidate = new LinkedHashMap<>(readFlatJson(raw));
+                    candidate.put("tag", tag);
+                    outbounds.add(candidate);
+                } catch (RuntimeException ignored) {
+                    // 单个坏候选节点绝不能阻断主隧道启动
+                }
+            }
         }
 
         List<Object> servers = new ArrayList<>();
@@ -353,6 +377,87 @@ public final class ProxyConfig {
         root.put("route", route);
         root.put("experimental", map("clash_api", clashApi));
         return json(root);
+    }
+
+    /**
+     * 构建无 TUN、无代理入站的纯本机环回 URL-Test 测速配置（供 VPN 未连接时按需并发测各节点真实 HTTP 204 握手，测完即关）。
+     */
+    public static String buildUrlTestConfig(Map<String, String> nodeOutbounds, int controllerPort, String secret) {
+        if (controllerPort <= 0 || controllerPort > 65535) {
+            throw new IllegalArgumentException("无效的本地控制端口");
+        }
+        List<Object> outbounds = new ArrayList<>();
+        outbounds.add(map("type", "direct", "tag", "direct"));
+        if (nodeOutbounds != null) {
+            for (Map.Entry<String, String> item : nodeOutbounds.entrySet()) {
+                String tag = item.getKey();
+                String raw = item.getValue();
+                if (tag == null || tag.isEmpty() || "direct".equals(tag) || raw == null || raw.trim().isEmpty()) continue;
+                Map<String, Object> candidate = new LinkedHashMap<>(readFlatJson(raw));
+                candidate.put("tag", tag);
+                outbounds.add(candidate);
+            }
+        }
+        Map<String, Object> dns = new LinkedHashMap<>();
+        dns.put("servers", list(dnsServer("direct-dns", "223.5.5.5", "direct")));
+        dns.put("final", "direct-dns");
+        dns.put("strategy", "prefer_ipv4");
+
+        Map<String, Object> route = new LinkedHashMap<>();
+        route.put("final", "direct");
+        route.put("auto_detect_interface", true);
+        route.put("default_domain_resolver", "direct-dns");
+
+        Map<String, Object> clashApi = new LinkedHashMap<>();
+        clashApi.put("external_controller", "127.0.0.1:" + controllerPort);
+        clashApi.put("secret", secret == null ? "" : secret);
+
+        Map<String, Object> root = new LinkedHashMap<>();
+        root.put("log", map("level", "error", "timestamp", false));
+        root.put("dns", dns);
+        root.put("inbounds", Collections.emptyList());
+        root.put("outbounds", outbounds);
+        root.put("route", route);
+        root.put("experimental", map("clash_api", clashApi));
+        return json(root);
+    }
+
+    /**
+     * 提取节点的脱敏传输层特征摘要（严格剔除密码、UUID、私钥等敏感凭据）。
+     */
+    public static String describeOutbound(String outboundJson) {
+        if (outboundJson == null || outboundJson.trim().isEmpty()) return "未知协议";
+        try {
+            Map<String, Object> out = readFlatJson(outboundJson);
+            String type = str(out.get("type")).toUpperCase(Locale.ROOT);
+            if ("HYSTERIA2".equals(type)) type = "HY2";
+            else if ("SHADOWSOCKS".equals(type)) type = "SS";
+            List<String> tags = new ArrayList<>();
+            if (!type.isEmpty()) tags.add(type);
+
+            Map<?, ?> transport = mapOf(out.get("transport"));
+            String net = transport != null ? str(transport.get("type")).toUpperCase(Locale.ROOT)
+                    : ("HY2".equals(type) ? "QUIC" : "TCP");
+            if (!net.isEmpty()) tags.add(net);
+
+            Map<?, ?> tls = mapOf(out.get("tls"));
+            if (tls != null && bool(tls.get("enabled"))) {
+                Map<?, ?> reality = mapOf(tls.get("reality"));
+                if (reality != null && bool(reality.get("enabled"))) tags.add("Reality");
+                else tags.add("TLS");
+                String sni = str(tls.get("server_name"));
+                if (!sni.isEmpty()) tags.add("SNI:" + sni);
+            }
+            String flow = str(out.get("flow"));
+            if (!flow.isEmpty()) tags.add(flow);
+            String method = str(out.get("method"));
+            if (!method.isEmpty() && "SS".equals(type)) tags.add(method);
+            Map<?, ?> obfs = mapOf(out.get("obfs"));
+            if (obfs != null && !str(obfs.get("type")).isEmpty()) tags.add("obfs:" + str(obfs.get("type")));
+            return String.join(" · ", tags);
+        } catch (RuntimeException ignored) {
+            return "未知协议";
+        }
     }
 
     private static Map<String, Object> dnsServer(String tag, String address, String detour) {

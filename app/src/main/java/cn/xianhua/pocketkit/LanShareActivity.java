@@ -62,6 +62,7 @@ public class LanShareActivity extends BaseToolActivity implements LanSession.Obs
 
     private TextView stateLabel;
     private TextView addressLabel;
+    private TextView feedbackLabel;
     private TextView selectedLabel;
     private TextView transferLabel;
     private TextView messageLabel;
@@ -71,6 +72,8 @@ public class LanShareActivity extends BaseToolActivity implements LanSession.Obs
     private EditText textInput;
     private Button startButton;
     private Button stopButton;
+    private Button copyUrlButton;
+    private Button copyMsgButton;
     private Uri receiverTree;
     private final List<Uri> selected = new ArrayList<>();
 
@@ -127,11 +130,10 @@ public class LanShareActivity extends BaseToolActivity implements LanSession.Obs
         note("连不上？确认两端在同一网络；路由器的访客网络或 AP 隔离可能禁止设备互访。");
 
         // ---- 接收目录 ----
-        section("接收目录（电脑传来的文件放这里）");
-        selectedLabel = note("尚未选择接收目录");
+        section("接收目录（可选：电脑传来的文件放这里）");
+        selectedLabel = note("尚未选择接收目录（未选时将以「仅发送/文字互传模式」启动）");
         button("选择接收目录", () -> pickDirectory());
-        note("用系统文件选择器授权一个目录。授权后本页只往这个目录里新建文件，"
-                + "不会读取或改动目录里其他内容。");
+        note("若只需把手机文件或文字发给电脑，可直接跳过此步点击「启动共享」；需要接收电脑上传的文件时再授权一个目录。");
 
         // ---- 发送文件 ----
         section("要发送给电脑的文件");
@@ -145,6 +147,10 @@ public class LanShareActivity extends BaseToolActivity implements LanSession.Obs
         section("共享开关");
         stateLabel = note("当前状态：已停止");
         addressLabel = note("地址：尚未启动");
+        addressLabel.setTextIsSelectable(true);
+        feedbackLabel = note("");
+        feedbackLabel.setTextColor(accent);
+        feedbackLabel.setVisibility(View.GONE);
 
         qrView = new ImageView(this);
         qrView.setAdjustViewBounds(true);
@@ -156,6 +162,15 @@ public class LanShareActivity extends BaseToolActivity implements LanSession.Obs
         body.addView(qrView, qrParams);
 
         startButton = button("启动共享", () -> startSharing());
+        copyUrlButton = button("复制访问地址", () -> {
+            String url = LanSession.url();
+            if (url == null || url.isEmpty()) {
+                setFeedback("共享尚未启动，暂无可复制地址。");
+                return;
+            }
+            copyText("局域网互传地址", url);
+        });
+        copyUrlButton.setEnabled(false);
         stopButton = button("停止共享", () -> stopSharing(true));
         stopButton.setEnabled(false);
 
@@ -171,13 +186,50 @@ public class LanShareActivity extends BaseToolActivity implements LanSession.Obs
         // ---- 文字互传 ----
         section("文字互传");
         messageLabel = note("还没有文字消息。");
+        messageLabel.setTextIsSelectable(true);
+        copyMsgButton = button("复制最新收到的文字", () -> {
+            List<LanServer.Message> msgs = LanSession.messages();
+            if (msgs.isEmpty()) {
+                setFeedback("还没有可复制的文字消息。");
+                return;
+            }
+            String target = msgs.get(msgs.size() - 1).text;
+            for (int i = msgs.size() - 1; i >= 0; i--) {
+                if (!msgs.get(i).fromPhone) {
+                    target = msgs.get(i).text;
+                    break;
+                }
+            }
+            copyText("局域网互传文字", target);
+        });
+        copyMsgButton.setEnabled(false);
         textInput = field("发给电脑的文字", "输入或粘贴文字");
         textInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
         button("发送文字", () -> sendText());
         button("刷新消息与状态", () -> refreshView());
 
-        note("电脑发来的文字会显示在上面；点「刷新」立即拉取一次。");
+        note("电脑发来的文字会显示在上面；点「刷新」立即拉取一次，或点击「复制最新收到的文字」一键复制。");
         refreshView();
+    }
+
+    private void setFeedback(String msg) {
+        if (feedbackLabel == null) return;
+        if (msg == null || msg.trim().isEmpty()) {
+            feedbackLabel.setVisibility(View.GONE);
+            feedbackLabel.setText("");
+        } else {
+            feedbackLabel.setText(msg);
+            feedbackLabel.setVisibility(View.VISIBLE);
+        }
+    }
+
+    private void copyText(String label, String text) {
+        android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+        if (cm != null) {
+            cm.setPrimaryClip(android.content.ClipData.newPlainText(label, text));
+            android.widget.Toast.makeText(this, "已复制" + label, android.widget.Toast.LENGTH_SHORT).show();
+            setFeedback("已复制" + label + "到剪贴板。");
+        }
     }
 
     // ---------------- UI 小工具 ----------------
@@ -240,7 +292,7 @@ public class LanShareActivity extends BaseToolActivity implements LanSession.Obs
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == REQUEST_PICK_DIRECTORY) {
             if (resultCode != RESULT_OK || data == null || data.getData() == null) {
-                note("已取消选择接收目录。");
+                setFeedback("已取消选择接收目录。");
                 return;
             }
             Uri uri = data.getData();
@@ -249,19 +301,21 @@ public class LanShareActivity extends BaseToolActivity implements LanSession.Obs
                 getContentResolver().takePersistableUriPermission(uri,
                         Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
             } catch (SecurityException ex) {
-                warn("这个目录无法长期授权，重启应用后需要重新选择。");
+                setFeedback("提示：这个目录无法长期授权，重启应用后需要重新选择。");
             }
             receiverTree = uri;
             getSharedPreferences("lan_share_ui", 0).edit().putString("receiver", uri.toString()).apply();
             selectedLabel.setText("接收目录：" + describe(uri));
             if (LanSession.isRunning()) {
-                warn("接收目录变了。上传目标在启动时就固定了，请停止后重新启动共享才会生效。");
+                setFeedback("接收目录已变更：请停止后重新启动共享以启用新接收目录。");
+            } else {
+                setFeedback("已选定接收目录：" + describe(uri));
             }
             return;
         }
         if (requestCode == REQUEST_PICK_FILES) {
             if (resultCode != RESULT_OK || data == null) {
-                note("已取消选择文件。");
+                setFeedback("已取消选择文件。");
                 return;
             }
             List<Uri> picked = new ArrayList<>();
@@ -289,7 +343,7 @@ public class LanShareActivity extends BaseToolActivity implements LanSession.Obs
             if (LanSession.isRunning()) {
                 shareNewFiles();
             }
-            note("加了 " + added + " 个文件。启动共享后会出现在电脑的列表里。");
+            setFeedback("已添加 " + added + " 个文件，启动共享后会出现在电脑列表中。");
         }
     }
 
@@ -325,7 +379,7 @@ public class LanShareActivity extends BaseToolActivity implements LanSession.Obs
                 // 真的从共享里撤下：只改本地列表会让电脑那边还能下载，等于骗人。
                 LanSession.unshare(uri);
                 renderSelected();
-                note("已从发送列表移除，电脑那边也立刻看不到这个文件了。手机上的原件没动。");
+                setFeedback("已从发送列表移除，电脑端立即不可见（手机原件未改动）。");
             });
             row.addView(remove, new LinearLayout.LayoutParams(dp(72), dp(44)));
             fileList.addView(row);
@@ -336,13 +390,10 @@ public class LanShareActivity extends BaseToolActivity implements LanSession.Obs
 
     private void startSharing() {
         if (LanSession.isRunning()) {
-            note("共享已经在运行。");
+            setFeedback("共享已经在运行中。");
             return;
         }
-        if (receiverTree == null) {
-            fail(new IllegalStateException("先选择接收目录：电脑传来的文件需要一个明确的落点。"));
-            return;
-        }
+        boolean sendOnly = (receiverTree == null);
         LanAddress.Candidate candidate = LanAddresses.pick(this);
         if (candidate == null) {
             fail(new IllegalStateException("没有找到可用的局域网 IPv4 地址。"
@@ -373,9 +424,13 @@ public class LanShareActivity extends BaseToolActivity implements LanSession.Obs
                     + "）。共享已停止。"));
             return;
         }
-        show("已启动共享。\n\n在电脑浏览器里打开：\n  " + LanSession.url()
+        setFeedback(sendOnly
+                ? "已以「仅发送/文字互传模式」启动（未选接收目录，禁止电脑上传文件）。"
+                : "已启动双向文件与文字共享。");
+        show("已启动共享" + (sendOnly ? "（仅发送/文字模式）" : "（双向模式）")
+                + "。\n\n在电脑浏览器里打开：\n  " + LanSession.url()
                 + "\n\n或者用手机浏览器扫上面的二维码。\n\n离开本页会继续共享；"
-                + "闲到没人访问 10 分钟会自动停止。");
+                + "闲置 10 分钟自动停止。");
         refreshView();
     }
 
@@ -384,6 +439,7 @@ public class LanShareActivity extends BaseToolActivity implements LanSession.Obs
         qrView.setVisibility(View.GONE);
         qrView.setImageDrawable(null);
         if (announce) {
+            setFeedback("已停止共享，端口已释放。");
             show("已停止共享：端口已释放，电脑再刷新就打不开了。");
         }
         refreshView();
@@ -405,7 +461,7 @@ public class LanShareActivity extends BaseToolActivity implements LanSession.Obs
             }
         }
         if (problems.length() > 0) {
-            note("有些文件没能加入共享：" + problems);
+            setFeedback("部分文件未能加入共享：" + problems);
         }
     }
 
@@ -428,8 +484,7 @@ public class LanShareActivity extends BaseToolActivity implements LanSession.Obs
             // 通知被拒绝不影响传输，但用户就看不到那个「停止」按钮了，需要说清楚。
             boolean granted = results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED;
             if (!granted) {
-                warn("没有通知权限：共享仍会运行，但通知栏里不会有停止按钮，"
-                        + "要停止请回到本页。");
+                setFeedback("未授予通知权限：共享仍会运行，但通知栏没有停止按钮，需回本页停止。");
             }
         }
     }
@@ -439,7 +494,7 @@ public class LanShareActivity extends BaseToolActivity implements LanSession.Obs
     private void sendText() {
         String text = textInput.getText().toString().trim();
         if (text.isEmpty()) {
-            note("先写点内容再发。");
+            setFeedback("请先输入要发送的文字。");
             return;
         }
         if (!LanSession.sendText(text)) {
@@ -447,7 +502,7 @@ public class LanShareActivity extends BaseToolActivity implements LanSession.Obs
             return;
         }
         textInput.setText("");
-        note("已发送。电脑刷新页面就能看到。");
+        setFeedback("文字已发送，电脑刷新即可查看。");
         refreshView();
     }
 
@@ -457,6 +512,7 @@ public class LanShareActivity extends BaseToolActivity implements LanSession.Obs
         boolean running = LanSession.isRunning();
         startButton.setEnabled(!running);
         stopButton.setEnabled(running);
+        if (copyUrlButton != null) copyUrlButton.setEnabled(running);
         if (running) {
             stateLabel.setText("当前状态：运行中，端口 " + LanSession.port());
             String url = LanSession.url();
@@ -501,6 +557,7 @@ public class LanShareActivity extends BaseToolActivity implements LanSession.Obs
         }
 
         List<LanServer.Message> messages = LanSession.messages();
+        if (copyMsgButton != null) copyMsgButton.setEnabled(!messages.isEmpty());
         if (messages.isEmpty()) {
             messageLabel.setText("还没有文字消息。");
         } else {

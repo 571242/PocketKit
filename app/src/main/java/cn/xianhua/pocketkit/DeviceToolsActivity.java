@@ -21,6 +21,7 @@ import cn.xianhua.pocketkit.device.DuilianTool;
 import cn.xianhua.pocketkit.device.FtpShareTool;
 import cn.xianhua.pocketkit.device.LevelTool;
 import cn.xianhua.pocketkit.device.MetalTool;
+import cn.xianhua.pocketkit.device.NetDiagTool;
 import cn.xianhua.pocketkit.device.NoiseTool;
 import cn.xianhua.pocketkit.device.RulerTool;
 import cn.xianhua.pocketkit.device.TicketAssistantTool;
@@ -126,6 +127,7 @@ public class DeviceToolsActivity extends BaseToolActivity implements Ui {
             case "081": FtpShareTool.build(this); return;
             case "096": DuilianTool.build(this); return;
             case "113": AnimeSearchTool.build(this); return;
+            case "N04": NetDiagTool.build(this); return;
             default:
                 if (WebQueryTools.supports(id)) {
                     WebQueryTools.build(this, id);
@@ -156,7 +158,9 @@ public class DeviceToolsActivity extends BaseToolActivity implements Ui {
             // 读新闻网站 RSS（已实测 HTTPS 可达）
             "095",
             // 依赖第三方、需用户确认后才上传（已实现）
-            "113"
+            "113",
+            // 本机网络诊断仪
+            "N04"
     ));
 
     /** 供 ToolRegistry 反射调用。 */
@@ -175,6 +179,7 @@ public class DeviceToolsActivity extends BaseToolActivity implements Ui {
         // 已实现的编号也要如实说明其能力边界。
         if ("071".equals(id)) return TicketAssistantTool.limitation(id);
         if ("072".equals(id)) return RulerTool.limitation(id);
+        if ("N04".equals(id)) return NetDiagTool.limitation(id);
         String detail = WebQueryTools.limitation(id);
         return detail == null ? "" : detail;
     }

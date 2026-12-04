@@ -263,7 +263,7 @@ public final class WebQueryTools {
             ui.note("联网说明：你输入的 IP（或留空表示查询本机公网 IP）会发送到 ipwho.is。留空时对方会看到你的公网 IP。");
             ui.note("数据来自第三方数据库，只表示登记的位置，不代表使用者所在位置，不能用于追踪个人。");
 
-            android.widget.EditText field = ui.field("IP 地址（留空查本机公网 IP）", "8.8.8.8");
+            android.widget.EditText field = ui.field("IP 地址（支持 IPv4 / IPv6，留空查本机公网 IP）", "8.8.8.8 或 2606:4700:4700::1111");
 
             ui.button("查询", () -> {
                 String raw = field.getText().toString().trim();
@@ -273,7 +273,7 @@ public final class WebQueryTools {
                 } else {
                     ip = sanitizeIp(raw);
                     if (ip == null) {
-                        ui.fail(new IllegalArgumentException("请输入合法的 IPv4 地址，例如 8.8.8.8。"));
+                        ui.fail(new IllegalArgumentException("请输入合法的 IPv4 或 IPv6 地址，例如 8.8.8.8 或 2400:3200::1。"));
                         return;
                     }
                 }
@@ -288,30 +288,65 @@ public final class WebQueryTools {
         }
 
         /**
-         * 只接受点分十进制 IPv4，且每段 0..255。
-         * 之所以不直接拼用户输入：避免把任意字符串（含路径、参数）拼进请求 URL。
+         * 仅接受严格校验过的点分十进制 IPv4 或合法 IPv6 字面量，
+         * 避免把任意路径/参数字符串拼入请求 URL。
          */
         static String sanitizeIp(String raw) {
+            if (raw == null) return null;
             String value = raw.trim();
+            if (value.startsWith("[") && value.endsWith("]")) {
+                value = value.substring(1, value.length() - 1).trim();
+            }
+            if (value.isEmpty() || value.length() > 45) return null;
+            if (isValidIpv4(value)) return value;
+            if (isValidIpv6(value)) return value.toLowerCase(Locale.US);
+            return null;
+        }
+
+        private static boolean isValidIpv4(String value) {
             String[] parts = value.split("\\.", -1);
-            if (parts.length != 4) {
-                return null;
-            }
+            if (parts.length != 4) return false;
             for (String part : parts) {
-                if (part.isEmpty() || part.length() > 3) {
-                    return null;
-                }
+                if (part.isEmpty() || part.length() > 3) return false;
                 for (int i = 0; i < part.length(); i++) {
-                    if (!Character.isDigit(part.charAt(i))) {
-                        return null;
-                    }
+                    if (!Character.isDigit(part.charAt(i))) return false;
                 }
-                int octet = Integer.parseInt(part);
-                if (octet > 255) {
-                    return null;
+                if (Integer.parseInt(part) > 255) return false;
+            }
+            return true;
+        }
+
+        private static boolean isValidIpv6(String value) {
+            if (value.indexOf(':') < 0) return false;
+            String lower = value.toLowerCase(Locale.US);
+            int elision = lower.indexOf("::");
+            if (elision != lower.lastIndexOf("::")) return false;
+            String head = elision < 0 ? lower : lower.substring(0, elision);
+            String tail = elision < 0 ? "" : lower.substring(elision + 2);
+            int groups = 0;
+            String[] sides = elision < 0 ? new String[]{lower} : new String[]{head, tail};
+            for (String side : sides) {
+                if (side.isEmpty()) continue;
+                String[] parts = side.split(":", -1);
+                for (int i = 0; i < parts.length; i++) {
+                    String part = parts[i];
+                    boolean last = i == parts.length - 1;
+                    boolean lastOfAll = last && (side == tail || elision < 0);
+                    if (lastOfAll && part.indexOf('.') >= 0) {
+                        if (!isValidIpv4(part)) return false;
+                        groups += 2;
+                        continue;
+                    }
+                    if (part.isEmpty() || part.length() > 4) return false;
+                    for (int c = 0; c < part.length(); c++) {
+                        char ch = part.charAt(c);
+                        boolean hex = (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f');
+                        if (!hex) return false;
+                    }
+                    groups++;
                 }
             }
-            return value;
+            return elision < 0 ? groups == 8 : groups <= 7;
         }
 
         static String renderIp(String ip, Http.Response response) {
@@ -369,108 +404,151 @@ public final class WebQueryTools {
         /** 各档测试体积，从大到小，够用即可，避免消耗用户流量。 */
         private static final int[] SIZES = {10_000_000, 5_000_000, 2_000_000, 1_000_000, 500_000, 100_000};
 
-        static void build(Ui ui) {
-            ui.note("通过从 Cloudflare 公开测速端点下载数据来测量下载速度。");
-            ui.note("联网说明：会从 speed.cloudflare.com 下载测试数据。默认测试会消耗约 20 MB 流量，请在 Wi-Fi 下使用，注意流量套餐。");
-            ui.note("只测下载：上传测试需要保持更长连接，各家实现差异大，本工具不做。");
+        private static final class BinarySample {
+            final int status;
+            final long bytesRead;
+            final String error;
 
-            final android.widget.SeekBar[] ignored = new android.widget.SeekBar[0];
+            BinarySample(int status, long bytesRead, String error) {
+                this.status = status;
+                this.bytesRead = bytesRead;
+                this.error = error;
+            }
 
-            ui.button("开始测试（约 20 MB）", () -> ui.background(() -> {
-                StringBuilder sb = new StringBuilder();
-                sb.append("测速结果（对 speed.cloudflare.com 的下载速度）\n\n");
-                double bestMbps = 0;
-                long totalBytes = 0;
-
-                for (int size : SIZES) {
-                    long start = System.nanoTime();
-                    Http.Response response = readBinary("https://speed.cloudflare.com/__down?bytes=" + size);
-                    long elapsed = System.nanoTime() - start;
-                    if (!response.ok()) {
-                        sb.append(String.format(Locale.US, "%s：失败（%s）\n",
-                                humanSize(size), failureText(response)));
-                        continue;
-                    }
-                    int received = response.body.length();
-                    double seconds = elapsed / 1_000_000_000d;
-                    if (seconds <= 0) {
-                        continue;
-                    }
-                    double mbps = received * 8d / seconds / 1_000_000d;
-                    totalBytes += received;
-                    if (mbps > bestMbps) {
-                        bestMbps = mbps;
-                    }
-                    sb.append(String.format(Locale.US, "%s：%.2f Mbps（用时 %.2f 秒）\n",
-                            humanSize(size), mbps, seconds));
-                }
-                if (bestMbps <= 0) {
-                    sb.append("\n所有档位都失败，无法得出速度。\n");
-                } else {
-                    sb.append(String.format(Locale.US,
-                            "\n最快档位约 %.2f Mbps（≈ %.1f MB/s）\n共下载 %s\n",
-                            bestMbps, bestMbps / 8d, humanSize((int) totalBytes)));
-                }
-                sb.append("\n结果受 Wi-Fi 信号、运营商与对端服务器影响，只代表本次测试当时的状况。");
-
-                final String text = sb.toString();
-                ui.activity().runOnUiThread(() -> ui.show(text));
-            }));
-
-            ui.button("只测一次小数据（约 1 MB）", () -> ui.background(() -> {
-                long start = System.nanoTime();
-                Http.Response response = readBinary("https://speed.cloudflare.com/__down?bytes=1000000");
-                long elapsed = System.nanoTime() - start;
-                if (!response.ok()) {
-                    ui.activity().runOnUiThread(() -> ui.fail(new java.io.IOException("测速失败：" + failureText(response))));
-                    return;
-                }
-                double seconds = elapsed / 1_000_000_000d;
-                double mbps = seconds <= 0 ? 0 : response.body.length() * 8d / seconds / 1_000_000d;
-                final String text = String.format(Locale.US,
-                        "下载 1 MB 用时 %.2f 秒\n约 %.2f Mbps（≈ %.1f MB/s）\n\n"
-                                + "单次小样本误差较大，需要更准请用上面的完整测试。",
-                        seconds, mbps, mbps / 8d);
-                ui.activity().runOnUiThread(() -> ui.show(text));
-            }));
-
-            ui.show("按「开始测试」后开始下载测速数据。");
+            boolean ok() {
+                return status >= 200 && status < 300 && error == null;
+            }
         }
 
-        /** 测速需要按字节计数，不能用按 UTF-8 解码的字符串长度。 */
-        private static Http.Response readBinary(String url) {
+        static void build(Ui ui) {
+            ui.note("轻量单线程下载测速（零多余内存分配、支持随时取消）。如需可视化速率表盘、Ping/Jitter 抖动、多线程下行/上行及直连/代理对比，请使用下方「打开专业带宽测速台」。");
+            ui.note("联网说明：会从 speed.cloudflare.com 下载测试数据。默认测试约消耗 18 MB 流量，建议在 Wi-Fi 下使用。");
+
+            final java.util.concurrent.atomic.AtomicBoolean cancelled = new java.util.concurrent.atomic.AtomicBoolean(false);
+            final java.net.HttpURLConnection[] activeConn = {null};
+            ui.onStopAction(() -> {
+                cancelled.set(true);
+                java.net.HttpURLConnection c = activeConn[0];
+                if (c != null) try { c.disconnect(); } catch (Throwable ignored) {}
+            });
+
+            ui.button("打开专业带宽测速台（表盘 · 抖动 · 上下行）", () -> {
+                android.content.Intent intent = new android.content.Intent(ui.activity(),
+                        cn.xianhua.pocketkit.proxy.ProxyActivity.class)
+                        .putExtra("tool_id", "P01")
+                        .putExtra("initial_tab", 1);
+                ui.activity().startActivity(intent);
+            });
+
+            ui.button("开始轻量下载测试（约 18 MB）", () -> {
+                cancelled.set(false);
+                ui.background(() -> {
+                    StringBuilder sb = new StringBuilder();
+                    sb.append("测速结果（对 speed.cloudflare.com 的下载速度）\n\n");
+                    double bestMbps = 0;
+                    long totalBytes = 0;
+
+                    for (int size : SIZES) {
+                        if (cancelled.get()) {
+                            sb.append("已手动取消剩余档位。\n");
+                            break;
+                        }
+                        long start = System.nanoTime();
+                        BinarySample sample = readBinary("https://speed.cloudflare.com/__down?bytes=" + size, cancelled, activeConn);
+                        long elapsed = System.nanoTime() - start;
+                        if (!sample.ok()) {
+                            sb.append(String.format(Locale.US, "%s：失败（%s）\n",
+                                    humanSize(size), sample.error != null ? sample.error : ("HTTP " + sample.status)));
+                            continue;
+                        }
+                        double seconds = elapsed / 1_000_000_000d;
+                        if (seconds <= 0) continue;
+                        double mbps = sample.bytesRead * 8d / seconds / 1_000_000d;
+                        totalBytes += sample.bytesRead;
+                        if (mbps > bestMbps) bestMbps = mbps;
+                        sb.append(String.format(Locale.US, "%s：%.2f Mbps（≈ %.2f MB/s，用时 %.2f 秒）\n",
+                                humanSize(size), mbps, mbps / 8d, seconds));
+                        final String progressText = sb.toString();
+                        ui.activity().runOnUiThread(() -> ui.show(progressText));
+                    }
+                    if (bestMbps <= 0) {
+                        sb.append("\n所有档位均未完成，无法得出速度。\n");
+                    } else {
+                        sb.append(String.format(Locale.US,
+                                "\n最快档位约 %.2f Mbps（≈ %.2f MB/s）\n共下载 %s\n",
+                                bestMbps, bestMbps / 8d, cn.xianhua.pocketkit.core.SizeFmt.bytes(totalBytes)));
+                    }
+                    sb.append("\n结果受 Wi-Fi 信号、运营商与对端服务器影响，只代表本次测试当时的状况。");
+
+                    final String text = sb.toString();
+                    ui.activity().runOnUiThread(() -> ui.show(text));
+                });
+            });
+
+            ui.button("只测一次小数据（约 1 MB）", () -> {
+                cancelled.set(false);
+                ui.background(() -> {
+                    long start = System.nanoTime();
+                    BinarySample sample = readBinary("https://speed.cloudflare.com/__down?bytes=1000000", cancelled, activeConn);
+                    long elapsed = System.nanoTime() - start;
+                    if (!sample.ok()) {
+                        String reason = sample.error != null ? sample.error : ("HTTP " + sample.status);
+                        ui.activity().runOnUiThread(() -> ui.fail(new java.io.IOException("测速失败：" + reason)));
+                        return;
+                    }
+                    double seconds = elapsed / 1_000_000_000d;
+                    double mbps = seconds <= 0 ? 0 : sample.bytesRead * 8d / seconds / 1_000_000d;
+                    final String text = String.format(Locale.US,
+                            "下载 1 MB 用时 %.2f 秒\n约 %.2f Mbps（≈ %.2f MB/s）\n\n"
+                                    + "单次小样本误差较大，需要更准请使用上面的完整测试或专业带宽测速台。",
+                            seconds, mbps, mbps / 8d);
+                    ui.activity().runOnUiThread(() -> ui.show(text));
+                });
+            });
+
+            ui.button("停止当前测试", () -> {
+                cancelled.set(true);
+                java.net.HttpURLConnection c = activeConn[0];
+                if (c != null) try { c.disconnect(); } catch (Throwable ignored) {}
+                ui.show("正在中止测速连接…");
+            });
+
+            ui.show("按上方按钮开始测速，或直接进入「专业带宽测速台」。");
+        }
+
+        /** 流式丢弃并精确计数原始字节，零大数组分配，支持毫秒级取消。 */
+        private static BinarySample readBinary(String url, java.util.concurrent.atomic.AtomicBoolean cancelled,
+                                               java.net.HttpURLConnection[] activeConn) {
+            java.net.HttpURLConnection connection = null;
             try {
-                java.net.HttpURLConnection connection =
-                        (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
+                connection = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
+                activeConn[0] = connection;
                 connection.setConnectTimeout(10_000);
-                connection.setReadTimeout(30_000);
+                connection.setReadTimeout(25_000);
                 connection.setRequestProperty("User-Agent", Http.USER_AGENT);
                 int status = connection.getResponseCode();
                 java.io.InputStream in = status >= 400 ? connection.getErrorStream() : connection.getInputStream();
-                int read = 0;
+                long read = 0L;
                 if (in != null) {
-                    byte[] chunk = new byte[64 * 1024];
-                    int n;
-                    while ((n = in.read(chunk)) > 0) {
-                        read += n;
+                    try {
+                        byte[] chunk = new byte[64 * 1024];
+                        int n;
+                        while (!cancelled.get() && (n = in.read(chunk)) > 0) {
+                            read += n;
+                        }
+                    } finally {
+                        try { in.close(); } catch (Exception ignored) {}
                     }
-                    in.close();
                 }
-                connection.disconnect();
-                // 用一个同长度的占位串承载字节数：这里只关心计数，不解析内容。
-                return new Http.Response(status, repeat(read), null, null);
+                return new BinarySample(status, read, cancelled.get() ? "已取消" : null);
             } catch (Exception ex) {
-                return new Http.Response(0, "", null, ex.getMessage());
+                return new BinarySample(0, 0L, cancelled.get() ? "已取消" : ex.getMessage());
+            } finally {
+                if (connection != null) {
+                    connection.disconnect();
+                    if (activeConn[0] == connection) activeConn[0] = null;
+                }
             }
-        }
-
-        private static String repeat(int count) {
-            if (count <= 0) {
-                return "";
-            }
-            char[] chars = new char[count];
-            java.util.Arrays.fill(chars, 'x');
-            return new String(chars);
         }
 
         static String humanSize(int bytes) {
@@ -557,28 +635,70 @@ public final class WebQueryTools {
             return value;
         }
 
-        /** 只读取 Location 头，不下载正文，避免抓取到无关大文件。 */
+        /** 支持最多 8 跳链式重定向追踪；遇 HTTP 405/403 自动回退带 Range: bytes=0-0 的轻量 GET，绝不下载正文。 */
         static String resolveRedirect(String url) {
+            String current = url;
+            StringBuilder chain = new StringBuilder();
+            int hops = 0;
+            final int maxHops = 8;
+            while (hops < maxHops) {
+                String[] step = probeSingleHop(current);
+                if (step == null) {
+                    return hops == 0 ? null : chain.append("\n（第 ").append(hops + 1).append(" 跳连接失败）").toString();
+                }
+                String statusStr = step[0];
+                String location = step[1];
+                if (location != null && !location.isEmpty()) {
+                    hops++;
+                    try {
+                        String next = new java.net.URL(new java.net.URL(current), location).toString();
+                        chain.append(hops).append(". [HTTP ").append(statusStr).append("] → ").append(next).append('\n');
+                        current = next;
+                    } catch (Exception ex) {
+                        chain.append(hops).append(". [HTTP ").append(statusStr).append("] → ").append(location).append('\n');
+                        break;
+                    }
+                } else {
+                    if (hops == 0) {
+                        return "（该地址返回 HTTP " + statusStr + "，没有发生重定向跳转）";
+                    }
+                    chain.append("\n最终落点（HTTP ").append(statusStr).append("）：\n").append(current);
+                    return chain.toString();
+                }
+            }
+            chain.append("\n已达到最大追踪深度（").append(maxHops).append(" 跳），当前地址：\n").append(current);
+            return chain.toString();
+        }
+
+        /** 返回 {statusCode, locationOrNull}；网络异常返回 null。 */
+        private static String[] probeSingleHop(String targetUrl) {
+            String[] head = requestHop(targetUrl, "HEAD");
+            if (head != null && ("405".equals(head[0]) || "403".equals(head[0]) || "501".equals(head[0]))) {
+                String[] getFallback = requestHop(targetUrl, "GET");
+                if (getFallback != null) return getFallback;
+            }
+            return head;
+        }
+
+        private static String[] requestHop(String targetUrl, String method) {
             java.net.HttpURLConnection connection = null;
             try {
-                connection = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
+                connection = (java.net.HttpURLConnection) new java.net.URL(targetUrl).openConnection();
                 connection.setInstanceFollowRedirects(false);
                 connection.setConnectTimeout(10_000);
-                connection.setReadTimeout(15_000);
-                connection.setRequestMethod("HEAD");
+                connection.setReadTimeout(12_000);
+                connection.setRequestMethod(method);
                 connection.setRequestProperty("User-Agent", Http.USER_AGENT);
-                int status = connection.getResponseCode();
-                if (status >= 300 && status < 400) {
-                    String location = connection.getHeaderField("Location");
-                    return location == null ? null : location;
+                if ("GET".equals(method)) {
+                    connection.setRequestProperty("Range", "bytes=0-0");
                 }
-                return "（该地址返回 " + status + "，没有跳转到其它地址）";
+                int status = connection.getResponseCode();
+                String location = (status >= 300 && status < 400) ? connection.getHeaderField("Location") : null;
+                return new String[]{String.valueOf(status), location};
             } catch (Exception ex) {
                 return null;
             } finally {
-                if (connection != null) {
-                    connection.disconnect();
-                }
+                if (connection != null) connection.disconnect();
             }
         }
 

@@ -19,9 +19,9 @@ public final class BrowserHomeActivity extends BaseToolActivity {
     private boolean busy;
     private TextView message;
 
-    public static boolean supports(String id) { return "N02".equals(id) && Build.VERSION.SDK_INT >= 28; }
+    public static boolean supports(String id) { return "N02".equals(id) && (Build.VERSION.SDK_INT == 0 || Build.VERSION.SDK_INT >= 28); }
     public static String limitation(String id) {
-        return Build.VERSION.SDK_INT < 28 ? "需要 Android 9 及以上" : "";
+        return (Build.VERSION.SDK_INT != 0 && Build.VERSION.SDK_INT < 28) ? "需要 Android 9 及以上" : "";
     }
     @Override protected void onCreate(Bundle state) {
         getIntent().putExtra("title", "无痕浏览").putExtra("tool_id", "N02");

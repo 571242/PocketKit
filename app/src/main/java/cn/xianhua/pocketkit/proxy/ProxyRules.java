@@ -9,6 +9,7 @@ import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -321,5 +322,323 @@ public final class ProxyRules {
             out.append(c < 0x20 || c == 0x7F ? '?' : c);
         }
         return out.length() < value.length() ? out + "…" : out.toString();
+    }
+
+    // ---------------------------------------------------------------- 分流命中模拟（离线、纯 Java）
+
+    /**
+     * 一次分流模拟的结论。决策顺序与 {@link ProxyConfig#buildRuntimeConfig} 生成的路由规则逐级对应：
+     * 嗅探/DNS 劫持 → 私网直连 → 精确代理域名 → 精确直连域名 → 后缀（层级深者优先，同层代理优先）
+     * → 国内 DNS 解析后匹配 CN 网段 → final 代理。全局与直连模式不读取云规则。
+     */
+    public static final class Decision {
+        /** 规范化后的主机名或 IP。 */
+        public final String host;
+        public final boolean ipLiteral;
+        /** "proxy" 或 "direct"。 */
+        public final String outbound;
+        /** "proxy-dns"、"direct-dns"；IP 目标无需解析时为空串。 */
+        public final String dns;
+        /** 命中规则的中文说明。 */
+        public final String rule;
+        /** 域名未命中任何域名规则，最终取决于国内 DNS 解析出的 IP 是否落入 CN 网段。 */
+        public final boolean needsResolve;
+        public final List<String> steps;
+
+        Decision(String host, boolean ipLiteral, String outbound, String dns, String rule,
+                 boolean needsResolve, List<String> steps) {
+            this.host = host;
+            this.ipLiteral = ipLiteral;
+            this.outbound = outbound;
+            this.dns = dns;
+            this.rule = rule;
+            this.needsResolve = needsResolve;
+            this.steps = Collections.unmodifiableList(new ArrayList<>(steps));
+        }
+
+        public boolean proxied() {
+            return "proxy".equals(outbound);
+        }
+
+        public String outboundLabel() {
+            return proxied() ? "代理" : "直连";
+        }
+
+        public String dnsLabel() {
+            if (dns.isEmpty()) return "无需解析（目标已是 IP）";
+            return "proxy-dns".equals(dns) ? "proxy-dns · 1.1.1.1（TCP，经代理）" : "direct-dns · 223.5.5.5（UDP，直连）";
+        }
+    }
+
+    /** 模拟专用的哈希索引：10 万级条目下一次查询只需枚举主机名的各级后缀。 */
+    private static final class Index {
+        final Set<String> proxyDomain = new HashSet<>();
+        final Set<String> directDomain = new HashSet<>();
+        final Set<String> proxySuffix = new HashSet<>();
+        final Set<String> directSuffix = new HashSet<>();
+        final List<byte[]> cidrNet = new ArrayList<>();
+        final List<Integer> cidrBits = new ArrayList<>();
+        final List<String> cidrText = new ArrayList<>();
+    }
+
+    private volatile Index index;
+
+    private Index index() {
+        Index current = index;
+        if (current != null) return current;
+        synchronized (this) {
+            if (index != null) return index;
+            Index built = new Index();
+            built.proxyDomain.addAll(proxyDomain);
+            built.directDomain.addAll(directDomain);
+            built.proxySuffix.addAll(proxySuffix);
+            built.directSuffix.addAll(directSuffix);
+            // 与 ProxyConfig.addSuffixRules 一致：直连后缀总是额外带上 .cn
+            built.directSuffix.add(".cn");
+            for (String cidr : directCidr) {
+                int slash = cidr.indexOf('/');
+                byte[] net = parseIpLiteral(slash < 0 ? cidr : cidr.substring(0, slash));
+                if (net == null) continue;
+                int bits = slash < 0 ? net.length * 8 : Integer.parseInt(cidr.substring(slash + 1));
+                built.cidrNet.add(net);
+                built.cidrBits.add(bits);
+                built.cidrText.add(cidr);
+            }
+            index = built;
+            return built;
+        }
+    }
+
+    /**
+     * 离线模拟一个目标在指定模式下的分流结果。
+     *
+     * @param rules      当前生效的规则；规则模式下为 null 表示未加载云规则（仅 .cn 直连）
+     * @param input      域名、网址或 IP（会自动去掉协议、路径、端口与账户信息）
+     * @param mode       "Rule" / "Global" / "Direct"（大小写不敏感）
+     * @param resolvedIp 可选：国内 DNS 对该域名的解析结果，用于判定私网与 CN 网段；可为 null
+     * @throws IllegalArgumentException 输入为空或无法识别
+     */
+    public static Decision simulate(ProxyRules rules, String input, String mode) {
+        return simulate(rules, input, mode, null);
+    }
+
+    public static Decision simulate(ProxyRules rules, String input, String mode, String resolvedIp) {
+        String host = normalizeHost(input);
+        if (host.isEmpty()) throw new IllegalArgumentException("请输入域名、网址或 IP");
+        byte[] literal = parseIpLiteral(host);
+        boolean isIp = literal != null;
+        if (!isIp && !SUFFIX.matcher(host).matches()) throw new IllegalArgumentException("无法识别的域名：" + preview(host));
+        byte[] resolved = isIp ? literal : parseIpLiteral(resolvedIp);
+        String normalized = mode == null ? "" : mode.trim();
+        boolean direct = "direct".equalsIgnoreCase(normalized);
+        boolean global = "global".equalsIgnoreCase(normalized);
+        List<String> steps = new ArrayList<>();
+
+        if (direct) {
+            steps.add("直连模式：路由只保留协议嗅探与 DNS 劫持，final = direct");
+            return new Decision(host, isIp, "direct", isIp ? "" : "direct-dns", "直连模式（全部直连，不读取云规则）", false, steps);
+        }
+        String[] domainHit = isIp || global ? null : domainMatch(rules, host);
+        String dns = isIp ? "" : global ? "proxy-dns" : domainHit == null ? "proxy-dns" : domainHit[0] + "-dns";
+        steps.add("① 嗅探协议，劫持 DNS 请求（" + (isIp ? "目标为 IP，无需解析" : "DNS 走 " + dns) + "）");
+        if (resolved != null && isPrivate(resolved)) {
+            steps.add("② 目标 IP 属于私网/保留地址 → 直连（ip_is_private）");
+            return new Decision(host, isIp, "direct", dns, "私网/保留地址直连", false, steps);
+        }
+        steps.add("② 非私网地址" + (resolved == null ? "（未提供解析结果，按公网处理）" : ""));
+        if (global) {
+            steps.add("③ 全局模式不读取云规则 → final = proxy");
+            return new Decision(host, isIp, "proxy", dns, "全局模式（除私网外全部代理）", false, steps);
+        }
+        if (isIp) {
+            steps.add("③ 目标为 IP，不参与域名与后缀规则");
+        } else if (domainHit != null) {
+            steps.add("③ 命中" + domainHit[1] + " → " + ("proxy".equals(domainHit[0]) ? "代理" : "直连"));
+            return new Decision(host, false, domainHit[0], dns, domainHit[1], false, steps);
+        } else {
+            steps.add("③ 未命中任何精确域名或后缀规则");
+        }
+        if (rules == null || rules.directCidr.isEmpty()) {
+            steps.add("④ 未加载 CN 网段规则 → final = proxy");
+            return new Decision(host, isIp, "proxy", dns, "兜底规则 final（代理）", false, steps);
+        }
+        if (resolved == null) {
+            steps.add("④ 需用 direct-dns 解析后匹配 CN 网段：落入则直连，否则 final = proxy");
+            return new Decision(host, false, "proxy", dns, "待定：取决于国内 DNS 解析出的 IP 是否属于 CN 网段", true, steps);
+        }
+        String cidr = cidrMatch(rules.index(), resolved);
+        if (cidr != null) {
+            steps.add("④ " + (isIp ? "目标 IP" : "国内 DNS 解析结果 " + preview(resolvedIp)) + " 命中 CN 网段 " + cidr + " → 直连");
+            return new Decision(host, isIp, "direct", dns, "CN 网段 " + cidr, false, steps);
+        }
+        steps.add("④ " + (isIp ? "目标 IP" : "解析结果 " + preview(resolvedIp)) + " 不属于 CN 网段 → final = proxy");
+        return new Decision(host, isIp, "proxy", dns, "兜底规则 final（代理）", false, steps);
+    }
+
+    /** 返回 {出站, 说明}；未命中返回 null。规则为 null 时退回内置 .cn 分流。 */
+    private static String[] domainMatch(ProxyRules rules, String host) {
+        if (rules == null) {
+            return host.endsWith(".cn") ? new String[]{"direct", "内置后缀 .cn（未加载云规则）"} : null;
+        }
+        Index idx = rules.index();
+        if (idx.proxyDomain.contains(host)) return new String[]{"proxy", "精确代理域名 " + host};
+        if (idx.directDomain.contains(host)) return new String[]{"direct", "精确直连域名 " + host};
+        String bestRule = null;
+        String bestSide = null;
+        int bestDepth = 0;
+        // 枚举各级后缀：普通后缀匹配自身及子域名，带点后缀只匹配子域名。
+        for (int dot = -1; dot < host.length(); dot = host.indexOf('.', dot + 1)) {
+            String plain = host.substring(dot + 1);
+            String dotted = dot >= 0 ? host.substring(dot) : null;
+            for (String candidate : new String[]{plain, dotted}) {
+                if (candidate == null || candidate.isEmpty() || ".".equals(candidate)) continue;
+                int depth = suffixDepth(candidate);
+                // 层级深者优先；同层时代理优先（与 addSuffixRules 的生成顺序一致）。
+                if (idx.proxySuffix.contains(candidate) && depth > bestDepth
+                        || idx.proxySuffix.contains(candidate) && depth == bestDepth && !"proxy".equals(bestSide)) {
+                    bestRule = candidate;
+                    bestSide = "proxy";
+                    bestDepth = depth;
+                }
+                if (idx.directSuffix.contains(candidate) && depth > bestDepth) {
+                    bestRule = candidate;
+                    bestSide = "direct";
+                    bestDepth = depth;
+                }
+            }
+            if (dot < 0 && host.indexOf('.') < 0) break;
+            if (host.indexOf('.', dot + 1) < 0) break;
+        }
+        if (bestRule == null) return null;
+        String label = ("proxy".equals(bestSide) ? "代理后缀 " : "直连后缀 ") + bestRule + "（层级 " + bestDepth + "）";
+        return new String[]{bestSide, label};
+    }
+
+    /** 与 ProxyConfig.suffixesByDepth 相同的层级算法。 */
+    private static int suffixDepth(String suffix) {
+        int depth = 1;
+        for (int i = 1; i < suffix.length(); i++) if (suffix.charAt(i) == '.') depth++;
+        return depth;
+    }
+
+    private static String cidrMatch(Index idx, byte[] address) {
+        for (int i = 0; i < idx.cidrNet.size(); i++) {
+            byte[] net = idx.cidrNet.get(i);
+            if (net.length == address.length && prefixMatches(address, net, idx.cidrBits.get(i))) return idx.cidrText.get(i);
+        }
+        return null;
+    }
+
+    private static boolean prefixMatches(byte[] address, byte[] net, int bits) {
+        int full = bits / 8;
+        for (int i = 0; i < full; i++) if (address[i] != net[i]) return false;
+        int rest = bits % 8;
+        if (rest == 0) return true;
+        int mask = (0xFF << (8 - rest)) & 0xFF;
+        return (address[full] & mask) == (net[full] & mask);
+    }
+
+    /** sing-box ip_is_private 覆盖的非公网地址：私网、回环、链路本地、组播与未指定地址。 */
+    static boolean isPrivate(byte[] a) {
+        if (a.length == 4) {
+            int b0 = a[0] & 0xFF, b1 = a[1] & 0xFF;
+            boolean zero = b0 == 0 && b1 == 0 && a[2] == 0 && a[3] == 0;
+            boolean broadcast = b0 == 255 && b1 == 255 && (a[2] & 0xFF) == 255 && (a[3] & 0xFF) == 255;
+            return zero || broadcast || b0 == 10 || b0 == 127 || (b0 == 172 && (b1 & 0xF0) == 16)
+                    || (b0 == 192 && b1 == 168) || (b0 == 169 && b1 == 254)
+                    || (b0 == 100 && (b1 & 0xC0) == 64) || (b0 & 0xF0) == 224;
+        }
+        boolean mapped = true;
+        for (int i = 0; i < 10; i++) if (a[i] != 0) mapped = false;
+        if (mapped && (a[10] & 0xFF) == 0xFF && (a[11] & 0xFF) == 0xFF) {
+            return isPrivate(new byte[]{a[12], a[13], a[14], a[15]});
+        }
+        boolean zero = true;
+        for (int i = 0; i < 15; i++) if (a[i] != 0) zero = false;
+        if (zero && (a[15] == 0 || a[15] == 1)) return true;
+        int b0 = a[0] & 0xFF, b1 = a[1] & 0xFF;
+        return (b0 & 0xFE) == 0xFC || (b0 == 0xFE && (b1 & 0xC0) == 0x80) || b0 == 0xFF;
+    }
+
+    /** 从网址、host:port、[IPv6]:port 等形式中取出主机名；国际化域名转为 ASCII。 */
+    public static String normalizeHost(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim();
+        int scheme = s.indexOf("://");
+        if (scheme >= 0) s = s.substring(scheme + 3);
+        for (char cut : new char[]{'/', '?', '#'}) {
+            int at = s.indexOf(cut);
+            if (at >= 0) s = s.substring(0, at);
+        }
+        int user = s.lastIndexOf('@');
+        if (user >= 0) s = s.substring(user + 1);
+        if (s.startsWith("[")) {
+            int close = s.indexOf(']');
+            if (close > 0) s = s.substring(1, close);
+        } else if (s.indexOf(':') > 0 && s.indexOf(':') == s.lastIndexOf(':')) {
+            s = s.substring(0, s.indexOf(':'));
+        }
+        while (s.endsWith(".")) s = s.substring(0, s.length() - 1);
+        s = s.trim().toLowerCase(Locale.ROOT);
+        if (!s.isEmpty() && parseIpLiteral(s) == null) {
+            try {
+                s = java.net.IDN.toASCII(s, java.net.IDN.ALLOW_UNASSIGNED).toLowerCase(Locale.ROOT);
+            } catch (IllegalArgumentException ignored) {
+                // 保留原值，交给后续格式校验给出可读提示
+            }
+        }
+        return s;
+    }
+
+    /** 结构化解析 IP 字面量（绝不触发 DNS），IPv4 返回 4 字节、IPv6 返回 16 字节，非法返回 null。 */
+    static byte[] parseIpLiteral(String raw) {
+        if (raw == null) return null;
+        String value = raw.trim().toLowerCase(Locale.ROOT);
+        if (value.startsWith("[") && value.endsWith("]")) value = value.substring(1, value.length() - 1);
+        int zone = value.indexOf('%');
+        if (zone >= 0) value = value.substring(0, zone);
+        if (value.isEmpty()) return null;
+        if (value.indexOf(':') < 0) {
+            if (!isIpv4(value)) return null;
+            String[] parts = value.split("\\.");
+            byte[] out = new byte[4];
+            for (int i = 0; i < 4; i++) out[i] = (byte) Integer.parseInt(parts[i]);
+            return out;
+        }
+        if (!isIpv6(value)) return null;
+        int elision = value.indexOf("::");
+        List<Integer> head = ipv6Groups(elision < 0 ? value : value.substring(0, elision));
+        List<Integer> tail = elision < 0 ? new ArrayList<>() : ipv6Groups(value.substring(elision + 2));
+        int missing = 8 - head.size() - tail.size();
+        if (missing < 0 || (elision < 0 && missing != 0)) return null;
+        byte[] out = new byte[16];
+        int group = 0;
+        for (int v : head) {
+            out[group * 2] = (byte) (v >> 8);
+            out[group * 2 + 1] = (byte) v;
+            group++;
+        }
+        group += missing;
+        for (int v : tail) {
+            out[group * 2] = (byte) (v >> 8);
+            out[group * 2 + 1] = (byte) v;
+            group++;
+        }
+        return out;
+    }
+
+    private static List<Integer> ipv6Groups(String side) {
+        List<Integer> out = new ArrayList<>();
+        if (side.isEmpty()) return out;
+        for (String part : side.split(":", -1)) {
+            if (part.indexOf('.') >= 0) {
+                String[] quad = part.split("\\.");
+                out.add((Integer.parseInt(quad[0]) << 8) | Integer.parseInt(quad[1]));
+                out.add((Integer.parseInt(quad[2]) << 8) | Integer.parseInt(quad[3]));
+            } else {
+                out.add(Integer.parseInt(part, 16));
+            }
+        }
+        return out;
     }
 }

@@ -136,20 +136,52 @@ public final class MoneyTools implements LocalTool {
 
     private void addOfferRow(LocalToolsActivity host, LinearLayout box,
                              List<EditText[]> rows, int index) {
-        EditText label = new EditText(host);
-        label.setHint("报价 " + (index + 1) + "：名称或店家");
-        EditText price = new EditText(host);
-        price.setHint("价格，例如 19.90");
-        price.setInputType(android.text.InputType.TYPE_CLASS_NUMBER
-                | android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL);
-        EditText amount = new EditText(host);
-        amount.setHint("数量，例如 500");
-        amount.setInputType(android.text.InputType.TYPE_CLASS_NUMBER
-                | android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL);
-        box.addView(label);
-        box.addView(price);
-        box.addView(amount);
+        int outline = android.graphics.Color.argb(60, 128, 145, 175);
+        LinearLayout card = new LinearLayout(host);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(host.uiDp(12), host.uiDp(10), host.uiDp(12), host.uiDp(10));
+        card.setBackground(cn.xianhua.pocketkit.ToolUi.fill(host.uiSurface(), host.uiDp(14), outline, host.uiDp(1)));
+        LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(-1, -2);
+        cardLp.topMargin = host.uiDp(8);
+
+        TextView title = new TextView(host);
+        title.setText("报价 " + (index + 1));
+        title.setTextColor(host.uiAccent());
+        title.setTextSize(13);
+        card.addView(title);
+
+        EditText label = styledOfferInput(host, "名称或店家（如：超市大袋装）", android.text.InputType.TYPE_CLASS_TEXT, outline);
+        EditText price = styledOfferInput(host, "总价格，例如 19.90",
+                android.text.InputType.TYPE_CLASS_NUMBER | android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL, outline);
+        EditText amount = styledOfferInput(host, "总数量，例如 500",
+                android.text.InputType.TYPE_CLASS_NUMBER | android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL, outline);
+        card.addView(label);
+        LinearLayout row = new LinearLayout(host);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams leftLp = new LinearLayout.LayoutParams(0, -2, 1);
+        leftLp.rightMargin = host.uiDp(6);
+        LinearLayout.LayoutParams rightLp = new LinearLayout.LayoutParams(0, -2, 1);
+        row.addView(price, leftLp);
+        row.addView(amount, rightLp);
+        card.addView(row);
+        box.addView(card, cardLp);
         rows.add(new EditText[]{label, price, amount});
+    }
+
+    private EditText styledOfferInput(LocalToolsActivity host, String hint, int inputType, int outline) {
+        EditText et = new EditText(host);
+        et.setHint(hint);
+        et.setTextColor(host.uiInk());
+        et.setHintTextColor(host.uiMuted());
+        et.setTextSize(15);
+        et.setInputType(inputType);
+        et.setSingleLine(true);
+        et.setPadding(host.uiDp(12), host.uiDp(10), host.uiDp(12), host.uiDp(10));
+        et.setBackground(cn.xianhua.pocketkit.ToolUi.fill(host.uiSurface(), host.uiDp(10), outline, host.uiDp(1)));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.topMargin = host.uiDp(6);
+        et.setLayoutParams(lp);
+        return et;
     }
 
     // ---------- B05 记账 ----------
