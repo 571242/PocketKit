@@ -1,17 +1,26 @@
 package cn.xianhua.pocketkit.proxy;
 
+import java.io.File;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
- * Off-device self-test for ProxyConfig (pure Java: org.json + SnakeYAML only).
- * Run with tools/proxy-selftest/run.sh. Exits non-zero on the first failure.
+ * ProxyConfig 离线自测（纯 Java：仅依赖 org.json 与 SnakeYAML）。
+ * 涵盖订阅协议解析、订阅兼容兜底、DoH 与 .srs 二进制 rule_set 运行时配置生成、以及动态端口测速池。
  */
 public final class ProxyConfigSelfTest {
     private static int checks = 0;
+    private static String root = ".";
 
     public static void main(String[] args) throws Exception {
+        if (args.length > 0 && args[0] != null && !args[0].isEmpty()) {
+            root = args[0];
+        }
         clashYamlVlessWsTls();
         clashJsonProxies();
         rejectsUnsupportedOptions();
@@ -19,13 +28,16 @@ public final class ProxyConfigSelfTest {
         uriTrojanSsVmess();
         uriHysteria2();
         base64UriList();
+        subscriptionCompatibilityEnhancements();
         runtimeConfigModes();
+        runtimeConfigBinarySrs();
+        runtimeConfigPoolAndCustomPort();
         runtimeConfigDirect();
         runtimeConfigReverseMapping();
         System.out.println("ProxyConfig self-test passed (" + checks + " checks)");
     }
 
-    /** The real payload shape: Clash YAML with a VLESS + WS + TLS node. */
+    /** 典型载荷形态：带 VLESS + WS + TLS 的 Clash YAML。 */
     private static void clashYamlVlessWsTls() throws Exception {
         String yaml = String.join("\n",
                 "mixed-port: 7890",
@@ -136,7 +148,6 @@ public final class ProxyConfigSelfTest {
     }
 
     private static void uriTrojanSsVmess() throws Exception {
-        // Standard SS URI: base64 of method:password@host:port
         String ss = "ss://YWVzLTEyOC1nY206cGFzcw==@1.2.3.4:8388#ss-node";
         List<ProxyConfig.Entry> ssEntries = ProxyConfig.parseUris(ss);
         check(ssEntries.size() == 1, "ss uri: one entry");
@@ -158,7 +169,7 @@ public final class ProxyConfigSelfTest {
                 + "\"id\":\"11111111-2222-3333-4444-555555555555\",\"aid\":\"0\",\"scy\":\"auto\","
                 + "\"net\":\"ws\",\"host\":\"v.example.com\",\"path\":\"/vm\",\"tls\":\"tls\",\"sni\":\"v.example.com\"}";
         String vmess = "vmess://" + java.util.Base64.getEncoder().encodeToString(
-                vmessJson.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                vmessJson.getBytes(StandardCharsets.UTF_8));
         List<ProxyConfig.Entry> vmEntries = ProxyConfig.parseUris(vmess);
         ProxyConfig.Entry vm = vmEntries.get(0);
         check(vm.usable(), "vmess usable: " + vm.rejectReason);
@@ -187,11 +198,78 @@ public final class ProxyConfigSelfTest {
         String list = "vless://uuid-1@a.example.com:443?security=tls&sni=a.example.com#A\n"
                 + "trojan://pw@b.example.com:443#B\n";
         String b64 = java.util.Base64.getEncoder().encodeToString(
-                list.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                list.getBytes(StandardCharsets.UTF_8));
         List<ProxyConfig.Entry> entries = ProxyConfig.parse(b64);
         check(entries.size() == 2, "base64 list: two entries, got " + entries.size());
         check(entries.get(0).usable() && "A".equals(entries.get(0).name), "base64 list: first node");
         check(entries.get(1).usable() && "B".equals(entries.get(1).name), "base64 list: second node");
+    }
+
+    /** 订阅兼容性强化验证：VMess allowInsecure/sni 回退、小写 host、未知 uTLS 回退、高 YAML 别名上限。 */
+    private static void subscriptionCompatibilityEnhancements() throws Exception {
+        // 1. VMess 省略 sni 时从 host 回退，且保留 allowInsecure
+        String vmJson = "{\"v\":\"2\",\"ps\":\"vm-compat\",\"add\":\"vm.example.com\",\"port\":443,"
+                + "\"id\":\"11111111-2222-3333-4444-555555555555\",\"net\":\"ws\","
+                + "\"host\":\"cdn.vm.example,backup.vm.example\",\"path\":\"/ws\",\"tls\":\"tls\","
+                + "\"allowInsecure\":true,\"fp\":\"chrome_120\"}";
+        String vmUri = "vmess://" + java.util.Base64.getEncoder().encodeToString(vmJson.getBytes(StandardCharsets.UTF_8));
+        List<ProxyConfig.Entry> vmEntries = ProxyConfig.parse(vmUri);
+        check(vmEntries.size() == 1 && vmEntries.get(0).usable(), "vmess compat usable: " + vmEntries.get(0).rejectReason);
+        JSONObject vmTls = new JSONObject(vmEntries.get(0).outboundJson).getJSONObject("tls");
+        check(vmTls.getBoolean("insecure"), "vmess allowInsecure preserved");
+        check("cdn.vm.example".equals(vmTls.getString("server_name")), "vmess sni falls back to first host");
+        check("chrome".equals(vmTls.getJSONObject("utls").getString("fingerprint")), "unknown uTLS fp falls back to chrome");
+
+        // 2. Clash YAML 小写 host 与未知指纹回退
+        String clashYaml = String.join("\n",
+                "proxies:",
+                "  - name: ws-lower",
+                "    type: vless",
+                "    server: w.example.com",
+                "    port: 443",
+                "    uuid: 11111111-2222-3333-4444-555555555555",
+                "    tls: true",
+                "    client-fingerprint: custom_unknown_fp",
+                "    network: ws",
+                "    ws-opts:",
+                "      path: /v2",
+                "      headers:",
+                "        host: edge.example.com",
+                "  - name: reality-unknown-fp",
+                "    type: vless",
+                "    server: r.example.com",
+                "    port: 443",
+                "    uuid: 11111111-2222-3333-4444-555555555555",
+                "    tls: true",
+                "    client-fingerprint: not_in_list",
+                "    reality-opts:",
+                "      public-key: pk_12345",
+                "      short-id: ab",
+                "");
+        List<ProxyConfig.Entry> clashEntries = ProxyConfig.parse(clashYaml);
+        check(clashEntries.size() == 2 && clashEntries.get(0).usable() && clashEntries.get(1).usable(),
+                "clash lower host and unknown fp accepted");
+        JSONObject wsOut = new JSONObject(clashEntries.get(0).outboundJson);
+        check("edge.example.com".equals(wsOut.getJSONObject("transport").getJSONObject("headers").getString("Host")),
+                "lowercase host accepted in ws-opts.headers");
+        check("chrome".equals(wsOut.getJSONObject("tls").getJSONObject("utls").getString("fingerprint")),
+                "clash unknown fp falls back to chrome");
+        JSONObject realityOut = new JSONObject(clashEntries.get(1).outboundJson);
+        check("chrome".equals(realityOut.getJSONObject("tls").getJSONObject("utls").getString("fingerprint")),
+                "reality unknown fp falls back to chrome");
+
+        // 3. 超过 SnakeYAML 默认 50 上限的 YAML anchor/alias 订阅
+        StringBuilder anchored = new StringBuilder();
+        anchored.append("x-ws: &ws_tpl\n  path: /shared\n  headers:\n    host: shared.example.com\n");
+        anchored.append("proxies:\n");
+        for (int i = 0; i < 65; i++) {
+            anchored.append("  - {name: \"anchor-").append(i)
+                    .append("\", type: trojan, server: a").append(i)
+                    .append(".example.com, port: 443, password: pw, network: ws, ws-opts: *ws_tpl}\n");
+        }
+        List<ProxyConfig.Entry> aliasEntries = ProxyConfig.parse(anchored.toString());
+        check(aliasEntries.size() == 65 && aliasEntries.get(64).usable(),
+                "yaml with >50 aliases parsed completely, got " + aliasEntries.size());
     }
 
     private static void runtimeConfigModes() throws Exception {
@@ -221,11 +299,13 @@ public final class ProxyConfigSelfTest {
             check("127.0.0.1:9090".equals(clashApi.getString("external_controller")), mode + ": clash api");
             check("s3cret".equals(clashApi.getString("secret")), mode + ": clash secret");
 
-            check("ipv4_only".equals(root.getJSONObject("dns").getString("strategy")),
+            JSONObject dns = root.getJSONObject("dns");
+            check(!dns.has("independent_cache"), mode + ": deprecated independent_cache omitted for sing-box 1.14");
+            check("ipv4_only".equals(dns.getString("strategy")),
                     mode + ": do not give apps unreachable proxy IPv6 destinations");
-            JSONArray servers = root.getJSONObject("dns").getJSONArray("servers");
-            check("tcp".equals(servers.getJSONObject(0).getString("type")), mode + ": proxy DNS works with TCP-only nodes");
-            check("udp".equals(servers.getJSONObject(1).getString("type")), mode + ": local DNS stays direct");
+            JSONArray servers = dns.getJSONArray("servers");
+            check("https".equals(servers.getJSONObject(0).getString("type")), mode + ": proxy DNS uses DoH HTTPS");
+            check("udp".equals(servers.getJSONObject(1).getString("type")), mode + ": local DNS stays direct UDP");
             check("1.1.1.1".equals(servers.getJSONObject(0).getString("server")), mode + ": proxy dns address");
             check("proxy".equals(servers.getJSONObject(0).getString("detour")), mode + ": proxy dns detour");
             check("223.5.5.5".equals(servers.getJSONObject(1).getString("server")), mode + ": direct dns address");
@@ -247,6 +327,91 @@ public final class ProxyConfigSelfTest {
             boolean hasCn = hasRoute(rules, "direct", "domain_suffix");
             check(hasCn == "Rule".equals(mode), mode + ": .cn direct only in RULE mode");
         }
+    }
+
+    /** 验证使用五个随包核心 .srs 构建的 Rule 模式配置：rule_set 定义、路由顺序与 DNS 禁区隔离。 */
+    private static void runtimeConfigBinarySrs() throws Exception {
+        Path rulesDir = Path.of(root, "app/src/main/assets/rules");
+        Map<String, File> srsMap = new LinkedHashMap<>();
+        for (String tag : ProxyRules.CORE_TAGS) {
+            srsMap.put(tag, rulesDir.resolve(tag + ".srs").toFile());
+        }
+        ProxyRules srsRules = ProxyRules.fromSrsFiles(srsMap, "a".repeat(64), true, "MetaCubeX/meta-rules-dat@sing");
+        String outbound = new JSONObject()
+                .put("type", "trojan").put("server", "t.example.com").put("server_port", 443)
+                .put("password", "pw")
+                .put("tls", new JSONObject().put("enabled", true).put("server_name", "t.example.com"))
+                .toString();
+
+        JSONObject cfg = new JSONObject(ProxyConfig.buildRuntimeConfig(outbound, "Rule", "sec", srsRules));
+        JSONObject route = cfg.getJSONObject("route");
+        JSONArray ruleSets = route.getJSONArray("rule_set");
+        check(ruleSets.length() == 5, "binary srs emits 5 local rule_set entries");
+        for (int i = 0; i < ruleSets.length(); i++) {
+            JSONObject rs = ruleSets.getJSONObject(i);
+            check("local".equals(rs.getString("type")), "rule_set type=local");
+            check("binary".equals(rs.getString("format")), "rule_set format=binary");
+            check(rs.getString("path").endsWith(".srs"), "rule_set path ends with .srs");
+        }
+
+        JSONArray rules = route.getJSONArray("rules");
+        check("sniff".equals(rules.getJSONObject(0).getString("action")), "srs route[0]=sniff");
+        check("hijack-dns".equals(rules.getJSONObject(1).getString("action")), "srs route[1]=hijack-dns");
+        check(rules.getJSONObject(2).optBoolean("ip_is_private", false), "srs route[2]=ip_is_private");
+        check(containsTag(rules.getJSONObject(3).getJSONArray("rule_set"), ProxyRules.TAG_GEOSITE_PRIVATE)
+                && containsTag(rules.getJSONObject(3).getJSONArray("rule_set"), ProxyRules.TAG_GEOIP_PRIVATE),
+                "srs route[3]=private direct");
+        check(containsTag(rules.getJSONObject(4).getJSONArray("rule_set"), ProxyRules.TAG_GEOSITE_CN)
+                && "direct".equals(rules.getJSONObject(4).getString("outbound")),
+                "srs route[4]=geosite-cn direct");
+        check(containsTag(rules.getJSONObject(5).getJSONArray("rule_set"), ProxyRules.TAG_GEOSITE_GEOLOCATION_NOT_CN)
+                && "proxy".equals(rules.getJSONObject(5).getString("outbound")),
+                "srs route[5]=geosite-geolocation-!cn proxy");
+        check("resolve".equals(rules.getJSONObject(6).getString("action"))
+                && "direct-dns".equals(rules.getJSONObject(6).getString("server")),
+                "srs route[6]=resolve via direct-dns");
+        check(containsTag(rules.getJSONObject(7).getJSONArray("rule_set"), ProxyRules.TAG_GEOIP_CN)
+                && "direct".equals(rules.getJSONObject(7).getString("outbound")),
+                "srs route[7]=geoip-cn direct");
+
+        JSONArray dnsRules = cfg.getJSONObject("dns").getJSONArray("rules");
+        check(dnsRules.length() == 3, "srs dns.rules has 3 geosite rules");
+        for (int i = 0; i < dnsRules.length(); i++) {
+            JSONArray rs = dnsRules.getJSONObject(i).getJSONArray("rule_set");
+            for (int j = 0; j < rs.length(); j++) {
+                check(!rs.getString(j).startsWith("geoip-"), "dns.rules never references geoip-*");
+            }
+        }
+
+        // Global 模式绝不挂载任何 rule_set
+        JSONObject globalCfg = new JSONObject(ProxyConfig.buildRuntimeConfig(outbound, "Global", "sec", srsRules));
+        check(!globalCfg.getJSONObject("route").has("rule_set"), "global ignores rule_set");
+        check(!globalCfg.getJSONObject("dns").has("rules"), "global ignores dns rules");
+    }
+
+    /** 验证六参 buildRuntimeConfigWithPool：自定义 Clash API 端口、端口回退与坏候选节点容错。 */
+    private static void runtimeConfigPoolAndCustomPort() throws Exception {
+        String outbound = new JSONObject()
+                .put("type", "trojan").put("server", "t.example.com").put("server_port", 443)
+                .put("password", "pw").toString();
+        Map<String, String> pool = new LinkedHashMap<>();
+        pool.put("node_1", new JSONObject().put("type", "trojan").put("server", "c1.example.com")
+                .put("server_port", 443).put("password", "p1").toString());
+        pool.put("bad_node", "{not-valid-json");
+        pool.put("proxy", "{\"type\":\"trojan\"}");
+
+        JSONObject customPort = new JSONObject(ProxyConfig.buildRuntimeConfigWithPool(
+                outbound, pool, "Rule", "s", null, 19091));
+        check("127.0.0.1:19091".equals(customPort.getJSONObject("experimental")
+                .getJSONObject("clash_api").getString("external_controller")), "custom clash api port 19091");
+        JSONArray outbounds = customPort.getJSONArray("outbounds");
+        check(outbounds.length() == 3, "direct + proxy + valid pool node_1 (bad_node & reserved tag skipped)");
+        check("node_1".equals(outbounds.getJSONObject(2).getString("tag")), "pool candidate tag kept");
+
+        JSONObject fallbackPort = new JSONObject(ProxyConfig.buildRuntimeConfigWithPool(
+                outbound, null, "Rule", "s", null, 0));
+        check("127.0.0.1:9090".equals(fallbackPort.getJSONObject("experimental")
+                .getJSONObject("clash_api").getString("external_controller")), "port<=0 falls back to 9090");
     }
 
     private static void runtimeConfigDirect() throws Exception {
@@ -289,7 +454,6 @@ public final class ProxyConfigSelfTest {
         JSONObject noCloud = new JSONObject(ProxyConfig.buildRuntimeConfig(outbound, "Rule", null, null));
         JSONObject fullCloud = new JSONObject(ProxyConfig.buildRuntimeConfig(outbound, "RULE", null, full));
         JSONObject emptyCloud = new JSONObject(ProxyConfig.buildRuntimeConfig(outbound, " rule ", null, empty));
-        // A shared CDN IP can map to another domain and send proxied traffic direct.
         check(!legacy.getJSONObject("dns").optBoolean("reverse_mapping", false),
                 "Rule: three-argument DNS reverse_mapping remains disabled");
         check(!noCloud.getJSONObject("dns").optBoolean("reverse_mapping", false),
@@ -298,6 +462,13 @@ public final class ProxyConfigSelfTest {
                 "Rule: populated cloud DNS reverse_mapping remains disabled");
         check(!emptyCloud.getJSONObject("dns").optBoolean("reverse_mapping", false),
                 "Rule: empty cloud DNS reverse_mapping remains disabled");
+    }
+
+    private static boolean containsTag(JSONArray arr, String tag) {
+        for (int i = 0; i < arr.length(); i++) {
+            if (tag.equals(arr.optString(i))) return true;
+        }
+        return false;
     }
 
     private static boolean hasAction(JSONArray rules, String action) {

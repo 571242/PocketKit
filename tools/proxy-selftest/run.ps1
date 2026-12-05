@@ -1,0 +1,95 @@
+﻿# Windows PowerShell 原生代理模块离线自测入口（无需 Git Bash）。
+# 用法：powershell -ExecutionPolicy Bypass -File tools\proxy-selftest\run.ps1
+$ErrorActionPreference = 'Stop'
+$env:PYTHONDONTWRITEBYTECODE = '1'
+
+$root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
+$jdk = if ($env:JAVA_HOME) { $env:JAVA_HOME } else { 'F:\mlbuild\tools\jdk-17.0.20.1+1' }
+$sdk = if ($env:ANDROID_HOME) { $env:ANDROID_HOME } else { 'F:\mlbuild\sdk' }
+$androidJar = if ($env:ANDROID_JAR) { $env:ANDROID_JAR } else { Join-Path $sdk 'platforms\android-36\android.jar' }
+$javac = Join-Path $jdk 'bin\javac.exe'
+$java = Join-Path $jdk 'bin\java.exe'
+
+if (!(Test-Path $javac)) { throw "未找到 javac: $javac" }
+if (!(Test-Path $androidJar)) { throw "未找到 android.jar: $androidJar" }
+
+$snakeYaml = Join-Path $root 'app\libs\snakeyaml-2.0.jar'
+$repairDir = Join-Path $root '.scratch\proxy-repair'
+$jsonJar = Join-Path $repairDir 'org.json.jar'
+$out = Join-Path $repairDir 'selftest-classes-ps'
+$tmp = Join-Path $out 'tmp'
+$configs = Join-Path $repairDir 'runtime-configs-ps'
+New-Item -ItemType Directory -Force -Path $repairDir, $out, $tmp | Out-Null
+if (Test-Path $configs) { Remove-Item -Recurse -Force $configs }
+
+if (!(Test-Path $jsonJar)) {
+    $cacheRoots = @()
+    if ($env:GRADLE_USER_HOME) { $cacheRoots += (Join-Path $env:GRADLE_USER_HOME 'caches\modules-2\files-2.1\org.json\json') }
+    $cacheRoots += 'F:\.caches\gradle\caches\modules-2\files-2.1\org.json\json'
+    $cacheRoots += (Join-Path $env:USERPROFILE '.gradle\caches\modules-2\files-2.1\org.json\json')
+    $found = $cacheRoots | Where-Object { Test-Path $_ } | ForEach-Object { Get-ChildItem -Recurse -Filter 'json-*.jar' $_ } | Sort-Object FullName | Select-Object -Last 1
+    if (-not $found) { throw 'Gradle 缓存中未找到 org.json jar' }
+    Copy-Item $found.FullName $jsonJar
+}
+
+$proxySrc = Join-Path $root 'app\src\main\java\cn\xianhua\pocketkit\proxy'
+$testSrc = Join-Path $root 'tools\proxy-selftest\src\cn\xianhua\pocketkit\proxy'
+$stub = Join-Path $root 'tools\proxy-selftest\stub'
+
+function Invoke-Java([string]$cp, [string[]]$javaArgs) {
+    # PowerShell 5.1 传 -Dkey.sub=val 时必须整段加双引号，防止按点号拆参
+    & $java "-Djava.io.tmpdir=$tmp" "-Dfile.encoding=UTF-8" "-Dstdout.encoding=UTF-8" "-Dstderr.encoding=UTF-8" -cp $cp @javaArgs
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+}
+
+# 1. ProxyConfig 与订阅兼容、DoH/rule_set 配置结构自测
+& $javac -encoding UTF-8 -nowarn -cp "$snakeYaml;$jsonJar" -d $out `
+    "$proxySrc\SrsRuleSet.java" "$proxySrc\ProxyConfig.java" "$proxySrc\ProxyRules.java" "$testSrc\ProxyConfigSelfTest.java"
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+Invoke-Java "$out;$snakeYaml;$jsonJar" @('cn.xianhua.pocketkit.proxy.ProxyConfigSelfTest', $root)
+
+# 2. 节点持久化与跨订阅隔离自测
+& $javac -encoding UTF-8 -nowarn -cp "$snakeYaml;$jsonJar;$androidJar" -d $out `
+    "$stub\cn\xianhua\pocketkit\proxy\ProxyState.java" "$proxySrc\SrsRuleSet.java" "$proxySrc\ProxyConfig.java" `
+    "$proxySrc\ProxyRules.java" "$proxySrc\ProxyProfileManager.java" "$testSrc\NodePersistenceSelfTest.java"
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+Invoke-Java "$out;$snakeYaml;$jsonJar;$androidJar" @('cn.xianhua.pocketkit.proxy.NodePersistenceSelfTest')
+
+# 3. 订阅兼容、本地导入与并发同步自测
+python -B (Join-Path $PSScriptRoot 'subscription-selftest.py')
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+# 4. SrsRuleSet 二进制解析、随包五核心包与离线分流模拟自测
+& $javac -encoding UTF-8 -nowarn -cp "$snakeYaml;$jsonJar;$androidJar" -d $out `
+    "$proxySrc\SrsRuleSet.java" "$proxySrc\ProxyConfig.java" "$proxySrc\ProxyRules.java" `
+    "$proxySrc\ProxyRulesStore.java" "$testSrc\ProxyRulesSelfTest.java"
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+Invoke-Java "$out;$snakeYaml;$jsonJar;$androidJar" @('cn.xianhua.pocketkit.proxy.ProxyRulesSelfTest', $root)
+
+# 5. 云端 V1/V2 (.srs) 安全传输自测
+python -B (Join-Path $PSScriptRoot 'transport-selftest.py')
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+# 6. 运行时配置导出 + schema-check + 可选真 sing-box.exe check
+& $javac -encoding UTF-8 -nowarn -cp "$snakeYaml;$jsonJar" -d $out `
+    "$proxySrc\SrsRuleSet.java" "$proxySrc\ProxyConfig.java" "$proxySrc\ProxyRules.java" "$testSrc\RuntimeConfigExport.java"
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+Invoke-Java "$out;$snakeYaml;$jsonJar" @('cn.xianhua.pocketkit.proxy.RuntimeConfigExport', $configs, $root)
+
+$schema = if ($env:SINGBOX_SCHEMA) { $env:SINGBOX_SCHEMA } else { Join-Path $repairDir 'schema.json' }
+$jsonFiles = (Get-ChildItem "$configs\*.json").FullName
+if (Test-Path $schema) {
+    python -B (Join-Path $PSScriptRoot 'schema-check.py') --schema $schema @jsonFiles
+} else {
+    python -B (Join-Path $PSScriptRoot 'schema-check.py') @jsonFiles
+}
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+$singboxExe = if ($env:SINGBOX_BIN) { $env:SINGBOX_BIN } else { Join-Path $repairDir 'sing-box.exe' }
+if (Test-Path $singboxExe) {
+    foreach ($cfg in $jsonFiles) {
+        & $singboxExe check -c $cfg
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    }
+    Write-Output "sing-box native check passed ($($jsonFiles.Count) configs)"
+}

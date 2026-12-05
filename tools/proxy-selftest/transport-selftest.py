@@ -1,24 +1,54 @@
-"""Exercise the real cloud transport with fake Android networks, without a device or real TLS bypass."""
+"""使用模拟物理网络与文件/资产桩验证 ProxyRulesStore V1/V2 (.srs) 安全传输与落盘校验。"""
 import os
 import pathlib
+import shutil
 import subprocess
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 OUT = ROOT / '.scratch/cloud-transport-selftest'
 JDK = pathlib.Path(os.environ.get('JAVA_HOME', 'F:/mlbuild/tools/jdk-17.0.20.1+1'))
-ANDROID = pathlib.Path('F:/mlbuild/sdk/platforms/android-36/android.jar')
+ANDROID = pathlib.Path(os.environ.get('ANDROID_HOME', 'F:/mlbuild/sdk')) / 'platforms/android-36/android.jar'
 JSON = ROOT / '.scratch/proxy-repair/org.json.jar'
 
 SOURCES = {
+'android/content/SharedPreferences.java': r'''
+package android.content;
+public interface SharedPreferences {
+    String getString(String key, String defValue);
+    int getInt(String key, int defValue);
+    long getLong(String key, long defValue);
+    boolean getBoolean(String key, boolean defValue);
+    Editor edit();
+    interface Editor {
+        Editor putString(String key, String value);
+        Editor putInt(String key, int value);
+        Editor putLong(String key, long value);
+        Editor putBoolean(String key, boolean value);
+        Editor remove(String key);
+        boolean commit();
+        void apply();
+    }
+}
+''',
+'android/content/res/AssetManager.java': r'''
+package android.content.res;
+import java.io.IOException;
+import java.io.InputStream;
+public class AssetManager {
+    public InputStream open(String fileName) throws IOException {
+        throw new IOException("stub asset not found: " + fileName);
+    }
+}
+''',
 'android/content/Context.java': r'''
 package android.content;
 public abstract class Context {
     public static final int MODE_PRIVATE=0;
     public Context getApplicationContext(){return this;}
     public abstract <T> T getSystemService(Class<T> type);
-    public SharedPreferences getSharedPreferences(String n,int m){throw new UnsupportedOperationException();}
-    public java.io.File getFilesDir(){throw new UnsupportedOperationException();}
-    public android.content.res.AssetManager getAssets(){throw new UnsupportedOperationException();}
+    public abstract SharedPreferences getSharedPreferences(String n,int m);
+    public abstract java.io.File getFilesDir();
+    public abstract android.content.res.AssetManager getAssets();
 }
 ''',
 'android/net/Network.java': r'''
@@ -47,16 +77,43 @@ public abstract class ConnectivityManager {
 'cn/xianhua/pocketkit/proxy/CloudTransportSelfTest.java': r'''
 package cn.xianhua.pocketkit.proxy;
 import android.content.Context;
+import android.content.SharedPreferences;
+import android.content.res.AssetManager;
 import android.net.*;
 import java.net.*;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.*;
+import java.util.*;
+import org.json.*;
 
 public final class CloudTransportSelfTest {
     static int physicalCalls, activeCalls, checks;
     static String scenario="ok", location="";
     static byte[] body="{\"ok\":true}".getBytes(StandardCharsets.UTF_8);
+    static final Map<String, byte[]> pathPayloads = new HashMap<>();
     static final String HUB="https://hub.example/api/check-update";
+
+    static final class MemPrefs implements SharedPreferences {
+        final Map<String, Object> data = new HashMap<>();
+        public String getString(String k, String d) { Object v = data.get(k); return v instanceof String ? (String) v : d; }
+        public int getInt(String k, int d) { Object v = data.get(k); return v instanceof Integer ? (Integer) v : d; }
+        public long getLong(String k, long d) { Object v = data.get(k); return v instanceof Long ? (Long) v : d; }
+        public boolean getBoolean(String k, boolean d) { Object v = data.get(k); return v instanceof Boolean ? (Boolean) v : d; }
+        public Editor edit() {
+            Map<String, Object> staged = new HashMap<>(data);
+            return new Editor() {
+                public Editor putString(String k, String v) { if (v == null) staged.remove(k); else staged.put(k, v); return this; }
+                public Editor putInt(String k, int v) { staged.put(k, v); return this; }
+                public Editor putLong(String k, long v) { staged.put(k, v); return this; }
+                public Editor putBoolean(String k, boolean v) { staged.put(k, v); return this; }
+                public Editor remove(String k) { staged.remove(k); return this; }
+                public boolean commit() { data.clear(); data.putAll(staged); return true; }
+                public void apply() { commit(); }
+            };
+        }
+    }
+
     static final Network physical=new Network(){public URLConnection openConnection(URL u)throws IOException{
         physicalCalls++;
         if(scenario.equals("reset")||scenario.equals("both-reset"))throw new SocketException("Connection reset");
@@ -70,7 +127,8 @@ public final class CloudTransportSelfTest {
         public InputStream getInputStream(){
             if(scenario.equals("partial-reset"))return new InputStream(){int n;
                 public int read()throws IOException{if(n++<5)return 'x';throw new SocketException("Connection reset");}};
-            return new ByteArrayInputStream(body);
+            byte[] mapped = pathPayloads.get(u.getPath());
+            return new ByteArrayInputStream(mapped != null ? mapped : body);
         }
     };}
     static final ConnectivityManager manager=new ConnectivityManager(){
@@ -78,12 +136,117 @@ public final class CloudTransportSelfTest {
         public Network[] getAllNetworks(){return new Network[]{vpn,physical};}
         public NetworkCapabilities getNetworkCapabilities(Network n){return new NetworkCapabilities(n==physical);}
     };
-    static final Context context=new Context(){public <T>T getSystemService(Class<T>type){return type.cast(manager);}};
-    static void reset(String s){scenario=s;location="";physicalCalls=activeCalls=0;body="{\"ok\":true}".getBytes(StandardCharsets.UTF_8);}
+
+    static void reset(String s){scenario=s;location="";physicalCalls=activeCalls=0;pathPayloads.clear();body="{\"ok\":true}".getBytes(StandardCharsets.UTF_8);}
     static void check(boolean value,String label){checks++;if(!value)throw new AssertionError(label);}
     interface Work{void run()throws Exception;}
     static void rejects(Work work,String label)throws Exception{try{work.run();throw new AssertionError(label);}catch(IOException expected){checks++;}}
+
+    static void testV2SrsDownloadAndFallback(Path repoRoot, Path sandboxDir) throws Exception {
+        Path assetsRules = repoRoot.resolve("app/src/main/assets/rules");
+        Path filesDir = Files.createDirectories(sandboxDir.resolve("files"));
+        MemPrefs prefs = new MemPrefs();
+        AssetManager assets = new AssetManager() {
+            @Override public InputStream open(String fileName) throws IOException {
+                return Files.newInputStream(repoRoot.resolve("app/src/main/assets").resolve(fileName));
+            }
+        };
+        Context ctx = new Context() {
+            public <T> T getSystemService(Class<T> type) { return type.cast(manager); }
+            public SharedPreferences getSharedPreferences(String n, int m) { return prefs; }
+            public File getFilesDir() { return filesDir.toFile(); }
+            public AssetManager getAssets() { return assets; }
+        };
+
+        ProxyRulesStore store = new ProxyRulesStore(ctx);
+        // 1. 验证随包内置 .srs 自动释放与三层兜底加载
+        ProxyRules builtIn = store.load();
+        check(builtIn.hasBinaryRuleSets() && builtIn.isBuiltIn(), "首次加载应自动释放随包 .srs");
+        check(builtIn.packageCount() == 5 && builtIn.entryCount() == 141422, "随包五包条目数与 manifest 一致");
+        check(store.statusLine().contains("随包") && store.statusLine().contains("141422"), "状态文案含随包与总条数");
+
+        // 2. 构造合法 V2 云端 .srs 清单并走真实物理网络下载验证
+        reset("ok");
+        JSONObject assetManifest = new JSONObject(Files.readString(assetsRules.resolve("manifest.json"), StandardCharsets.UTF_8));
+        JSONArray srcFiles = assetManifest.getJSONArray("files");
+        JSONArray v2Files = new JSONArray();
+        for (int i = 0; i < srcFiles.length(); i++) {
+            JSONObject item = srcFiles.getJSONObject(i);
+            String sha = item.getString("sha256");
+            byte[] srsBytes = Files.readAllBytes(assetsRules.resolve(item.getString("file")));
+            String p = "/rules-srs/" + sha + ".srs";
+            pathPayloads.put(p, srsBytes);
+            v2Files.put(new JSONObject()
+                    .put("tag", item.getString("tag"))
+                    .put("file", item.getString("file"))
+                    .put("sha256", sha)
+                    .put("bytes", srsBytes.length)
+                    .put("entries", item.getInt("entries"))
+                    .put("url", "https://hub.example" + p));
+        }
+        String v2Version = ProxyRules.sha256Hex(v2Files.toString().getBytes(StandardCharsets.UTF_8));
+        JSONObject v2Payload = new JSONObject()
+                .put("rulesV2SchemaVersion", 2)
+                .put("rulesV2MinAppCode", 41)
+                .put("rulesV2Version", v2Version)
+                .put("rulesV2Sha256", v2Version)
+                .put("rulesV2Source", "MetaCubeX/meta-rules-dat")
+                .put("rulesV2SourceCommit", assetManifest.getString("commit"))
+                .put("rulesV2TotalEntries", 141422)
+                .put("rulesV2Files", v2Files);
+
+        ProxyRulesStore.PendingSrsBundle pending = store.downloadSrsBundle(HUB, v2Payload);
+        check(physicalCalls == 5, "V2 首次下载五个 .srs 分包");
+        check(pending.totalEntries == 141422 && pending.files.size() == 5, "V2 下载统计正确");
+        check(store.commitSrsBundle(pending), "V2 原子提交成功");
+
+        ProxyRules active = store.load();
+        check(active.hasBinaryRuleSets() && !active.isBuiltIn() && v2Version.equals(active.sha256), "load() 切换为已验签云端 V2");
+        check(store.statusLine().contains("云端") && store.statusLine().contains("141422"), "状态更新为云端规则");
+
+        // 3. 再次下载同一版本时命中本地内容寻址缓存，零网络请求
+        physicalCalls = 0;
+        ProxyRulesStore.PendingSrsBundle cached = store.downloadSrsBundle(HUB, v2Payload);
+        check(physicalCalls == 0 && cached.totalEntries == 141422, "V2 相同分包复用本地存储跳过重复下载");
+
+        // 4. 错误路径拦截：错字节、跨源 URL、损坏 .srs 魔数、缺少核心分包
+        JSONObject badSha = new JSONObject(v2Payload.toString());
+        String fakeSha = "f".repeat(64);
+        badSha.getJSONArray("rulesV2Files").getJSONObject(0)
+                .put("sha256", fakeSha)
+                .put("url", "https://hub.example/rules-srs/" + fakeSha + ".srs");
+        pathPayloads.put("/rules-srs/" + fakeSha + ".srs", Files.readAllBytes(assetsRules.resolve("geosite-private.srs")));
+        rejects(() -> store.downloadSrsBundle(HUB, badSha), "V2 SHA-256 不匹配必须拒绝");
+
+        JSONObject badMagic = new JSONObject(v2Payload.toString());
+        byte[] garbage = "BAD_SRS_BYTES_123456".getBytes(StandardCharsets.UTF_8);
+        String gSha = ProxyRules.sha256Hex(garbage);
+        badMagic.getJSONArray("rulesV2Files").getJSONObject(0)
+                .put("sha256", gSha).put("bytes", garbage.length)
+                .put("url", "https://hub.example/rules-srs/" + gSha + ".srs");
+        pathPayloads.put("/rules-srs/" + gSha + ".srs", garbage);
+        rejects(() -> store.downloadSrsBundle(HUB, badMagic), "V2 损坏 .srs 魔数必须拒绝");
+
+        JSONObject crossOrigin = new JSONObject(v2Payload.toString());
+        crossOrigin.getJSONArray("rulesV2Files").getJSONObject(0)
+                .put("url", "https://evil.example/rules-srs/" + v2Files.getJSONObject(0).getString("sha256") + ".srs");
+        rejects(() -> store.downloadSrsBundle(HUB, crossOrigin), "V2 跨源分包 URL 必须拒绝");
+
+        // 5. 验证一键恢复随包内置兜底
+        check(store.resetToBuiltIn(), "resetToBuiltIn() 成功");
+        ProxyRules restored = store.load();
+        check(restored.hasBinaryRuleSets() && restored.isBuiltIn(), "重置后恢复为随包内置 .srs 核心包");
+    }
+
     public static void main(String[]args)throws Exception{
+        Path repoRoot = Paths.get(args[0]);
+        Path sandboxDir = Files.createTempDirectory("transport-sandbox-");
+        Context context = new Context(){
+            public <T>T getSystemService(Class<T>type){return type.cast(manager);}
+            public SharedPreferences getSharedPreferences(String n, int m){throw new UnsupportedOperationException();}
+            public File getFilesDir(){return sandboxDir.toFile();}
+            public AssetManager getAssets(){return new AssetManager();}
+        };
         URL.setURLStreamHandlerFactory(protocol->"https".equals(protocol)?new URLStreamHandler(){
             protected URLConnection openConnection(URL u)throws IOException{activeCalls++;
                 if(scenario.equals("both-reset"))throw new SocketException("Connection reset");
@@ -116,6 +279,8 @@ public final class CloudTransportSelfTest {
         reset("ok");body=new byte[ProxyRules.MAX_BYTES+1];
         rejects(()->store.fetchManifest(HUB),"oversized payload rejected");
         check(activeCalls==0,"size rejection is not retried");
+
+        testV2SrsDownloadAndFallback(repoRoot, sandboxDir);
         System.out.println("Cloud transport self-test passed ("+checks+" checks)");
     }
 }
@@ -123,7 +288,27 @@ public final class CloudTransportSelfTest {
 }
 
 
+def ensure_org_json():
+    """若暂存目录缺少 org.json.jar，自动从本地 Gradle 缓存补齐。"""
+    if JSON.is_file():
+        return
+    JSON.parent.mkdir(parents=True, exist_ok=True)
+    candidates = []
+    if os.environ.get('GRADLE_USER_HOME'):
+        candidates.append(pathlib.Path(os.environ['GRADLE_USER_HOME']))
+    candidates.extend([pathlib.Path('F:/.caches/gradle'), pathlib.Path.home() / '.gradle'])
+    for base in candidates:
+        root = base / 'caches/modules-2/files-2.1/org.json/json'
+        if root.is_dir():
+            jars = sorted(root.rglob('json-*.jar'))
+            if jars:
+                shutil.copy2(jars[-1], JSON)
+                return
+    raise SystemExit('缺少测试依赖 org.json.jar，且未在 Gradle 缓存中找到')
+
+
 def main():
+    ensure_org_json()
     OUT.mkdir(parents=True, exist_ok=True)
     sources = []
     for name, text in SOURCES.items():
@@ -136,10 +321,14 @@ def main():
     source_dir = ROOT / 'app/src/main/java/cn/xianhua/pocketkit/proxy'
     cp = os.pathsep.join([str(JSON), str(ANDROID)])
     subprocess.run([str(JDK / 'bin/javac.exe'), '-encoding', 'UTF-8', '-cp', cp,
-                    '-d', str(classes), *sources, str(source_dir / 'ProxyRules.java'),
+                    '-d', str(classes), *sources,
+                    str(source_dir / 'SrsRuleSet.java'),
+                    str(source_dir / 'ProxyRules.java'),
                     str(source_dir / 'ProxyRulesStore.java')], check=True)
-    subprocess.run([str(JDK / 'bin/java.exe'), '-cp', os.pathsep.join([str(classes), cp]),
-                    'cn.xianhua.pocketkit.proxy.CloudTransportSelfTest'], check=True)
+    subprocess.run([str(JDK / 'bin/java.exe'), '-Dfile.encoding=UTF-8',
+                    '-Djava.io.tmpdir=' + str(OUT),
+                    '-cp', os.pathsep.join([str(classes), cp]),
+                    'cn.xianhua.pocketkit.proxy.CloudTransportSelfTest', str(ROOT)], check=True)
 
 
 if __name__ == '__main__':

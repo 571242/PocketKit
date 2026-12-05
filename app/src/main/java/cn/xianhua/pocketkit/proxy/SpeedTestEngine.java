@@ -22,6 +22,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -114,12 +115,19 @@ public final class SpeedTestEngine {
         return t;
     });
 
+    private static final AtomicInteger GLOBAL_ACTIVE_COUNT = new AtomicInteger(0);
+
     private final AtomicBoolean running = new AtomicBoolean(false);
     private final AtomicBoolean cancelled = new AtomicBoolean(false);
     private final Set<HttpURLConnection> openConnections = ConcurrentHashMap.newKeySet();
 
     public SpeedTestEngine(Context context) {
         this.appContext = context.getApplicationContext();
+    }
+
+    /** 供后台静默规则同步避让：当前是否有任何带宽测速任务正在执行。 */
+    public static boolean isTestingAny() {
+        return GLOBAL_ACTIVE_COUNT.get() > 0;
     }
 
     public boolean isRunning() {
@@ -144,77 +152,87 @@ public final class SpeedTestEngine {
     public void start(SourcePreset preset, RouteChannel channel, int budgetMb, Listener listener) {
         if (!running.compareAndSet(false, true)) return;
         cancelled.set(false);
+        GLOBAL_ACTIVE_COUNT.incrementAndGet();
         final long budgetBytes = Math.max(5L, budgetMb) * 1024L * 1024L;
 
-        runner.execute(() -> {
-            AtomicLong totalBytes = new AtomicLong(0L);
-            AtomicBoolean hitCap = new AtomicBoolean(false);
-            double pingMs = -1;
-            double jitterMs = -1;
-            double downMbps = 0;
-            double upMbps = 0;
-            String note = "";
+        try {
+            runner.execute(() -> {
+                AtomicLong totalBytes = new AtomicLong(0L);
+                AtomicBoolean hitCap = new AtomicBoolean(false);
+                double pingMs = -1;
+                double jitterMs = -1;
+                double downMbps = 0;
+                double upMbps = 0;
+                String note = "";
 
-            try {
-                if (channel == RouteChannel.FORCE_PROXY
-                        && ProxyState.get().getStatus() != ProxyState.Status.CONNECTED) {
-                    throw new IOException("当前代理未连接，无法使用「强制走代理隧道」通道，请先启动代理或切换通道");
-                }
-                Network directNet = (channel == RouteChannel.FORCE_DIRECT)
-                        ? ProxyNodeTester.findPhysicalDirectNetwork(appContext) : null;
+                try {
+                    if (channel == RouteChannel.FORCE_PROXY
+                            && ProxyState.get().getStatus() != ProxyState.Status.CONNECTED) {
+                        throw new IOException("当前代理未连接，无法使用「强制走代理隧道」通道，请先启动代理或切换通道");
+                    }
+                    Network directNet = (channel == RouteChannel.FORCE_DIRECT)
+                            ? ProxyNodeTester.findPhysicalDirectNetwork(appContext) : null;
 
-                // 阶段 1：Ping & RFC 3550 Jitter（5 次首字节握手采样）
-                emit(listener, "探测延迟与抖动…", 0, false, false, -1, -1, 0, budgetBytes);
-                double[] pj = measurePingAndJitter(preset.pingUrl, channel, directNet);
-                pingMs = pj[0];
-                jitterMs = pj[1];
-                if (cancelled.get()) {
-                    finish(listener, new Summary(pingMs, jitterMs, 0, 0, totalBytes.get(), false, true, "已手动停止"));
-                    return;
-                }
-                emit(listener, "测试下行带宽…", 0, false, false, pingMs, jitterMs, totalBytes.get(), budgetBytes);
+                    // 阶段 1：Ping & RFC 3550 Jitter（5 次首字节握手采样）
+                    emit(listener, "探测延迟与抖动…", 0, false, false, -1, -1, 0, budgetBytes);
+                    double[] pj = measurePingAndJitter(preset.pingUrl, channel, directNet);
+                    pingMs = pj[0];
+                    jitterMs = pj[1];
+                    if (cancelled.get()) {
+                        finish(listener, new Summary(pingMs, jitterMs, 0, 0, totalBytes.get(), false, true, "已手动停止"));
+                        return;
+                    }
+                    emit(listener, "测试下行带宽…", 0, false, false, pingMs, jitterMs, totalBytes.get(), budgetBytes);
 
-                // 阶段 2：多流并发下行带宽测速（下行预算占总预算的 75%，为上行预留额度）
-                long downCapBytes = (long) (budgetBytes * 0.75);
-                downMbps = measureDownload(preset.downloadUrl, channel, directNet,
-                        totalBytes, downCapBytes, budgetBytes, hitCap, pingMs, jitterMs, listener);
-                if (cancelled.get()) {
-                    finish(listener, new Summary(pingMs, jitterMs, downMbps, 0, totalBytes.get(), hitCap.get(), true, "已手动停止"));
-                    return;
-                }
+                    // 阶段 2：多流并发下行带宽测速（下行预算占总预算的 75%，为上行预留额度）
+                    long downCapBytes = (long) (budgetBytes * 0.75);
+                    downMbps = measureDownload(preset.downloadUrl, channel, directNet,
+                            totalBytes, downCapBytes, budgetBytes, hitCap, pingMs, jitterMs, listener);
+                    if (cancelled.get()) {
+                        finish(listener, new Summary(pingMs, jitterMs, downMbps, 0, totalBytes.get(), hitCap.get(), true, "已手动停止"));
+                        return;
+                    }
 
-                // 阶段 3：流式分块上行带宽测速（ChunkedStreamingMode 零大内存缓冲）
-                if (totalBytes.get() < budgetBytes - 512 * 1024) {
-                    emit(listener, "测试上行带宽…", 0, true, false, pingMs, jitterMs, totalBytes.get(), budgetBytes);
-                    upMbps = measureUpload(preset.uploadUrl, channel, directNet,
-                            totalBytes, budgetBytes, hitCap, pingMs, jitterMs, listener);
-                } else {
-                    note = "已触达流量省流上限，跳过上行阶段";
-                }
+                    // 阶段 3：流式分块上行带宽测速（ChunkedStreamingMode 零大内存缓冲）
+                    if (totalBytes.get() < budgetBytes - 512 * 1024) {
+                        emit(listener, "测试上行带宽…", 0, true, false, pingMs, jitterMs, totalBytes.get(), budgetBytes);
+                        upMbps = measureUpload(preset.uploadUrl, channel, directNet,
+                                totalBytes, budgetBytes, hitCap, pingMs, jitterMs, listener);
+                    } else {
+                        note = "已触达流量省流上限，跳过上行阶段";
+                    }
 
-                if (hitCap.get() && note.isEmpty()) {
-                    note = "已触发 " + budgetMb + " MB 省流保护上限并自动停止";
-                } else if (note.isEmpty()) {
-                    note = preset.label + " · " + channel.label;
-                }
+                    if (hitCap.get() && note.isEmpty()) {
+                        note = "已触发 " + budgetMb + " MB 省流保护上限并自动停止";
+                    } else if (note.isEmpty()) {
+                        note = preset.label + " · " + channel.label;
+                    }
 
-                finish(listener, new Summary(pingMs, jitterMs, downMbps, upMbps,
-                        totalBytes.get(), hitCap.get(), cancelled.get(), note));
-            } catch (Throwable ex) {
-                if (cancelled.get()) {
                     finish(listener, new Summary(pingMs, jitterMs, downMbps, upMbps,
-                            totalBytes.get(), hitCap.get(), true, "已手动停止"));
-                } else {
-                    final String errMsg = ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage();
-                    main.post(() -> {
-                        if (listener != null) listener.onError("测速中断：" + errMsg);
-                    });
+                            totalBytes.get(), hitCap.get(), cancelled.get(), note));
+                } catch (Throwable ex) {
+                    if (cancelled.get()) {
+                        finish(listener, new Summary(pingMs, jitterMs, downMbps, upMbps,
+                                totalBytes.get(), hitCap.get(), true, "已手动停止"));
+                    } else {
+                        final String errMsg = ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage();
+                        main.post(() -> {
+                            if (listener != null) listener.onError("测速中断：" + errMsg);
+                        });
+                    }
+                } finally {
+                    stop();
+                    running.set(false);
+                    GLOBAL_ACTIVE_COUNT.decrementAndGet();
                 }
-            } finally {
-                stop();
-                running.set(false);
+            });
+        } catch (RuntimeException rejected) {
+            running.set(false);
+            GLOBAL_ACTIVE_COUNT.decrementAndGet();
+            if (listener != null) {
+                main.post(() -> listener.onError("测速引擎已关闭"));
             }
-        });
+        }
     }
 
     private double[] measurePingAndJitter(String urlStr, RouteChannel channel, Network directNet) {

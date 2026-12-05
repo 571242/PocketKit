@@ -7,7 +7,6 @@ import http.client
 import importlib.util
 import json
 import os
-import re
 import shutil
 import tempfile
 import threading
@@ -45,7 +44,6 @@ class HubTest(unittest.TestCase):
         os.makedirs(cls.releases, exist_ok=True)
         with open(os.path.join(cls.releases, "PocketKit-0.9.2.apk"), "wb") as f:
             f.write(b"existing-apk")
-        os.symlink("PocketKit-0.9.2.apk", os.path.join(cls.releases, "latest.apk"))
         with open(os.path.join(cls.tmp, "config.json"), "w", encoding="utf-8") as f:
             json.dump({"versionName": "0.9.2", "versionCode": 20, "minSupportedCode": 1,
                        "title": "t", "changelog": "c", "downloadUrl": "u",
@@ -121,6 +119,84 @@ class HubTest(unittest.TestCase):
             os.unlink(artifact)
             os.unlink(self.mod.RULE_MANIFEST_FILE)
 
+    def test_v2_srs_dual_track_publication_and_fail_closed(self):
+        import hashlib
+        os.makedirs(self.mod.RULES_SRS_DIR, exist_ok=True)
+        os.makedirs(self.mod.RULE_SOURCES_DIR, exist_ok=True)
+        tags = ("geosite-private", "geosite-cn", "geosite-geolocation-!cn", "geoip-private", "geoip-cn")
+        srs_files = []
+        created_paths = []
+        try:
+            for idx, tag in enumerate(tags):
+                data = b"SRS\x02payload-" + tag.encode("utf-8") + bytes([idx])
+                sha = hashlib.sha256(data).hexdigest()
+                path = os.path.join(self.mod.RULES_SRS_DIR, sha + ".srs")
+                with open(path, "wb") as stream:
+                    stream.write(data)
+                created_paths.append(path)
+                srs_files.append({
+                    "tag": tag, "file": tag + ".srs", "sha256": sha,
+                    "bytes": len(data), "entries": 10 + idx,
+                    "url": self.mod.BASE_URL + "/rules-srs/" + sha + ".srs",
+                })
+            lic_path = os.path.join(self.mod.RULE_SOURCES_DIR, "META-RULES-DAT-LICENSE.txt")
+            with open(lic_path, "wb") as stream:
+                stream.write(b"GNU GENERAL PUBLIC LICENSE Version 3")
+            created_paths.append(lic_path)
+            v2_ver = hashlib.sha256(json.dumps(srs_files, sort_keys=True).encode()).hexdigest()
+            v2_manifest = {
+                "rulesV2SchemaVersion": 2,
+                "rulesV2Version": v2_ver,
+                "rulesV2Sha256": v2_ver,
+                "rulesV2TotalBytes": sum(x["bytes"] for x in srs_files),
+                "rulesV2Bytes": sum(x["bytes"] for x in srs_files),
+                "rulesV2TotalEntries": sum(x["entries"] for x in srs_files),
+                "rulesV2UpdatedAt": "2026-12-05T06:00:00+00:00",
+                "rulesV2Source": "MetaCubeX/meta-rules-dat",
+                "rulesV2SourceCommit": "f" * 40,
+                "rulesV2LicenseUrl": self.mod.BASE_URL + "/rule-sources/META-RULES-DAT-LICENSE.txt",
+                "rulesV2MinAppCode": 41,
+                "rulesV2Files": srs_files,
+                "versionCode": 999,
+            }
+            with open(self.mod.RULE_V2_MANIFEST_FILE, "w", encoding="utf-8") as stream:
+                json.dump(v2_manifest, stream)
+            created_paths.append(self.mod.RULE_V2_MANIFEST_FILE)
+
+            # 1. check-update 正常附带 V2 字段且不覆盖 core versionCode
+            status, _, received = self.req("GET", "/api/check-update")
+            self.assertEqual(status, 200)
+            metadata = json.loads(received)
+            self.assertEqual(metadata["versionCode"], 20)
+            self.assertEqual(metadata["rulesV2SchemaVersion"], 2)
+            self.assertEqual(metadata["rulesV2Version"], v2_ver)
+            self.assertEqual(len(metadata["rulesV2Files"]), 5)
+
+            # 2. .srs 与 LICENSE 匿名只读下载与防穿越校验
+            sample = srs_files[0]
+            status, headers, raw_srs = self.req("GET", "/rules-srs/" + sample["sha256"] + ".srs")
+            self.assertEqual(status, 200)
+            self.assertEqual(len(raw_srs), sample["bytes"])
+            self.assertIn("immutable", headers["Cache-Control"])
+            self.assertEqual(headers["Content-Type"], "application/octet-stream")
+            self.assertEqual(self.req("GET", "/rule-sources/META-RULES-DAT-LICENSE.txt")[0], 200)
+            for evil in ("/rules-srs/../admin.token", "/rules-srs/.cache", "/rules-srs/" + "a" * 64 + ".srs"):
+                self.assertEqual(self.req("GET", evil)[0], 404, evil)
+
+            # 3. 任意一个 .srs 工件缺失或体积不符时，check-update 必须 fail-closed 隐藏所有 V2 字段
+            missing_target = os.path.join(self.mod.RULES_SRS_DIR, srs_files[-1]["sha256"] + ".srs")
+            os.unlink(missing_target)
+            created_paths.remove(missing_target)
+            status, _, received = self.req("GET", "/api/check-update")
+            self.assertEqual(status, 200)
+            metadata = json.loads(received)
+            self.assertNotIn("rulesV2Version", metadata)
+            self.assertNotIn("rulesV2Files", metadata)
+        finally:
+            for p in created_paths:
+                if os.path.exists(p):
+                    os.unlink(p)
+
     def test_admin_page_requires_auth(self):
         s, hs, _ = self.req("GET", "/")
         self.assertEqual(s, 401)
@@ -144,7 +220,7 @@ class HubTest(unittest.TestCase):
         for bad in ("admin:wrong", "admin", "admin:", ":x", "root:%s" % self.password,
                     "admin:%s " % self.password):
             s, _, _ = self.req("POST", "/api/upload-release", body=b"x",
-                              headers={"X-Filename": "evil.apk"}, auth=bad)
+                               headers={"X-Filename": "evil.apk"}, auth=bad)
             self.assertEqual(s, 401, bad)
         s, _, _ = self.req("GET", "/", headers={"Authorization": "Basic !!!not-base64!!!"})
         self.assertEqual(s, 401)

@@ -94,6 +94,8 @@ public final class ProxyConfig {
             LoaderOptions options = new LoaderOptions();
             options.setAllowDuplicateKeys(true);
             options.setCodePointLimit(9_000_000);
+            // 放宽 YAML 别名引用上限，避免含大量锚点的订阅解析出 0 节点
+            options.setMaxAliasesForCollections(512);
             root = new Yaml(new SafeConstructor(options)).load(text);
         } catch (Throwable t) {
             return out;
@@ -264,10 +266,19 @@ public final class ProxyConfig {
      */
     public static String buildRuntimeConfigWithPool(String outboundJson, Map<String, String> extraOutbounds,
                                                     String mode, String secret, ProxyRules rules) {
+        return buildRuntimeConfigWithPool(outboundJson, extraOutbounds, mode, secret, rules, 9090);
+    }
+
+    /**
+     * 构建完整运行时配置，支持指定本机 Clash API 监听端口（{@code <= 0} 或越界时回退 9090）。
+     */
+    public static String buildRuntimeConfigWithPool(String outboundJson, Map<String, String> extraOutbounds,
+                                                    String mode, String secret, ProxyRules rules, int clashApiPort) {
         String normalized = mode == null ? "" : mode.trim();
         boolean direct = "direct".equalsIgnoreCase(normalized);
         boolean global = "global".equalsIgnoreCase(normalized);
         String finalOut = direct ? "direct" : "proxy";
+        int apiPort = (clashApiPort > 0 && clashApiPort <= 65535) ? clashApiPort : 9090;
 
         List<Object> outbounds = new ArrayList<>();
         outbounds.add(map("type", "direct", "tag", "direct"));
@@ -301,16 +312,44 @@ public final class ProxyConfig {
         }
         servers.add(dnsServer("direct-dns", "223.5.5.5", "direct"));
 
-        boolean ruleMode = !direct && !global && rules != null;
+        boolean binaryRules = !direct && !global && rules != null && rules.hasBinaryRuleSets();
+        boolean legacyRules = !direct && !global && rules != null && !binaryRules;
         List<Object> routeSuffixRules = new ArrayList<>();
         List<Object> dnsSuffixRules = new ArrayList<>();
-        if (ruleMode) addSuffixRules(routeSuffixRules, dnsSuffixRules, rules);
+        if (legacyRules) addSuffixRules(routeSuffixRules, dnsSuffixRules, rules);
+        List<Object> routeRuleSets = new ArrayList<>();
         List<Object> routeRules = new ArrayList<>();
         routeRules.add(map("action", "sniff"));
         routeRules.add(map("protocol", "dns", "action", "hijack-dns"));
         if (!direct) {
             routeRules.add(map("ip_is_private", true, "action", "route", "outbound", "direct"));
-            if (ruleMode) {
+            if (binaryRules) {
+                Map<String, String> paths = rules.ruleSetPaths();
+                for (Map.Entry<String, String> entry : paths.entrySet()) {
+                    routeRuleSets.add(map(
+                            "type", "local",
+                            "tag", entry.getKey(),
+                            "format", "binary",
+                            "path", entry.getValue()));
+                }
+                List<String> privateTags = new ArrayList<>();
+                if (paths.containsKey(ProxyRules.TAG_GEOSITE_PRIVATE)) privateTags.add(ProxyRules.TAG_GEOSITE_PRIVATE);
+                if (paths.containsKey(ProxyRules.TAG_GEOIP_PRIVATE)) privateTags.add(ProxyRules.TAG_GEOIP_PRIVATE);
+                if (!privateTags.isEmpty()) {
+                    routeRules.add(map("rule_set", privateTags, "action", "route", "outbound", "direct"));
+                }
+                if (paths.containsKey(ProxyRules.TAG_GEOSITE_CN)) {
+                    routeRules.add(map("rule_set", list(ProxyRules.TAG_GEOSITE_CN), "action", "route", "outbound", "direct"));
+                }
+                if (paths.containsKey(ProxyRules.TAG_GEOSITE_GEOLOCATION_NOT_CN)) {
+                    routeRules.add(map("rule_set", list(ProxyRules.TAG_GEOSITE_GEOLOCATION_NOT_CN), "action", "route", "outbound", "proxy"));
+                }
+                if (paths.containsKey(ProxyRules.TAG_GEOIP_CN)) {
+                    // 纯域名连接在匹配 CN IP 规则集前先走国内 DNS 解析，避免国外域名落入未解析空白
+                    routeRules.add(map("action", "resolve", "server", "direct-dns", "strategy", "ipv4_only"));
+                    routeRules.add(map("rule_set", list(ProxyRules.TAG_GEOIP_CN), "action", "route", "outbound", "direct"));
+                }
+            } else if (legacyRules) {
                 // Exact hosts precede suffixes: preserve Chinese Apple service exceptions.
                 // Within each specificity tier an explicit proxy match wins.
                 addDomainRule(routeRules, rules.proxyDomain, Collections.emptyList(), "proxy");
@@ -344,6 +383,7 @@ public final class ProxyConfig {
         mixed.put("listen_port", 2080);
 
         Map<String, Object> route = new LinkedHashMap<>();
+        if (!routeRuleSets.isEmpty()) route.put("rule_set", routeRuleSets);
         route.put("rules", routeRules);
         route.put("final", finalOut);
         route.put("auto_detect_interface", true);
@@ -355,7 +395,21 @@ public final class ProxyConfig {
         dns.put("final", direct ? "direct-dns" : "proxy-dns");
         // Some node exits return AAAA records but cannot complete IPv6 TLS; preference is not a filter.
         dns.put("strategy", direct ? "prefer_ipv4" : "ipv4_only");
-        if (ruleMode) {
+        if (binaryRules) {
+            // sing-box 1.14 禁止普通 dns.rules 直接引用纯 IP 规则集（geoip-*），仅引用 geosite-*
+            Map<String, String> paths = rules.ruleSetPaths();
+            List<Object> dnsRules = new ArrayList<>();
+            if (paths.containsKey(ProxyRules.TAG_GEOSITE_PRIVATE)) {
+                dnsRules.add(map("rule_set", list(ProxyRules.TAG_GEOSITE_PRIVATE), "action", "route", "server", "direct-dns"));
+            }
+            if (paths.containsKey(ProxyRules.TAG_GEOSITE_CN)) {
+                dnsRules.add(map("rule_set", list(ProxyRules.TAG_GEOSITE_CN), "action", "route", "server", "direct-dns"));
+            }
+            if (paths.containsKey(ProxyRules.TAG_GEOSITE_GEOLOCATION_NOT_CN)) {
+                dnsRules.add(map("rule_set", list(ProxyRules.TAG_GEOSITE_GEOLOCATION_NOT_CN), "action", "route", "server", "proxy-dns"));
+            }
+            if (!dnsRules.isEmpty()) dns.put("rules", dnsRules);
+        } else if (legacyRules) {
             List<Object> dnsRules = new ArrayList<>();
             addDnsRule(dnsRules, rules.proxyDomain, Collections.emptyList(), "proxy-dns");
             addDnsRule(dnsRules, rules.directDomain, Collections.emptyList(), "direct-dns");
@@ -366,7 +420,7 @@ public final class ProxyConfig {
         }
 
         Map<String, Object> clashApi = new LinkedHashMap<>();
-        clashApi.put("external_controller", "127.0.0.1:9090");
+        clashApi.put("external_controller", "127.0.0.1:" + apiPort);
         clashApi.put("secret", secret == null ? "" : secret);
 
         Map<String, Object> root = new LinkedHashMap<>();
@@ -462,8 +516,8 @@ public final class ProxyConfig {
 
     private static Map<String, Object> dnsServer(String tag, String address, String detour) {
         Map<String, Object> server = new LinkedHashMap<>();
-        // Proxy nodes may support TCP only; DNS must not require UDP relay support.
-        server.put("type", "proxy".equals(detour) ? "tcp" : "udp");
+        // 代理 DNS 采用 IP 直连 DoH 加密查询（type=https），规避 DNS 污染与域名解析回环
+        server.put("type", "proxy".equals(detour) ? "https" : "udp");
         server.put("tag", tag);
         server.put("server", address);
         // A bare direct outbound cannot be used as a DNS detour in sing-box 1.14.
@@ -561,13 +615,13 @@ public final class ProxyConfig {
         if (ws != null) {
             s.path = str(ws.get("path"));
             Map<?, ?> headers = mapOf(ws.get("headers"));
-            if (headers != null) s.host = str(headers.get("Host"));
+            if (headers != null) s.host = headerIgnoreCase(headers, "Host");
             s.maxEarlyData = parseInt(str(ws.get("max-early-data")), 0);
             s.earlyDataHeader = str(ws.get("early-data-header-name"));
         }
         if (s.path == null || s.path.isEmpty()) s.path = str(p.get("ws-path"));
         Map<?, ?> wsHeaders = mapOf(p.get("ws-headers"));
-        if (wsHeaders != null && (s.host == null || s.host.isEmpty())) s.host = str(wsHeaders.get("Host"));
+        if (wsHeaders != null && (s.host == null || s.host.isEmpty())) s.host = headerIgnoreCase(wsHeaders, "Host");
 
         Map<?, ?> grpc = mapOf(p.get("grpc-opts"));
         if (grpc != null) s.serviceName = str(grpc.get("grpc-service-name"));
@@ -575,6 +629,14 @@ public final class ProxyConfig {
         if (h2 != null) {
             s.path = firstNonEmpty(str(h2.get("path")), s.path);
             s.host = firstNonEmpty(listOf(h2.get("host")), s.host);
+        }
+        Map<?, ?> httpOpts = mapOf(p.get("http-opts"));
+        if (httpOpts != null) {
+            s.path = firstNonEmpty(firstValue(httpOpts.get("path")), s.path);
+            Map<?, ?> httpHeaders = mapOf(httpOpts.get("headers"));
+            if (httpHeaders != null && (s.host == null || s.host.isEmpty())) {
+                s.host = headerIgnoreCase(httpHeaders, "Host");
+            }
         }
 
         switch (type) {
@@ -717,7 +779,13 @@ public final class ProxyConfig {
             s.host = str(v.get("host"));
             s.serviceName = firstNonEmpty(str(v.get("path")), s.host);
             s.tls = "tls".equals(lower(str(v.get("tls"))));
+            s.insecure = bool(v.get("allowInsecure")) || bool(v.get("insecure"))
+                    || bool(v.get("skip-cert-verify")) || bool(v.get("allow_insecure"));
             s.sni = str(v.get("sni"));
+            // 部分 VMess 分享链接省略 sni 仅填写伪装 host，未显式提供 sni 时从 host 回退
+            if (s.sni.isEmpty() && !s.host.isEmpty()) {
+                s.sni = firstCsvItem(s.host);
+            }
             s.alpn = str(v.get("alpn"));
             s.fingerprint = str(v.get("fp"));
             applyWsPathEd(s);
@@ -807,9 +875,10 @@ public final class ProxyConfig {
         return tls;
     }
 
-    private static Map<String, Object> utls(String fingerprint) throws Reject {
+    private static Map<String, Object> utls(String fingerprint) {
         String fp = lower(fingerprint);
-        if (!FINGERPRINTS.contains(fp)) throw new Reject("不支持的 uTLS 指纹: " + fingerprint);
+        // 遇到非标准 uTLS 指纹时安全回退为 chrome，避免整条可用节点被误拒
+        if (!FINGERPRINTS.contains(fp)) fp = "chrome";
         return map("enabled", true, "fingerprint", fp);
     }
 
@@ -1136,6 +1205,39 @@ public final class ProxyConfig {
             if (!trimmed.isEmpty()) items.add(trimmed);
         }
         return items;
+    }
+
+    /** 大小写无关读取 HTTP Header 值（兼容 Host / host）。 */
+    private static String headerIgnoreCase(Map<?, ?> headers, String key) {
+        if (headers == null || key == null) return "";
+        Object exact = headers.get(key);
+        if (exact != null) {
+            String value = listOf(exact);
+            if (!value.isEmpty()) return value;
+        }
+        for (Map.Entry<?, ?> entry : headers.entrySet()) {
+            if (entry.getKey() instanceof String
+                    && key.equalsIgnoreCase(((String) entry.getKey()).trim())) {
+                String value = listOf(entry.getValue());
+                if (!value.isEmpty()) return value;
+            }
+        }
+        return "";
+    }
+
+    /** 读取单值或列表首元素（兼容 Clash http-opts.path 为数组或字符串）。 */
+    private static String firstValue(Object value) {
+        if (value instanceof List) {
+            List<?> list = (List<?>) value;
+            return list.isEmpty() ? "" : str(list.get(0));
+        }
+        return str(value);
+    }
+
+    private static String firstCsvItem(String csv) {
+        if (csv == null) return "";
+        int comma = csv.indexOf(',');
+        return (comma >= 0 ? csv.substring(0, comma) : csv).trim();
     }
 
 }

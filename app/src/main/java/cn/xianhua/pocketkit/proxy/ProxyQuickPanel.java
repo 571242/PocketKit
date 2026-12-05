@@ -1,6 +1,7 @@
 package cn.xianhua.pocketkit.proxy;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -211,6 +212,46 @@ public final class ProxyQuickPanel extends LinearLayout implements ProxyState.St
 
     private void handleToggle(boolean isChecked) {
         if (isChecked) {
+            ProxyState.Mode mode = ProxyState.get().getMode();
+            if (mode != ProxyState.Mode.DIRECT) {
+                ProxyProfileManager profiles = new ProxyProfileManager(activity);
+                String selectedName = ProxyState.get().getSelectedProxy();
+                ProxyProfileManager.Node resolved = profiles.resolveSelectedNode(selectedName);
+                if (resolved == null) {
+                    ProxyProfileManager.Node fallback = null;
+                    for (ProxyProfileManager.Node n : profiles.getEnabledNodes()) {
+                        if (n != null && n.usable()) {
+                            fallback = n;
+                            break;
+                        }
+                    }
+                    if (fallback == null) {
+                        for (ProxyProfileManager.Node n : profiles.getNodes()) {
+                            if (n != null && n.usable()) {
+                                fallback = n;
+                                break;
+                            }
+                        }
+                    }
+                    if (fallback == null) {
+                        isUpdatingUi = true;
+                        toggleSwitch.setChecked(false);
+                        isUpdatingUi = false;
+                        new AlertDialog.Builder(activity)
+                                .setTitle("尚未配置可用节点")
+                                .setMessage("当前处于「" + mode.label + "」，需先添加订阅或导入本地节点文件后才能启动代理。")
+                                .setPositiveButton("前往配置", (d, w) -> {
+                                    Intent intent = new Intent(activity, ProxyActivity.class).putExtra("tool_id", "P01");
+                                    activity.startActivity(intent);
+                                })
+                                .setNegativeButton("取消", null)
+                                .show();
+                        return;
+                    }
+                    profiles.rememberSelectedNode(fallback);
+                    ProxyState.get().setSelectedProxy(fallback.name, activity);
+                }
+            }
             Intent vpnPrepareIntent = VpnService.prepare(activity);
             if (vpnPrepareIntent != null) {
                 activity.startActivityForResult(vpnPrepareIntent, REQ_VPN_PERMISSION);

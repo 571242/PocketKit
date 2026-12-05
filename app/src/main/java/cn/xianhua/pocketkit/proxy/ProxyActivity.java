@@ -4,13 +4,16 @@ import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Intent;
+import android.database.Cursor;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
 import android.net.VpnService;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.OpenableColumns;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
@@ -25,7 +28,12 @@ import android.widget.TextView;
 import android.widget.Toast;
 import cn.xianhua.pocketkit.BaseToolActivity;
 import cn.xianhua.pocketkit.ToolUi;
+import cn.xianhua.pocketkit.update.UpdateManager;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -54,6 +62,23 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
     private static final int COLOR_PURPLE = 0xFF8B5CF6;
     private static final int COLOR_GRAY = 0xFF9CA3AF;
 
+    private static final int REQ_VPN_PERMISSION = 1024;
+    private static final int REQ_IMPORT_LOCAL_FILE = 1025;
+    private static final int MAX_LOCAL_FILE_BYTES = 8 * 1024 * 1024;
+
+    private static final class NodeRowHolder {
+        final LinearLayout item;
+        final TextView nameTv, protoTv, badge, jitterTv;
+
+        NodeRowHolder(LinearLayout item, TextView nameTv, TextView protoTv, TextView badge, TextView jitterTv) {
+            this.item = item;
+            this.nameTv = nameTv;
+            this.protoTv = protoTv;
+            this.badge = badge;
+            this.jitterTv = jitterTv;
+        }
+    }
+
     private final Handler handler = new Handler(Looper.getMainLooper());
     private ProxyProfileManager profileManager;
     private ProxyNodeTester nodeTester;
@@ -73,15 +98,22 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
 
     // Tab 0：节点与订阅
     private LinearLayout modeContainer, subsContainer, subFilterContainer, nodesContainer;
-    private TextView tvNodePoolHeader, tvRulesStatus, btnBypass;
+    private TextView tvNodePoolHeader, btnBypass;
     private TextView btnTestMode, btnBatchTest, btnSortDelay, btnPickBest;
     private EditText etNodeSearch;
     private String searchQuery = "";
     private String activeSubFilter = ""; // ""=全部, "__reachable__"=仅可用, 其他为 subId
     private boolean sortByDelay = false;
     private String preferredProbeMode = ProxyNodeTester.MODE_HTTP204;
+    private String liveProbeMode = "";
     private final Map<String, int[]> liveProbeCache = new LinkedHashMap<>();
+    private final Map<String, NodeRowHolder> nodeRowHolders = new LinkedHashMap<>();
+    private final List<String> renderedOrderKeys = new ArrayList<>();
     private boolean isTestingNodes = false;
+    private String pendingLocalReplaceSubId = "";
+    private String cachedHeroNodeKey = "";
+    private String cachedHeroProto = "";
+    private boolean heroProtoCacheValid = false;
 
     // Tab 1：专业测速台
     private SpeedTestGaugeView gaugeView;
@@ -96,6 +128,7 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
     private String lastSpeedReport = "";
 
     // Tab 2：分流与诊断
+    private TextView tvRulesDiagStatus, btnRulesUpdate, btnRulesReset;
     private EditText etRuleTarget;
     private TextView tvRuleSimResult;
     private TextView tvDirectExitIp, tvDirectExitMeta, tvProxyExitIp, tvProxyExitMeta;
@@ -279,6 +312,7 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
         tabSpeedPanel.setVisibility(idx == 1 ? View.VISIBLE : View.GONE);
         tabDiagPanel.setVisibility(idx == 2 ? View.VISIBLE : View.GONE);
         if (idx == 1) refreshSpeedRouteHint();
+        else if (idx == 2) renderRulesStatus();
     }
 
     // ---------------------------------------------------------------- 2. Tab 0：节点与订阅
@@ -307,22 +341,17 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
         renderModeButtons();
         parent.addView(modeContainer);
 
-        tvRulesStatus = text("", muted, 11.5f, false);
-        tvRulesStatus.setPadding(0, dp(6), 0, 0);
-        parent.addView(tvRulesStatus);
-        renderRulesStatus();
-
         // 订阅管理区
         LinearLayout subHeaderRow = new LinearLayout(this);
         subHeaderRow.setOrientation(LinearLayout.HORIZONTAL);
         subHeaderRow.setGravity(Gravity.CENTER_VERTICAL);
-        subHeaderRow.setPadding(0, dp(18), 0, dp(8));
+        subHeaderRow.setPadding(0, dp(16), 0, dp(8));
         subHeaderRow.addView(text("订阅管理", ink, 15.5f, true), new LinearLayout.LayoutParams(0, -2, 1));
 
-        TextView btnClipImport = chipAction("剪贴板导入", accent, v -> importFromClipboard());
+        TextView btnClipImport = chipAction("剪贴板", accent, v -> importFromClipboard());
         subHeaderRow.addView(btnClipImport);
 
-        TextView btnAddSub = chipAction("+ 添加", accent, v -> showSubscriptionEditorDialog(null));
+        TextView btnAddSub = chipAction("+ 添加", accent, v -> showAddSubscriptionChooser());
         LinearLayout.LayoutParams addLp = new LinearLayout.LayoutParams(-2, -2);
         addLp.setMargins(dp(6), 0, dp(6), 0);
         subHeaderRow.addView(btnAddSub, addLp);
@@ -428,8 +457,9 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
     }
 
     private TextView chipAction(String label, int color, View.OnClickListener listener) {
-        TextView tv = text(label, color, 12, true);
-        tv.setPadding(dp(10), dp(6), dp(10), dp(6));
+        TextView tv = text(label, color, 11.5f, true);
+        tv.setSingleLine(true);
+        tv.setPadding(dp(9), dp(6), dp(9), dp(6));
         tv.setBackground(ToolUi.ripple(this, tint(color), dp(10), Color.TRANSPARENT, 0));
         tv.setOnClickListener(listener);
         return tv;
@@ -454,13 +484,23 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
     }
 
     private void renderRulesStatus() {
-        if (tvRulesStatus != null) tvRulesStatus.setText(new ProxyRulesStore(this).statusLine());
+        if (tvRulesDiagStatus == null) return;
+        workers.execute(() -> {
+            String summary = new ProxyRulesStore(this).statusLine();
+            handler.post(() -> {
+                if (!isFinishing() && !isDestroyed() && tvRulesDiagStatus != null) {
+                    tvRulesDiagStatus.setText(summary);
+                }
+            });
+        });
     }
 
     private void renderModeButtons() {
         modeContainer.removeAllViews();
         ProxyState.Mode current = ProxyState.get().getMode();
-        for (ProxyState.Mode m : ProxyState.Mode.values()) {
+        ProxyState.Mode[] modes = ProxyState.Mode.values();
+        for (int i = 0; i < modes.length; i++) {
+            ProxyState.Mode m = modes[i];
             boolean active = m == current;
             TextView btn = new TextView(this);
             btn.setText(m.label);
@@ -475,7 +515,7 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
                 renderModeButtons();
             });
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1);
-            lp.setMargins(0, 0, dp(6), 0);
+            if (i < modes.length - 1) lp.setMargins(0, 0, dp(6), 0);
             modeContainer.addView(btn, lp);
         }
     }
@@ -516,7 +556,7 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
             infoCol.addView(text(title, ink, 14, true));
 
             String timeStr = s.lastUpdated > 0 ? "更新于 " + sdf.format(new Date(s.lastUpdated)) : "尚未拉取";
-            String hostSummary = summarizeSource(s.url);
+            String hostSummary = summarizeSource(s);
             TextView subMeta = text(timeStr + " · " + hostSummary, muted, 11.5f, false);
             subMeta.setSingleLine(true);
             infoCol.addView(subMeta);
@@ -569,21 +609,33 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
                 card.addView(quotaBox);
             }
 
-            // 订阅操作行
+            // 订阅操作行（区分远端订阅与本地导入文件分组）
             LinearLayout ops = new LinearLayout(this);
             ops.setOrientation(LinearLayout.HORIZONTAL);
             ops.setGravity(Gravity.END);
             ops.setPadding(0, dp(6), 0, 0);
 
-            TextView btnRefresh = text("刷新", accent, 12, true);
-            btnRefresh.setPadding(dp(10), dp(4), dp(10), dp(4));
-            btnRefresh.setOnClickListener(v -> syncSingleSubscription(s));
-            ops.addView(btnRefresh);
+            if (s.isLocalFile()) {
+                TextView btnReimport = text("重选文件", accent, 12, true);
+                btnReimport.setPadding(dp(10), dp(4), dp(10), dp(4));
+                btnReimport.setOnClickListener(v -> launchLocalFilePicker(s.id));
+                ops.addView(btnReimport);
 
-            TextView btnEdit = text("编辑", ink, 12, false);
-            btnEdit.setPadding(dp(10), dp(4), dp(10), dp(4));
-            btnEdit.setOnClickListener(v -> showSubscriptionEditorDialog(s));
-            ops.addView(btnEdit);
+                TextView btnRename = text("改名", ink, 12, false);
+                btnRename.setPadding(dp(10), dp(4), dp(10), dp(4));
+                btnRename.setOnClickListener(v -> showRenameLocalGroupDialog(s));
+                ops.addView(btnRename);
+            } else {
+                TextView btnRefresh = text("刷新", accent, 12, true);
+                btnRefresh.setPadding(dp(10), dp(4), dp(10), dp(4));
+                btnRefresh.setOnClickListener(v -> syncSingleSubscription(s));
+                ops.addView(btnRefresh);
+
+                TextView btnEdit = text("编辑", ink, 12, false);
+                btnEdit.setPadding(dp(10), dp(4), dp(10), dp(4));
+                btnEdit.setOnClickListener(v -> showSubscriptionEditorDialog(s));
+                ops.addView(btnEdit);
+            }
 
             TextView btnDel = text("删除", COLOR_RED, 12, false);
             btnDel.setPadding(dp(10), dp(4), dp(10), dp(4));
@@ -640,7 +692,7 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
             }
             out.add(n);
         }
-        if (sortByDelay) {
+        if (sortByDelay && !isTestingNodes) {
             Collections.sort(out, Comparator.comparingInt(this::sortScore));
         }
         return out;
@@ -656,19 +708,23 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
     }
 
     private int effectiveDelay(ProxyProfileManager.Node n) {
-        int[] live = liveProbeCache.get(n.name);
+        int[] live = liveProbeCache.get(n.uniqueKey());
         return live != null ? live[0] : n.delayMs;
     }
 
     private int effectiveJitter(ProxyProfileManager.Node n) {
-        int[] live = liveProbeCache.get(n.name);
+        int[] live = liveProbeCache.get(n.uniqueKey());
         return live != null && live.length > 1 ? live[1] : n.jitterMs;
     }
 
+    private String effectiveDelayMode(ProxyProfileManager.Node n) {
+        return liveProbeCache.containsKey(n.uniqueKey()) && !liveProbeMode.isEmpty() ? liveProbeMode : n.delayMode;
+    }
+
     private void renderNodes() {
-        nodesContainer.removeAllViews();
         List<ProxyProfileManager.Node> nodes = filteredNodes();
-        String selected = ProxyState.get().getSelectedProxy();
+        ProxyProfileManager.Node activeNode = profileManager.resolveSelectedNode(ProxyState.get().getSelectedProxy());
+        String selectedKey = activeNode != null ? activeNode.uniqueKey() : "";
 
         int okCount = 0;
         for (ProxyProfileManager.Node n : nodes) {
@@ -679,49 +735,69 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
                 : "节点池 (" + nodes.size() + ")");
 
         if (nodes.isEmpty()) {
+            nodesContainer.removeAllViews();
+            nodeRowHolders.clear();
+            renderedOrderKeys.clear();
             LinearLayout emptyCard = new LinearLayout(this);
             emptyCard.setOrientation(LinearLayout.VERTICAL);
             emptyCard.setPadding(dp(16), dp(22), dp(16), dp(22));
             emptyCard.setGravity(Gravity.CENTER);
             emptyCard.setBackground(ToolUi.fill(surface, dp(16), Color.TRANSPARENT, 0));
             String tipText = profileManager.getNodes().isEmpty()
-                    ? "节点池为空。导入订阅或节点链接后即可测速与连接。"
+                    ? "节点池为空。导入订阅、本地文件或节点链接后即可测速与连接。"
                     : "当前筛选条件下暂无匹配节点，请清空搜索或切换分组。";
             emptyCard.addView(text(tipText, muted, 13, false));
             nodesContainer.addView(emptyCard);
             return;
         }
 
+        // 若渲染列表顺序与现有子视图完全一致，直接走零重建增量原地刷新，彻底避免测速 120ms 回调掉帧卡顿
+        boolean canPatchInPlace = nodesContainer.getChildCount() == nodes.size()
+                && renderedOrderKeys.size() == nodes.size();
+        if (canPatchInPlace) {
+            for (int i = 0; i < nodes.size(); i++) {
+                if (!renderedOrderKeys.get(i).equals(nodes.get(i).uniqueKey())) {
+                    canPatchInPlace = false;
+                    break;
+                }
+            }
+        }
+        if (canPatchInPlace) {
+            for (ProxyProfileManager.Node node : nodes) {
+                NodeRowHolder holder = nodeRowHolders.get(node.uniqueKey());
+                if (holder != null) {
+                    bindNodeRow(holder, node, node.uniqueKey().equals(selectedKey));
+                }
+            }
+            return;
+        }
+
+        nodesContainer.removeAllViews();
+        nodeRowHolders.clear();
+        renderedOrderKeys.clear();
+
         for (ProxyProfileManager.Node node : nodes) {
-            boolean isSelected = node.name.equals(selected);
-            int delay = effectiveDelay(node);
-            int jitter = effectiveJitter(node);
+            String key = node.uniqueKey();
+            boolean isSelected = key.equals(selectedKey);
 
             LinearLayout item = new LinearLayout(this);
             item.setOrientation(LinearLayout.HORIZONTAL);
             item.setGravity(Gravity.CENTER_VERTICAL);
-            item.setPadding(dp(14), dp(12), dp(14), dp(12));
-            item.setBackground(ToolUi.ripple(this, isSelected ? tint(accent) : surface, dp(15),
-                    isSelected ? accent : Color.TRANSPARENT, isSelected ? dp(1) : 0));
+            item.setPadding(dp(14), dp(11), dp(14), dp(11));
 
             LinearLayout infoCol = new LinearLayout(this);
             infoCol.setOrientation(LinearLayout.VERTICAL);
 
-            TextView nameTv = text((isSelected ? "● " : "") + node.name, isSelected ? accent : ink, 14, isSelected);
+            TextView nameTv = text("", ink, 14, false);
             nameTv.setSingleLine(true);
             infoCol.addView(nameTv);
 
-            String origin = (node.subName != null && !node.subName.isEmpty()) ? "[" + node.subName + "] " : "";
-            String protoSummary = node.usable()
-                    ? origin + ProxyConfig.describeOutbound(node.outboundJson)
-                    : "不可用 · " + (node.rejectReason == null ? "请重新同步订阅" : node.rejectReason);
-            TextView protoTv = text(protoSummary, muted, 11, false);
+            TextView protoTv = text("", muted, 11, false);
             protoTv.setSingleLine(true);
             infoCol.addView(protoTv);
 
             item.addView(infoCol, new LinearLayout.LayoutParams(0, -2, 1));
 
-            // 右侧延迟 + 抖动分级胶囊
             LinearLayout delayCol = new LinearLayout(this);
             delayCol.setOrientation(LinearLayout.VERTICAL);
             delayCol.setGravity(Gravity.END);
@@ -732,58 +808,94 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
             badge.setTextSize(11.5f);
             badge.setTypeface(null, Typeface.BOLD);
             badge.setPadding(dp(8), dp(3), dp(8), dp(3));
-
-            int badgeColor;
-            if (delay > 0) {
-                badge.setText(delay + " ms");
-                if (delay < 150) badgeColor = COLOR_GREEN;
-                else if (delay <= 350) badgeColor = COLOR_AMBER;
-                else badgeColor = COLOR_RED;
-                badge.setTextColor(badgeColor);
-                badge.setBackground(ToolUi.fill(tint(badgeColor, 0.16f), dp(10), Color.TRANSPARENT, 0));
-            } else if (delay == -2) {
-                badge.setText("超时");
-                badge.setTextColor(COLOR_RED);
-                badge.setBackground(ToolUi.fill(tint(COLOR_RED, 0.14f), dp(10), Color.TRANSPARENT, 0));
-            } else if (delay == 0) {
-                badge.setText("测速中…");
-                badge.setTextColor(accent);
-                badge.setBackground(ToolUi.fill(tint(accent, 0.14f), dp(10), Color.TRANSPARENT, 0));
-            } else {
-                badge.setText("未测试");
-                badge.setTextColor(muted);
-                badge.setBackground(ToolUi.fill(Color.argb(18, 128, 128, 128), dp(10), Color.TRANSPARENT, 0));
-            }
             delayCol.addView(badge);
 
-            if (delay > 0 && jitter >= 0) {
-                String modeTag = ProxyNodeTester.MODE_HTTP204.equals(node.delayMode) ? "204"
-                        : (ProxyNodeTester.MODE_TCP.equals(node.delayMode) ? "TCP" : "");
-                String sub = "±" + jitter + "ms" + (modeTag.isEmpty() ? "" : " · " + modeTag);
-                TextView jitterTv = text(sub, muted, 10, false);
-                jitterTv.setPadding(0, dp(2), dp(2), 0);
-                delayCol.addView(jitterTv);
-            }
+            TextView jitterTv = text("", muted, 10, false);
+            jitterTv.setPadding(0, dp(2), dp(2), 0);
+            delayCol.addView(jitterTv);
             item.addView(delayCol, dColLp);
 
-            item.setOnClickListener(v -> {
-                if (!node.usable()) {
-                    Toast.makeText(this, node.rejectReason == null ? "请重新同步订阅" : node.rejectReason, Toast.LENGTH_LONG).show();
-                    return;
-                }
-                ProxyState.get().setSelectedProxy(node.name, this);
-                renderNodes();
-                refreshHeroHeader();
-            });
-            item.setOnLongClickListener(v -> {
-                showNodeContextMenu(node);
-                return true;
-            });
+            NodeRowHolder holder = new NodeRowHolder(item, nameTv, protoTv, badge, jitterTv);
+            bindNodeRow(holder, node, isSelected);
+            nodeRowHolders.put(key, holder);
+            renderedOrderKeys.add(key);
 
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
             lp.setMargins(0, 0, 0, dp(7));
             nodesContainer.addView(item, lp);
         }
+    }
+
+    /** 绑定或增量刷新单行节点视图，避免全量销毁重建引起的布局抖动。 */
+    private void bindNodeRow(NodeRowHolder holder, ProxyProfileManager.Node node, boolean isSelected) {
+        int delay = effectiveDelay(node);
+        int jitter = effectiveJitter(node);
+        String mode = effectiveDelayMode(node);
+
+        holder.item.setBackground(ToolUi.ripple(this, isSelected ? tint(accent) : surface, dp(15),
+                isSelected ? accent : Color.TRANSPARENT, isSelected ? dp(1) : 0));
+        holder.nameTv.setText((isSelected ? "● " : "") + node.name);
+        holder.nameTv.setTextColor(isSelected ? accent : ink);
+        holder.nameTv.setTypeface(null, isSelected ? Typeface.BOLD : Typeface.NORMAL);
+
+        String origin = (node.subName != null && !node.subName.isEmpty()) ? "[" + node.subName + "] " : "";
+        String protoSummary = node.usable()
+                ? origin + ProxyConfig.describeOutbound(node.outboundJson)
+                : "不可用 · " + (node.rejectReason == null ? "请重新同步订阅" : node.rejectReason);
+        holder.protoTv.setText(protoSummary);
+
+        int badgeColor;
+        if (delay > 0) {
+            holder.badge.setText(delay + " ms");
+            if (delay < 150) badgeColor = COLOR_GREEN;
+            else if (delay <= 350) badgeColor = COLOR_AMBER;
+            else badgeColor = COLOR_RED;
+            holder.badge.setTextColor(badgeColor);
+            holder.badge.setBackground(ToolUi.fill(tint(badgeColor, 0.16f), dp(10), Color.TRANSPARENT, 0));
+        } else if (delay == -2) {
+            holder.badge.setText("超时");
+            holder.badge.setTextColor(COLOR_RED);
+            holder.badge.setBackground(ToolUi.fill(tint(COLOR_RED, 0.14f), dp(10), Color.TRANSPARENT, 0));
+        } else if (delay == 0) {
+            holder.badge.setText("测速中…");
+            holder.badge.setTextColor(accent);
+            holder.badge.setBackground(ToolUi.fill(tint(accent, 0.14f), dp(10), Color.TRANSPARENT, 0));
+        } else {
+            holder.badge.setText("未测试");
+            holder.badge.setTextColor(muted);
+            holder.badge.setBackground(ToolUi.fill(Color.argb(18, 128, 128, 128), dp(10), Color.TRANSPARENT, 0));
+        }
+
+        if (delay > 0 && jitter >= 0) {
+            String modeTag = ProxyNodeTester.MODE_HTTP204.equals(mode) ? "204"
+                    : (ProxyNodeTester.MODE_TCP.equals(mode) ? "TCP" : "");
+            String sub = "±" + jitter + "ms" + (modeTag.isEmpty() ? "" : " · " + modeTag);
+            holder.jitterTv.setText(sub);
+            holder.jitterTv.setVisibility(View.VISIBLE);
+        } else {
+            holder.jitterTv.setVisibility(View.GONE);
+        }
+
+        holder.item.setOnClickListener(v -> {
+            if (!node.usable()) {
+                Toast.makeText(this, node.rejectReason == null ? "请重新同步订阅" : node.rejectReason, Toast.LENGTH_LONG).show();
+                return;
+            }
+            profileManager.rememberSelectedNode(node);
+            invalidateHeroProtoCache();
+            if (node.name.equals(ProxyState.get().getSelectedProxy())) {
+                // 即使同名跨订阅切换了节点实例，仍主动触发一次重连刷新与列表高亮
+                PocketVpnService.reload(this);
+                renderNodes();
+            } else {
+                ProxyState.get().setSelectedProxy(node.name, this);
+            }
+            refreshHeroHeader();
+        });
+        holder.item.setOnLongClickListener(v -> {
+            showNodeContextMenu(node);
+            return true;
+        });
     }
 
     private void showNodeContextMenu(ProxyProfileManager.Node node) {
@@ -806,12 +918,15 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
                                 .setPositiveButton("知道了", null)
                                 .show();
                     } else if (which == 2) {
-                        boolean wasSelected = node.name.equals(ProxyState.get().getSelectedProxy());
-                        profileManager.removeNodeByName(node.name);
-                        liveProbeCache.remove(node.name);
+                        ProxyProfileManager.Node cur = profileManager.resolveSelectedNode(ProxyState.get().getSelectedProxy());
+                        boolean wasSelected = cur != null && cur.uniqueKey().equals(node.uniqueKey());
+                        profileManager.removeNode(node);
+                        liveProbeCache.remove(node.uniqueKey());
+                        invalidateHeroProtoCache();
                         reconcileSelection(wasSelected);
                         renderSubscriptions();
                         renderNodes();
+                        refreshHeroHeader();
                     }
                 })
                 .show();
@@ -821,6 +936,7 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
         if (isTestingNodes) {
             nodeTester.cancel();
             isTestingNodes = false;
+            liveProbeMode = "";
             liveProbeCache.clear();
             btnBatchTest.setText("并发测速");
             btnBatchTest.setBackground(ToolUi.ripple(this, accent, dp(12), Color.TRANSPARENT, 0));
@@ -837,9 +953,10 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
 
     private void runNodeProbe(List<ProxyProfileManager.Node> targets) {
         isTestingNodes = true;
+        liveProbeMode = preferredProbeMode;
         liveProbeCache.clear();
         for (ProxyProfileManager.Node n : targets) {
-            if (n.usable()) liveProbeCache.put(n.name, new int[]{0, -1});
+            if (n.usable()) liveProbeCache.put(n.uniqueKey(), new int[]{0, -1});
         }
         btnBatchTest.setText("停止测速 (0/" + targets.size() + ")");
         btnBatchTest.setBackground(ToolUi.ripple(this, COLOR_RED, dp(12), Color.TRANSPARENT, 0));
@@ -856,6 +973,7 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
             @Override
             public void onCompleted(int total, int reachable, Map<String, int[]> finalResults, String modeUsed, boolean cancelled) {
                 isTestingNodes = false;
+                liveProbeMode = "";
                 liveProbeCache.clear();
                 btnBatchTest.setText("并发测速");
                 btnBatchTest.setBackground(ToolUi.ripple(ProxyActivity.this, accent, dp(12), Color.TRANSPARENT, 0));
@@ -871,25 +989,54 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
 
     private void pickFastestNode() {
         List<ProxyProfileManager.Node> candidates = filteredNodes();
+        boolean hasHttp204 = false;
+        for (ProxyProfileManager.Node n : candidates) {
+            int d = effectiveDelay(n);
+            if (n.usable() && d > 0 && ProxyNodeTester.MODE_HTTP204.equals(effectiveDelayMode(n))) {
+                hasHttp204 = true;
+                break;
+            }
+        }
         ProxyProfileManager.Node best = null;
+        long bestScore = Long.MAX_VALUE;
         int bestDelay = Integer.MAX_VALUE;
         for (ProxyProfileManager.Node n : candidates) {
             int d = effectiveDelay(n);
-            if (n.usable() && d > 0 && d < bestDelay) {
+            if (!n.usable() || d <= 0) continue;
+            if (hasHttp204 && !ProxyNodeTester.MODE_HTTP204.equals(effectiveDelayMode(n))) continue;
+            int j = effectiveJitter(n);
+            long score = d + (j >= 0 ? Math.round(j * 0.5) : 0L);
+            if (score < bestScore || (score == bestScore && d < bestDelay)) {
+                bestScore = score;
                 bestDelay = d;
                 best = n;
             }
         }
         if (best == null) {
-            Toast.makeText(this, "请先点击「并发测速」获取有效节点延迟", Toast.LENGTH_SHORT).show();
+            if (candidates.isEmpty()) {
+                Toast.makeText(this, "当前没有可选节点，请先添加订阅或导入文件", Toast.LENGTH_SHORT).show();
+            } else {
+                new AlertDialog.Builder(this)
+                        .setTitle("暂无有效测速结果")
+                        .setMessage("当前列表还没有有效测速延迟数据，是否立即执行并发测速？")
+                        .setPositiveButton("立即测速", (d, w) -> runNodeProbe(candidates))
+                        .setNegativeButton("取消", null)
+                        .show();
+            }
             return;
         }
+        profileManager.rememberSelectedNode(best);
+        invalidateHeroProtoCache();
+        boolean sameName = best.name.equals(ProxyState.get().getSelectedProxy());
         ProxyState.get().setSelectedProxy(best.name, this);
+        if (sameName) PocketVpnService.reload(this);
         sortByDelay = true;
         updateSortButtonStyle();
         renderNodes();
         refreshHeroHeader();
-        Toast.makeText(this, "已切换最快节点：" + best.name + " (" + bestDelay + " ms)", Toast.LENGTH_SHORT).show();
+        int j = effectiveJitter(best);
+        String jitterHint = j >= 0 ? " · ±" + j + " ms" : "";
+        Toast.makeText(this, "已优选最快节点：" + best.name + " (" + bestDelay + " ms" + jitterHint + ")", Toast.LENGTH_SHORT).show();
     }
 
     // ---------------------------------------------------------------- 3. Tab 1：专业测速台
@@ -1149,6 +1296,34 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
     // ---------------------------------------------------------------- 4. Tab 2：分流与诊断
 
     private void buildDiagTab(LinearLayout parent) {
+        // 卡片 0：分流规则库状态与手工更新/内置兜底重置
+        LinearLayout rulesCard = new LinearLayout(this);
+        rulesCard.setOrientation(LinearLayout.VERTICAL);
+        rulesCard.setPadding(dp(16), dp(14), dp(16), dp(14));
+        rulesCard.setBackground(ToolUi.fill(surface, dp(18), Color.TRANSPARENT, 0));
+        LinearLayout.LayoutParams rulesCardLp = new LinearLayout.LayoutParams(-1, -2);
+        rulesCardLp.setMargins(0, 0, 0, dp(12));
+
+        LinearLayout rulesHeader = new LinearLayout(this);
+        rulesHeader.setOrientation(LinearLayout.HORIZONTAL);
+        rulesHeader.setGravity(Gravity.CENTER_VERTICAL);
+        rulesHeader.addView(text("分流规则库", ink, 15.5f, true), new LinearLayout.LayoutParams(0, -2, 1));
+
+        btnRulesUpdate = chipAction("更新规则", accent, v -> triggerManualRulesUpdate());
+        LinearLayout.LayoutParams ruLp = new LinearLayout.LayoutParams(-2, -2);
+        ruLp.setMargins(0, 0, dp(6), 0);
+        rulesHeader.addView(btnRulesUpdate, ruLp);
+
+        btnRulesReset = chipAction("恢复兜底", COLOR_AMBER, v -> confirmResetRulesToBuiltIn());
+        rulesHeader.addView(btnRulesReset);
+        rulesCard.addView(rulesHeader);
+
+        tvRulesDiagStatus = text("正在读取规则状态…", muted, 12, false);
+        tvRulesDiagStatus.setPadding(0, dp(8), 0, 0);
+        rulesCard.addView(tvRulesDiagStatus);
+        parent.addView(rulesCard, rulesCardLp);
+        renderRulesStatus();
+
         // 卡片 1：分流规则命中模拟器
         LinearLayout simCard = new LinearLayout(this);
         simCard.setOrientation(LinearLayout.VERTICAL);
@@ -1413,7 +1588,182 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
         });
     }
 
-    // ---------------------------------------------------------------- 5. 订阅增改删与剪贴板导入
+    private void triggerManualRulesUpdate() {
+        btnRulesUpdate.setEnabled(false);
+        btnRulesUpdate.setText("更新中…");
+        UpdateManager.get().check(this, true, (hasUpdate, message) -> {
+            if (isFinishing() || isDestroyed()) return;
+            btnRulesUpdate.setEnabled(true);
+            btnRulesUpdate.setText("更新规则");
+            renderRulesStatus();
+        });
+    }
+
+    private void confirmResetRulesToBuiltIn() {
+        new AlertDialog.Builder(this)
+                .setTitle("恢复内置兜底规则")
+                .setMessage("将清除云端缓存并切回随包内置的 Mihomo Geo (.srs) 核心包（private / cn / geolocation-!cn），确认继续？")
+                .setPositiveButton("恢复兜底", (d, w) -> {
+                    btnRulesReset.setEnabled(false);
+                    workers.execute(() -> {
+                        boolean ok = new ProxyRulesStore(this).resetToBuiltIn();
+                        handler.post(() -> {
+                            if (isFinishing() || isDestroyed()) return;
+                            btnRulesReset.setEnabled(true);
+                            renderRulesStatus();
+                            if (ok) {
+                                if (ProxyState.get().getMode() == ProxyState.Mode.RULE) {
+                                    PocketVpnService.reload(this);
+                                }
+                                Toast.makeText(this, "已恢复随包内置核心规则", Toast.LENGTH_SHORT).show();
+                            } else {
+                                Toast.makeText(this, "恢复兜底失败，请重试", Toast.LENGTH_SHORT).show();
+                            }
+                        });
+                    });
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    // ---------------------------------------------------------------- 5. 订阅增改删、本地导入与剪贴板
+
+    private void showAddSubscriptionChooser() {
+        String[] choices = {
+                "添加订阅链接 / 粘贴节点文本",
+                "导入本地节点文件 (.txt / .yaml / .json)"
+        };
+        new AlertDialog.Builder(this)
+                .setTitle("添加节点来源")
+                .setItems(choices, (d, which) -> {
+                    if (which == 0) showSubscriptionEditorDialog(null);
+                    else launchLocalFilePicker("");
+                })
+                .show();
+    }
+
+    private void launchLocalFilePicker(String replaceSubId) {
+        pendingLocalReplaceSubId = replaceSubId == null ? "" : replaceSubId;
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
+                "text/*", "application/json", "application/x-yaml", "text/yaml", "application/octet-stream"
+        });
+        try {
+            startActivityForResult(intent, REQ_IMPORT_LOCAL_FILE);
+        } catch (RuntimeException error) {
+            pendingLocalReplaceSubId = "";
+            Toast.makeText(this, "未找到可用的系统文件选择器", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void handleLocalFileImport(Uri uri, String replaceSubId) {
+        String fileName = queryDisplayName(uri);
+        Toast.makeText(this, "正在读取「" + fileName + "」…", Toast.LENGTH_SHORT).show();
+        workers.execute(() -> {
+            String content;
+            try {
+                content = readUriTextBounded(uri);
+            } catch (IOException error) {
+                String msg = error.getMessage() == null ? "读取文件失败" : error.getMessage();
+                handler.post(() -> Toast.makeText(this, msg, Toast.LENGTH_LONG).show());
+                return;
+            }
+            ProxyProfileManager.LocalImportResult result =
+                    profileManager.importLocalNodes(replaceSubId, null, fileName, content);
+            handler.post(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                if (result.ok) {
+                    invalidateHeroProtoCache();
+                    ProxyProfileManager.Node current =
+                            profileManager.resolveSelectedNode(ProxyState.get().getSelectedProxy());
+                    if (current == null && !result.firstUsableName.isEmpty()) {
+                        for (ProxyProfileManager.Node node : profileManager.getEnabledNodes()) {
+                            if (result.firstUsableKey.equals(node.uniqueKey())) {
+                                profileManager.rememberSelectedNode(node);
+                                break;
+                            }
+                        }
+                        ProxyState.get().setSelectedProxy(result.firstUsableName, this);
+                    } else if (replaceSubId != null && !replaceSubId.isEmpty()
+                            && current != null && replaceSubId.equals(current.subId)) {
+                        PocketVpnService.reload(this);
+                    }
+                    Toast.makeText(this, result.message, Toast.LENGTH_LONG).show();
+                } else {
+                    Toast.makeText(this, result.message, Toast.LENGTH_LONG).show();
+                }
+                renderSubscriptions();
+                renderNodes();
+                refreshHeroHeader();
+            });
+        });
+    }
+
+    private String queryDisplayName(Uri uri) {
+        if (uri == null) return "nodes.txt";
+        try (Cursor cursor = getContentResolver().query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst()) {
+                int idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                if (idx >= 0) {
+                    String name = cursor.getString(idx);
+                    if (name != null && !name.trim().isEmpty()) return name.trim();
+                }
+            }
+        } catch (RuntimeException ignored) { }
+        String segment = uri.getLastPathSegment();
+        if (segment != null && !segment.trim().isEmpty()) {
+            int slash = segment.lastIndexOf('/');
+            return slash >= 0 ? segment.substring(slash + 1) : segment;
+        }
+        return "nodes.txt";
+    }
+
+    private String readUriTextBounded(Uri uri) throws IOException {
+        try (InputStream in = getContentResolver().openInputStream(uri)) {
+            if (in == null) throw new IOException("无法打开所选文件");
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buf = new byte[16384];
+            int n;
+            while ((n = in.read(buf)) != -1) {
+                if (out.size() + n > MAX_LOCAL_FILE_BYTES) {
+                    throw new IOException("文件超过 8 MB 上限，无法导入");
+                }
+                out.write(buf, 0, n);
+            }
+            String text = new String(out.toByteArray(), StandardCharsets.UTF_8);
+            return text.startsWith("\uFEFF") ? text.substring(1) : text;
+        }
+    }
+
+    private void showRenameLocalGroupDialog(ProxyProfileManager.Subscription sub) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(14), dp(20), dp(6));
+        EditText et = new EditText(this);
+        et.setSingleLine(true);
+        et.setText(sub.name);
+        et.setTextColor(ink);
+        et.setHint("分组名称");
+        box.addView(et);
+        new AlertDialog.Builder(this)
+                .setTitle("重命名本地分组")
+                .setView(box)
+                .setPositiveButton("保存", (d, w) -> {
+                    String name = et.getText().toString().trim();
+                    if (name.isEmpty()) {
+                        Toast.makeText(this, "分组名称不能为空", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    if (profileManager.renameSubscription(sub.id, name)) {
+                        renderSubscriptions();
+                        renderNodes();
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
 
     private void importFromClipboard() {
         ClipboardManager cm = getSystemService(ClipboardManager.class);
@@ -1501,17 +1851,16 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
                 .setTitle("删除订阅")
                 .setMessage("确定要删除订阅「" + s.name + "」及其全部节点吗？")
                 .setPositiveButton("删除", (d, w) -> {
-                    boolean removedSelection = false;
-                    for (ProxyProfileManager.Node node : profileManager.getNodes()) {
-                        if (s.id.equals(node.subId) && node.name.equals(ProxyState.get().getSelectedProxy())) {
-                            removedSelection = true;
-                        }
-                    }
+                    ProxyProfileManager.Node current =
+                            profileManager.resolveSelectedNode(ProxyState.get().getSelectedProxy());
+                    boolean removedSelection = current != null && s.id.equals(current.subId);
                     if (s.id.equals(activeSubFilter)) activeSubFilter = "";
                     profileManager.removeSubscription(s.id);
+                    invalidateHeroProtoCache();
                     reconcileSelection(removedSelection);
                     renderSubscriptions();
                     renderNodes();
+                    refreshHeroHeader();
                 })
                 .setNegativeButton("取消", null)
                 .show();
@@ -1522,11 +1871,13 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
         workers.execute(() -> {
             boolean ok = profileManager.fetchAndParseSubscription(sub);
             handler.post(() -> {
+                invalidateHeroProtoCache();
                 if (ok) {
                     Toast.makeText(this, "「" + sub.name + "」导入成功 (" + sub.nodeCount + " 个节点)", Toast.LENGTH_SHORT).show();
-                    if ("未选择节点".equals(ProxyState.get().getSelectedProxy())) {
+                    if (profileManager.resolveSelectedNode(ProxyState.get().getSelectedProxy()) == null) {
                         for (ProxyProfileManager.Node node : profileManager.getEnabledNodes()) {
                             if (node.usable()) {
+                                profileManager.rememberSelectedNode(node);
                                 ProxyState.get().setSelectedProxy(node.name, this);
                                 break;
                             }
@@ -1539,7 +1890,6 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
                 }
                 renderSubscriptions();
                 renderNodes();
-                renderRulesStatus();
                 refreshHeroHeader();
             });
         });
@@ -1551,29 +1901,44 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
             Toast.makeText(this, "暂无订阅，请先点击「+ 添加」", Toast.LENGTH_SHORT).show();
             return;
         }
-        Toast.makeText(this, "正在拉取 " + subs.size() + " 个订阅…", Toast.LENGTH_SHORT).show();
+        Toast.makeText(this, "正在并发拉取启用中的远程订阅…", Toast.LENGTH_SHORT).show();
         workers.execute(() -> {
-            int successCount = 0;
-            int attempted = 0;
-            for (ProxyProfileManager.Subscription s : subs) {
-                if (!s.enabled) continue;
-                attempted++;
-                if (profileManager.fetchAndParseSubscription(s)) successCount++;
-            }
-            int finalSuccess = successCount;
-            int finalAttempted = attempted;
+            ProxyProfileManager.BatchSyncResult res = profileManager.syncAllEnabledSubscriptions();
             handler.post(() -> {
-                Toast.makeText(this, "更新完成：成功 " + finalSuccess + " / " + finalAttempted, Toast.LENGTH_SHORT).show();
+                invalidateHeroProtoCache();
+                if (res.attempted == 0 && res.skippedLocal > 0) {
+                    Toast.makeText(this, "当前仅有本地文件分组，如需更新请点击「重选文件」", Toast.LENGTH_SHORT).show();
+                } else {
+                    String extra = res.skippedLocal > 0 ? "（已跳过 " + res.skippedLocal + " 个本地分组）" : "";
+                    Toast.makeText(this, "更新完成：成功 " + res.succeeded + " / " + res.attempted + extra, Toast.LENGTH_SHORT).show();
+                }
+                if (res.succeeded > 0) {
+                    if (profileManager.resolveSelectedNode(ProxyState.get().getSelectedProxy()) == null) {
+                        for (ProxyProfileManager.Node node : profileManager.getEnabledNodes()) {
+                            if (node.usable()) {
+                                profileManager.rememberSelectedNode(node);
+                                ProxyState.get().setSelectedProxy(node.name, this);
+                                break;
+                            }
+                        }
+                    }
+                    PocketVpnService.reload(this);
+                }
                 renderSubscriptions();
                 renderNodes();
-                renderRulesStatus();
-                if (finalSuccess > 0) PocketVpnService.reload(this);
+                refreshHeroHeader();
             });
         });
     }
 
-    /** 脱敏展示订阅源：仅提取域名主机或标明手动节点，绝不把携带 token 的完整 URL 明文印在界面卡片上。 */
-    private static String summarizeSource(String raw) {
+    /** 脱敏展示订阅源：区分本地文件、域名主机与手动文本，绝不把携带 token 的完整 URL 明文印在界面卡片上。 */
+    private static String summarizeSource(ProxyProfileManager.Subscription sub) {
+        if (sub == null) return "未知来源";
+        if (sub.isLocalFile()) {
+            String file = sub.localFileName();
+            return file.isEmpty() ? "本地节点文件" : "本地节点文件 · " + file;
+        }
+        String raw = sub.url;
         if (raw == null || raw.trim().isEmpty()) return "未知来源";
         String trimmed = raw.trim();
         if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
@@ -1599,18 +1964,53 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
 
     private void reconcileSelection(boolean removedSelection) {
         ProxyState state = ProxyState.get();
-        List<ProxyProfileManager.Node> remaining = profileManager.getNodes();
-        boolean present = false;
-        for (ProxyProfileManager.Node node : remaining) {
-            if (node.name.equals(state.getSelectedProxy())) present = true;
+        ProxyProfileManager.Node resolved = profileManager.resolveSelectedNode(state.getSelectedProxy());
+        if (resolved != null && !removedSelection) return;
+
+        ProxyProfileManager.Node replacement = pickReplacementNode(profileManager.getEnabledNodes());
+        if (replacement == null) {
+            replacement = pickReplacementNode(profileManager.getNodes());
         }
-        if (present && !removedSelection) return;
-        if (state.getMode() != ProxyState.Mode.DIRECT
-                && (state.getStatus() == ProxyState.Status.CONNECTED || state.getStatus() == ProxyState.Status.CONNECTING)) {
-            PocketVpnService.stop(this);
+        boolean activeTunnel = state.getStatus() == ProxyState.Status.CONNECTED
+                || state.getStatus() == ProxyState.Status.CONNECTING;
+        if (replacement == null) {
+            profileManager.rememberSelectedNode(null);
+            invalidateHeroProtoCache();
+            if (state.getMode() != ProxyState.Mode.DIRECT && activeTunnel) {
+                PocketVpnService.stop(this);
+                Toast.makeText(this, "已无可用节点，代理已断开", Toast.LENGTH_SHORT).show();
+            }
+            if (!"未选择节点".equals(state.getSelectedProxy())) {
+                state.restoreSelection(state.getMode(), "未选择节点", this);
+            }
+            return;
         }
-        String next = remaining.isEmpty() ? "未选择节点" : remaining.get(0).name;
-        if (!next.equals(state.getSelectedProxy())) state.restoreSelection(state.getMode(), next, this);
+
+        profileManager.rememberSelectedNode(replacement);
+        invalidateHeroProtoCache();
+        if (state.getMode() != ProxyState.Mode.DIRECT && activeTunnel) {
+            boolean sameName = replacement.name.equals(state.getSelectedProxy());
+            state.setSelectedProxy(replacement.name, this);
+            if (sameName) PocketVpnService.reload(this);
+            Toast.makeText(this, "原节点已移除，已自动切换至「" + replacement.name + "」", Toast.LENGTH_SHORT).show();
+        } else {
+            state.restoreSelection(state.getMode(), replacement.name, this);
+        }
+    }
+
+    private static ProxyProfileManager.Node pickReplacementNode(List<ProxyProfileManager.Node> pool) {
+        ProxyProfileManager.Node bestDelayed = null;
+        int bestDelay = Integer.MAX_VALUE;
+        ProxyProfileManager.Node firstUsable = null;
+        for (ProxyProfileManager.Node node : pool) {
+            if (node == null || !node.usable()) continue;
+            if (firstUsable == null) firstUsable = node;
+            if (node.delayMs > 0 && node.delayMs < bestDelay) {
+                bestDelay = node.delayMs;
+                bestDelayed = node;
+            }
+        }
+        return bestDelayed != null ? bestDelayed : firstUsable;
     }
 
     private void toggleConnection() {
@@ -1619,9 +2019,20 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
         if (status == ProxyState.Status.CONNECTED || status == ProxyState.Status.CONNECTING) {
             PocketVpnService.stop(this);
         } else {
+            if (ProxyState.get().getMode() != ProxyState.Mode.DIRECT
+                    && profileManager.resolveSelectedNode(ProxyState.get().getSelectedProxy()) == null) {
+                ProxyProfileManager.Node fallback = pickReplacementNode(profileManager.getEnabledNodes());
+                if (fallback == null) fallback = pickReplacementNode(profileManager.getNodes());
+                if (fallback == null) {
+                    Toast.makeText(this, "请先添加订阅或导入可用节点后再启动代理", Toast.LENGTH_LONG).show();
+                    return;
+                }
+                profileManager.rememberSelectedNode(fallback);
+                ProxyState.get().setSelectedProxy(fallback.name, this);
+            }
             Intent vpnPrepareIntent = VpnService.prepare(this);
             if (vpnPrepareIntent != null) {
-                startActivityForResult(vpnPrepareIntent, 1024);
+                startActivityForResult(vpnPrepareIntent, REQ_VPN_PERMISSION);
             } else {
                 PocketVpnService.start(this);
             }
@@ -1631,8 +2042,20 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode == 1024 && resultCode == RESULT_OK) {
-            PocketVpnService.start(this);
+        if (requestCode == REQ_VPN_PERMISSION) {
+            if (resultCode == RESULT_OK) {
+                PocketVpnService.start(this);
+            } else {
+                ProxyState.get().setError("已取消 VPN 授权，未连接");
+                ProxyState.get().refreshStatus();
+                Toast.makeText(this, "已取消 VPN 授权", Toast.LENGTH_SHORT).show();
+            }
+        } else if (requestCode == REQ_IMPORT_LOCAL_FILE) {
+            String replaceSubId = pendingLocalReplaceSubId;
+            pendingLocalReplaceSubId = "";
+            if (resultCode == RESULT_OK && data != null && data.getData() != null) {
+                handleLocalFileImport(data.getData(), replaceSubId);
+            }
         }
     }
 
@@ -1650,6 +2073,10 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
         statusBadge.setBackground(shape);
     }
 
+    private void invalidateHeroProtoCache() {
+        heroProtoCacheValid = false;
+    }
+
     private void refreshHeroHeader() {
         ProxyState st = ProxyState.get();
         ProxyState.Status status = st.getStatus();
@@ -1661,18 +2088,23 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
             tvStatusTitle.setText(modeLabel);
         }
 
-        String selected = st.getSelectedProxy();
-        String proto = "";
-        for (ProxyProfileManager.Node n : profileManager.getNodes()) {
-            if (n.name.equals(selected) && n.usable()) {
-                proto = ProxyConfig.describeOutbound(n.outboundJson);
-                break;
-            }
+        if (st.getMode() == ProxyState.Mode.DIRECT) {
+            tvProtocolBadge.setVisibility(View.GONE);
+            return;
         }
-        if (proto.isEmpty() || st.getMode() == ProxyState.Mode.DIRECT) {
+        String selected = st.getSelectedProxy();
+        String cacheKey = selected + "|" + profileManager.getRememberedNodeKey();
+        if (!heroProtoCacheValid || !cacheKey.equals(cachedHeroNodeKey)) {
+            ProxyProfileManager.Node node = profileManager.resolveSelectedNode(selected);
+            cachedHeroProto = (node != null && node.usable())
+                    ? ProxyConfig.describeOutbound(node.outboundJson) : "";
+            cachedHeroNodeKey = cacheKey;
+            heroProtoCacheValid = true;
+        }
+        if (cachedHeroProto.isEmpty()) {
             tvProtocolBadge.setVisibility(View.GONE);
         } else {
-            tvProtocolBadge.setText(proto);
+            tvProtocolBadge.setText(cachedHeroProto);
             tvProtocolBadge.setVisibility(View.VISIBLE);
         }
     }
@@ -1777,6 +2209,7 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
     @Override
     public void onSelectedProxyChanged(String proxyName) {
         handler.post(() -> {
+            invalidateHeroProtoCache();
             renderNodes();
             refreshHeroHeader();
             refreshSpeedRouteHint();

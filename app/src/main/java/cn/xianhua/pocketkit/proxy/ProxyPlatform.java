@@ -2,6 +2,8 @@ package cn.xianhua.pocketkit.proxy;
 
 import android.net.*;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.Process;
 import android.system.OsConstants;
 import io.nekohasekai.libbox.*;
@@ -10,11 +12,21 @@ import java.util.*;
 
 /** Android network integration; every core socket must escape its own TUN. */
 final class ProxyPlatform implements PlatformInterface {
+    private static final long NETWORK_DEBOUNCE_MS = 250L;
+
     private final PocketVpnService service;
     private final ConnectivityManager connectivity;
+    private final Handler debounceHandler = new Handler(Looper.getMainLooper());
+    private final Runnable debouncedRefresh = this::refreshDefault;
     private volatile InterfaceUpdateListener listener;
     private ConnectivityManager.NetworkCallback callback;
     private volatile Network underlying;
+    private boolean hasReportedDefault;
+    private long lastNetHandle = -1L;
+    private String lastIfName = "";
+    private int lastIfIndex = -1;
+    private boolean lastMetered;
+    private volatile long dnsCacheClearedAtMs;
 
     ProxyPlatform(PocketVpnService service) {
         this.service = service;
@@ -42,10 +54,10 @@ final class ProxyPlatform implements PlatformInterface {
         listener = update;
         if (callback == null) {
             callback = new ConnectivityManager.NetworkCallback() {
-                public void onAvailable(Network network) { refreshDefault(); }
-                public void onLost(Network network) { refreshDefault(); }
-                public void onCapabilitiesChanged(Network network, NetworkCapabilities caps) { refreshDefault(); }
-                public void onLinkPropertiesChanged(Network network, LinkProperties links) { refreshDefault(); }
+                public void onAvailable(Network network) { scheduleRefreshDefault(); }
+                public void onLost(Network network) { scheduleRefreshDefault(); }
+                public void onCapabilitiesChanged(Network network, NetworkCapabilities caps) { scheduleRefreshDefault(); }
+                public void onLinkPropertiesChanged(Network network, LinkProperties links) { scheduleRefreshDefault(); }
             };
             connectivity.registerNetworkCallback(new NetworkRequest.Builder()
                     .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
@@ -54,45 +66,113 @@ final class ProxyPlatform implements PlatformInterface {
         refreshDefault();
     }
 
-    private void refreshDefault() {
+    /** 对系统高频网络状态回调做 250ms 防抖合并，避免切网瞬间反复冲击内核默认路由。 */
+    private void scheduleRefreshDefault() {
+        debounceHandler.removeCallbacks(debouncedRefresh);
+        debounceHandler.postDelayed(debouncedRefresh, NETWORK_DEBOUNCE_MS);
+    }
+
+    private synchronized void refreshDefault() {
         InterfaceUpdateListener update = listener;
-        if (update == null) return;
-        Network chosen = null;
-        Network active = connectivity.getActiveNetwork();
-        NetworkCapabilities activeCaps = connectivity.getNetworkCapabilities(active);
-        if (activeCaps != null && activeCaps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) chosen = active;
-        if (chosen == null && usable(underlying)) chosen = underlying;
-        if (chosen == null) for (Network network : connectivity.getAllNetworks()) {
-            if (usable(network)) { chosen = network; break; }
-        }
+        if (update == null || connectivity == null) return;
+        Network chosen = selectBestPhysicalNetwork();
+        boolean netChanged = !sameNetwork(chosen, underlying);
         underlying = chosen;
-        service.setUnderlyingNetworks(chosen == null ? null : new Network[]{chosen});
-        if (chosen == null) { update.updateDefaultInterface("", -1, false, false); return; }
+        if (chosen == null) {
+            if (!hasReportedDefault || lastNetHandle != -1L || !lastIfName.isEmpty() || lastIfIndex != -1) {
+                hasReportedDefault = true;
+                lastNetHandle = -1L;
+                lastIfName = "";
+                lastIfIndex = -1;
+                lastMetered = false;
+                service.setUnderlyingNetworks(null);
+                update.updateDefaultInterface("", -1, false, false);
+            }
+            return;
+        }
         LinkProperties links = connectivity.getLinkProperties(chosen);
         NetworkCapabilities caps = connectivity.getNetworkCapabilities(chosen);
         if (links == null || links.getInterfaceName() == null || caps == null) return;
         try {
             java.net.NetworkInterface net = java.net.NetworkInterface.getByName(links.getInterfaceName());
-            if (net != null) update.updateDefaultInterface(net.getName(), net.getIndex(),
-                    !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED), false);
+            if (net == null) return;
+            String ifName = net.getName();
+            int ifIndex = net.getIndex();
+            boolean metered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED);
+            long netHandle = chosen.getNetworkHandle();
+            boolean sameSignature = hasReportedDefault
+                    && lastNetHandle == netHandle
+                    && lastIfIndex == ifIndex
+                    && lastMetered == metered
+                    && ifName.equals(lastIfName);
+            if (sameSignature) return;
+
+            boolean realTopologySwitch = hasReportedDefault
+                    && (netChanged || lastNetHandle != netHandle || !ifName.equals(lastIfName) || lastIfIndex != ifIndex);
+            hasReportedDefault = true;
+            lastNetHandle = netHandle;
+            lastIfName = ifName;
+            lastIfIndex = ifIndex;
+            lastMetered = metered;
+            service.setUnderlyingNetworks(new Network[]{chosen});
+            update.updateDefaultInterface(ifName, ifIndex, metered, false);
+            // 物理默认网络发生真实切换时，主动重置内核旧连接并刷新出口 IP 探测
+            if (realTopologySwitch) {
+                service.onUnderlyingNetworkChanged();
+            }
         } catch (java.net.SocketException ignored) { }
     }
 
+    /** 优先挑选已通过系统连通性验证（VALIDATED）的物理网卡；无已验证网络时再优雅降级。 */
+    private Network selectBestPhysicalNetwork() {
+        Network active = connectivity.getActiveNetwork();
+        if (usable(active, true)) return active;
+        for (Network network : connectivity.getAllNetworks()) {
+            if (usable(network, true)) return network;
+        }
+        if (usable(active, false)) return active;
+        if (usable(underlying, false)) return underlying;
+        for (Network network : connectivity.getAllNetworks()) {
+            if (usable(network, false)) return network;
+        }
+        return null;
+    }
+
+    private static boolean sameNetwork(Network a, Network b) {
+        if (a == b) return true;
+        if (a == null || b == null) return false;
+        return a.getNetworkHandle() == b.getNetworkHandle();
+    }
+
     private boolean usable(Network network) {
-        if (network == null) return false;
+        return usable(network, false);
+    }
+
+    private boolean usable(Network network, boolean requireValidated) {
+        if (network == null || connectivity == null) return false;
         NetworkCapabilities caps = connectivity.getNetworkCapabilities(network);
-        return caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
-                && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
+        if (caps == null
+                || !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                || !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+            return false;
+        }
+        return !requireValidated || caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED);
     }
 
     public synchronized void closeDefaultInterfaceMonitor(InterfaceUpdateListener ignored) {
         listener = null;
+        debounceHandler.removeCallbacks(debouncedRefresh);
         if (callback != null) {
             ConnectivityManager.NetworkCallback previous = callback;
             callback = null;
             try { connectivity.unregisterNetworkCallback(previous); } catch (RuntimeException ignoredError) { }
         }
         underlying = null;
+        hasReportedDefault = false;
+        lastNetHandle = -1L;
+        lastIfName = "";
+        lastIfIndex = -1;
+        lastMetered = false;
     }
     void close() { closeDefaultInterfaceMonitor(null); }
 
@@ -145,7 +225,22 @@ final class ProxyPlatform implements PlatformInterface {
     public boolean underNetworkExtension() { return false; }
     public boolean includeAllNetworks() { return false; }
     public LocalDNSTransport localDNSTransport() { return null; }
-    public void clearDNSCache() { }
+    /**
+     * 平台层 DNS 缓存清理回调：libbox 在清缓存或重置网络时回调至此。
+     * 注意不能在此反向调用 core.resetNetwork() 以免产生递归，仅重置平台侧状态并清理已失效缓存标记。
+     */
+    public void clearDNSCache() {
+        dnsCacheClearedAtMs = System.currentTimeMillis();
+        synchronized (this) {
+            lastNetHandle = -1L;
+            lastIfName = "";
+            lastIfIndex = -1;
+        }
+    }
+
+    long getDnsCacheClearedAtMs() {
+        return dnsCacheClearedAtMs;
+    }
     public WIFIState readWIFIState() { return null; }
     public void registerMyInterface(String name) { }
     public void sendNotification(io.nekohasekai.libbox.Notification notification) { }

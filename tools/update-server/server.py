@@ -11,12 +11,17 @@ DATA_DIR = "/data/pocketkit-hub"
 CONFIG_FILE = os.path.join(DATA_DIR, "config.json")
 PROXY_RULE_FILE = os.path.join(DATA_DIR, "clash_rules.yaml")
 RULES_DIR = os.path.join(DATA_DIR, "rules")
+RULES_SRS_DIR = os.path.join(DATA_DIR, "rules-srs")
 RULE_SOURCES_DIR = os.path.join(DATA_DIR, "rule-sources")
 RULE_MANIFEST_FILE = os.path.join(DATA_DIR, "rules-manifest.json")
+RULE_V2_MANIFEST_FILE = os.path.join(DATA_DIR, "rules-v2-manifest.json")
 RULE_STATE_FILE = os.path.join(DATA_DIR, "rules-state.json")
 RULE_MANIFEST_FIELDS = ("rulesSchemaVersion", "rulesVersion", "rulesSha256", "rulesBytes", "rulesUrl",
                         "rulesUpdatedAt", "rulesCounts", "rulesSourceCommit", "rulesSources",
                         "rulesLicenseUrl", "rulesMinAppCode")
+RULE_V2_MANIFEST_FIELDS = ("rulesV2SchemaVersion", "rulesV2Version", "rulesV2Sha256", "rulesV2TotalBytes",
+                           "rulesV2Bytes", "rulesV2TotalEntries", "rulesV2UpdatedAt", "rulesV2Source",
+                           "rulesV2SourceCommit", "rulesV2LicenseUrl", "rulesV2MinAppCode", "rulesV2Files")
 RELEASES_DIR = os.path.join(DATA_DIR, "releases")
 BASE_URL = "https://9876-agqvov42zisdyuvnzmi23lrrw4.instabox.tech"
 # 阅读精选：仅暴露固定的只读 JSON 文件名白名单，不接受任意路径/子目录/符号链接。
@@ -32,9 +37,11 @@ CONTENT_FILES = {
 AUTH_FILE = os.path.join(DATA_DIR, "admin.token")
 MAX_UPLOAD_BYTES = 512 * 1024 * 1024
 RELEASE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\.apk$")
+HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 
 if not os.path.exists(RELEASES_DIR):
     os.makedirs(RELEASES_DIR, exist_ok=True)
+
 
 def get_config():
     if os.path.exists(CONFIG_FILE):
@@ -55,6 +62,7 @@ def get_config():
         "forceUpdate": False
     }
 
+
 def rule_json(path):
     try:
         with open(path, encoding="utf-8") as stream:
@@ -64,14 +72,40 @@ def rule_json(path):
         return {}
 
 
+def _v2_files_complete(manifest_v2):
+    """核对 V2 清单所需的 5 个 .srs 二进制工件在磁盘上全部存在、非软链且字节数一致。"""
+    if manifest_v2.get("rulesV2SchemaVersion") != 2:
+        return False
+    version = manifest_v2.get("rulesV2Version", "")
+    if not isinstance(version, str) or not HEX64_RE.fullmatch(version):
+        return False
+    files = manifest_v2.get("rulesV2Files")
+    if not isinstance(files, list) or len(files) != 5:
+        return False
+    for item in files:
+        if not isinstance(item, dict):
+            return False
+        sha = item.get("sha256", "")
+        size = item.get("bytes")
+        if not isinstance(sha, str) or not HEX64_RE.fullmatch(sha) or not isinstance(size, int) or size <= 0:
+            return False
+        artifact = os.path.join(RULES_SRS_DIR, sha + ".srs")
+        if not os.path.isfile(artifact) or os.path.islink(artifact) or os.path.getsize(artifact) != size:
+            return False
+    return True
+
+
 def get_update_config():
     cfg = get_config()
     manifest = rule_json(RULE_MANIFEST_FILE)
     version = manifest.get("rulesVersion", "")
-    if isinstance(version, str) and re.fullmatch(r"[0-9a-f]{64}", version):
+    if isinstance(version, str) and HEX64_RE.fullmatch(version):
         artifact = os.path.join(RULES_DIR, version + ".json")
-        if os.path.isfile(artifact) and os.path.getsize(artifact) == manifest.get("rulesBytes"):
+        if os.path.isfile(artifact) and not os.path.islink(artifact) and os.path.getsize(artifact) == manifest.get("rulesBytes"):
             cfg.update({key: manifest[key] for key in RULE_MANIFEST_FIELDS if key in manifest})
+    manifest_v2 = rule_json(RULE_V2_MANIFEST_FILE)
+    if _v2_files_complete(manifest_v2):
+        cfg.update({key: manifest_v2[key] for key in RULE_V2_MANIFEST_FIELDS if key in manifest_v2})
     cfg["upstreamReleases"] = rule_json(RULE_STATE_FILE).get("upstreamReleases", {})
     return cfg
 
@@ -90,10 +124,12 @@ def atomic_write(path, data, mode):
         os.unlink(tmp)
         raise
 
+
 def save_config(cfg):
     mode = os.stat(CONFIG_FILE).st_mode & 0o777 if os.path.exists(CONFIG_FILE) else 0o644
     tmp = atomic_write(CONFIG_FILE, json.dumps(cfg, ensure_ascii=False, indent=2).encode("utf-8"), mode)
     os.replace(tmp, CONFIG_FILE)
+
 
 def get_proxy_rules():
     if os.path.exists(PROXY_RULE_FILE):
@@ -137,6 +173,7 @@ rules:
   - MATCH,PROXY
 """
 
+
 def load_credentials():
     """返回 (user, password)；文件缺失或格式不对时返回 None（fail closed）。"""
     try:
@@ -149,6 +186,7 @@ def load_credentials():
         return None
     return user, password
 
+
 class HubHandler(SimpleHTTPRequestHandler):
     server_version = "PocketKitHub"
 
@@ -156,8 +194,9 @@ class HubHandler(SimpleHTTPRequestHandler):
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Filename, Authorization")
-        # 认证靠 Authorization 头，任何中间缓存都不应留存响应
-        if re.fullmatch(r"/(?:rules/[0-9a-f]{64}\.json|rule-sources/[0-9a-f]{64}\.txt)", urllib.parse.urlsplit(self.path).path):
+        # 认证靠 Authorization 头，任何中间缓存都不应留存响应；内容寻址规则制品为不可变资源
+        req_path = urllib.parse.urlsplit(self.path).path
+        if re.fullmatch(r"/(?:rules/[0-9a-f]{64}\.json|rules-srs/[0-9a-f]{64}\.srs|rule-sources/[0-9a-f]{64}\.txt)", req_path):
             self.send_header("Cache-Control", "public, max-age=86400, immutable")
         else:
             self.send_header("Cache-Control", "no-store")
@@ -221,11 +260,15 @@ class HubHandler(SimpleHTTPRequestHandler):
             return
 
         rule_match = re.fullmatch(r"/rules/([0-9a-f]{64}\.json)", path)
-        source_match = re.fullmatch(r"/rule-sources/([0-9a-f]{64}\.txt|LICENSE\.txt)", path)
-        if rule_match or source_match:
-            match = rule_match or source_match
-            root = RULES_DIR if rule_match else RULE_SOURCES_DIR
-            filename = match.group(1)
+        srs_match = re.fullmatch(r"/rules-srs/([0-9a-f]{64}\.srs)", path)
+        source_match = re.fullmatch(r"/rule-sources/([0-9a-f]{64}\.txt|LICENSE\.txt|META-RULES-DAT-LICENSE\.txt)", path)
+        if rule_match or srs_match or source_match:
+            if rule_match:
+                root, filename, ctype = RULES_DIR, rule_match.group(1), "application/json; charset=utf-8"
+            elif srs_match:
+                root, filename, ctype = RULES_SRS_DIR, srs_match.group(1), "application/octet-stream"
+            else:
+                root, filename, ctype = RULE_SOURCES_DIR, source_match.group(1), "text/plain; charset=utf-8"
             target = os.path.join(root, filename)
             if not os.path.isfile(target) or os.path.islink(target):
                 self.send_error(404, "Rule artifact not found")
@@ -233,9 +276,9 @@ class HubHandler(SimpleHTTPRequestHandler):
             with open(target, "rb") as stream:
                 body = stream.read()
             self.send_response(200)
-            self.send_header("Content-Type", "application/json; charset=utf-8" if rule_match else "text/plain; charset=utf-8")
+            self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
-            self.send_header("ETag", '"' + filename.split('.')[0] + '"')
+            self.send_header("ETag", '"' + filename.split(".")[0] + '"')
             self.end_headers()
             self.wfile.write(body)
             return
@@ -456,6 +499,7 @@ button:hover {{ background: #0369A1; }}
             return
 
         self.send_error(404, "Not Found")
+
 
 if __name__ == "__main__":
     server = HTTPServer(("0.0.0.0", 9876), HubHandler)

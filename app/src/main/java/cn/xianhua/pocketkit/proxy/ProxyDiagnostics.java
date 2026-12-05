@@ -96,7 +96,7 @@ public final class ProxyDiagnostics {
             {"Google", "www.google.com", "https://www.google.com/generate_204"},
             {"GitHub", "github.com", "https://github.com/robots.txt"},
             {"Cloudflare", "www.cloudflare.com", "https://www.cloudflare.com/cdn-cgi/trace"},
-            {"OpenAI Trace", "chat.openai.com", "https://chat.openai.com/cdn-cgi/trace"},
+            {"ChatGPT Trace", "chatgpt.com", "https://chatgpt.com/cdn-cgi/trace"},
             {"哔哩哔哩", "www.bilibili.com", "https://www.bilibili.com/favicon.ico"},
             {"百度", "www.baidu.com", "https://www.baidu.com/favicon.ico"}
     };
@@ -155,11 +155,12 @@ public final class ProxyDiagnostics {
         });
     }
 
-    /** 实测国内直连 DNS (223.5.5.5 UDP) 与当前系统解析结果，配合 ProxyRules.simulate 完成精确 IP 网段命中判定 */
+    /** 实测国内直连 DNS (223.5.5.5 UDP，VPN 开启时强绑物理网卡绕过 TUN) 与当前系统解析结果，配合 ProxyRules.simulate 完成精确 IP 网段命中判定 */
     public void resolveDomainForSimulation(String domain, Callback<DnsResolveResult> callback) {
         pool.execute(() -> {
+            Network physicalNet = ProxyNodeTester.findPhysicalDirectNetwork(appContext);
             long t0 = SystemClock.elapsedRealtime();
-            String directIp = queryUdpDnsA("223.5.5.5", domain, 2000);
+            String directIp = queryUdpDnsA("223.5.5.5", domain, 2000, physicalNet);
             int directMs = (int) Math.max(1L, SystemClock.elapsedRealtime() - t0);
 
             long t1 = SystemClock.elapsedRealtime();
@@ -302,9 +303,19 @@ public final class ProxyDiagnostics {
 
     /** 纯 Java 发送标准 DNS UDP A 记录查询报文并解析首个 IPv4 地址 */
     public static String queryUdpDnsA(String dnsServerIp, String domain, int timeoutMs) {
+        return queryUdpDnsA(dnsServerIp, domain, timeoutMs, null);
+    }
+
+    /** 发送标准 DNS UDP A 记录查询报文；传入 {@code physicalNet} 时强绑底层物理网卡绕过 TUN 劫持。 */
+    public static String queryUdpDnsA(String dnsServerIp, String domain, int timeoutMs, Network physicalNet) {
         if (domain == null || domain.trim().isEmpty()) return "";
         try (DatagramSocket socket = new DatagramSocket()) {
             socket.setSoTimeout(timeoutMs);
+            if (physicalNet != null) {
+                try {
+                    physicalNet.bindSocket(socket);
+                } catch (Exception ignored) { }
+            }
             ByteArrayOutputStream q = new ByteArrayOutputStream();
             q.write(0x12); q.write(0x34); // Transaction ID
             q.write(0x01); q.write(0x00); // Standard query, RD=1
@@ -331,15 +342,10 @@ public final class ProxyDiagnostics {
             if (len < 12) return "";
             int anCount = ((resp[6] & 0xFF) << 8) | (resp[7] & 0xFF);
             if (anCount <= 0) return "";
-            int pos = 12;
-            while (pos < len && resp[pos] != 0) pos += (resp[pos] & 0xFF) + 1;
-            pos += 5; // 跳过 0 终止符 + QTYPE(2) + QCLASS(2)
+            int pos = skipDnsName(resp, 12, len);
+            pos += 4; // 跳过 QTYPE(2) + QCLASS(2)
             for (int i = 0; i < anCount && pos + 12 <= len; i++) {
-                if ((resp[pos] & 0xC0) == 0xC0) pos += 2;
-                else {
-                    while (pos < len && resp[pos] != 0) pos += (resp[pos] & 0xFF) + 1;
-                    pos++;
-                }
+                pos = skipDnsName(resp, pos, len);
                 if (pos + 10 > len) break;
                 int type = ((resp[pos] & 0xFF) << 8) | (resp[pos + 1] & 0xFF);
                 int rdLen = ((resp[pos + 8] & 0xFF) << 8) | (resp[pos + 9] & 0xFF);
@@ -352,5 +358,16 @@ public final class ProxyDiagnostics {
             }
         } catch (Exception ignored) {}
         return "";
+    }
+
+    /** 跳过标准 DNS 报文中的标签序列或压缩指针（0xC0 开头占 2 字节即终止）。 */
+    private static int skipDnsName(byte[] resp, int pos, int len) {
+        while (pos < len) {
+            int b = resp[pos] & 0xFF;
+            if (b == 0) return pos + 1;
+            if ((b & 0xC0) == 0xC0) return Math.min(len, pos + 2);
+            pos += b + 1;
+        }
+        return len;
     }
 }

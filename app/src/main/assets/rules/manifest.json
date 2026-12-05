@@ -1,0 +1,47 @@
+{
+  "schemaVersion": 2,
+  "source": "MetaCubeX/meta-rules-dat",
+  "branch": "sing",
+  "commit": "7b9e1a337e03bd83af470c044c72521ff0be6076",
+  "generatedAt": "2026-12-05T06:13:33+00:00",
+  "license": "GPL-3.0",
+  "totalBytes": 627956,
+  "totalEntries": 141422,
+  "files": [
+    {
+      "tag": "geosite-private",
+      "file": "geosite-private.srs",
+      "sha256": "112364970a8b0901c4cf2dcf839accc661b5b443d2d75c2d2a8e955d68ca3995",
+      "bytes": 717,
+      "entries": 133
+    },
+    {
+      "tag": "geosite-cn",
+      "file": "geosite-cn.srs",
+      "sha256": "0e8a3bf62266fedd8b4dd7c11bb0bfb16ae34e86728b747179411e0dfbdcf1cb",
+      "bytes": 440027,
+      "entries": 110177
+    },
+    {
+      "tag": "geosite-geolocation-!cn",
+      "file": "geosite-geolocation-!cn.srs",
+      "sha256": "85e88378fd31a4bcfd02f1ddb1cc03c76709769a493b8be5c56bad5dcf903eea",
+      "bytes": 166844,
+      "entries": 27405
+    },
+    {
+      "tag": "geoip-private",
+      "file": "geoip-private.srs",
+      "sha256": "1d58c04f581fcdd678549e6ed1ae21519637cc31818d11a0de1eb7a4eaf0444e",
+      "bytes": 225,
+      "entries": 28
+    },
+    {
+      "tag": "geoip-cn",
+      "file": "geoip-cn.srs",
+      "sha256": "251cacb42ff29fa37b554760dedc2ca82fe782310e799c2304b55caaabfe389a",
+      "bytes": 20143,
+      "entries": 3679
+    }
+  ]
+}

@@ -4,6 +4,12 @@
 
 仓库：<https://github.com/571242/PocketKit>。更新检查也在应用内「全部 → 右上角 ⋯」里，仓库地址可以改。
 
+## Mihomo 二进制规则集与代理优化 0.14.1
+
+代理模块重构：分流规则从大体积 JSON 换成与 Mihomo 同源的 sing-box `.srs` 二进制规则集（随包内置 `private`、`cn`、`geolocation-!cn` 三个核心主题），并修整 DNS 防泄漏、并发测速中断、订阅兼容与本地节点文件导入。
+
+安装包：[0.14.1 APK](https://github.com/571242/PocketKit/releases/download/v0.14.1/PocketKit-0.14.1.apk)，校验和：[SHA256](https://github.com/571242/PocketKit/releases/download/v0.14.1/PocketKit-0.14.1.apk.sha256)（`6750145d3c73555f9a0e882c86ad9dd1c24ee35f548dd4ceb6916283bfab86e7`）。签名与 0.14.0 相同，覆盖安装即可。用法与边界见 [0.14.1 说明](docs/release-0.14.1.md)。
+
 ## MT 管理器、代理测速与开发者工具 0.14.0
 
 文件管理器换成 MT 风格双窗，带进压缩包免解压、APK 透视、Myers 差异对比、十六进制/代码编辑器等一整套离线工具；网络侧补齐全协议 HTTP 204 并发测速、纯 Canvas 实时仪表盘、双路出口诊断与局域网/端口诊断仪，另新增开发者编码工作台与密钥/链接净化两组工具。在线阅读中心不在本版内。

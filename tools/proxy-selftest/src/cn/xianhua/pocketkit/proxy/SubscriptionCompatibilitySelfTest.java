@@ -9,33 +9,50 @@ import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.json.JSONObject;
 
-/** Exercises subscription import through the real manager with an in-memory Android preferences stub. */
+/**
+ * 订阅导入、本地节点文件导入、跨订阅同名节点隔离与并发订阅刷新端到端自测。
+ */
 public final class SubscriptionCompatibilitySelfTest {
     private static int checks;
+
     private static void check(boolean value, String message) {
         checks++;
         if (!value) throw new AssertionError(message);
     }
+
     private static final class Prefs implements SharedPreferences {
         final Map<String, String> strings = new HashMap<>();
         final Map<String, Boolean> booleans = new HashMap<>();
-        public String getString(String k, String d) { return strings.getOrDefault(k, d); }
-        public boolean getBoolean(String k, boolean d) { return booleans.getOrDefault(k, d); }
-        public Editor edit() { return new Editor() {
-            public Editor putString(String k, String v) { strings.put(k, v); return this; }
-            public Editor putBoolean(String k, boolean v) { booleans.put(k, v); return this; }
-            public void apply() { }
-        }; }
+        public synchronized String getString(String k, String d) { return strings.getOrDefault(k, d); }
+        public synchronized boolean getBoolean(String k, boolean d) { return booleans.getOrDefault(k, d); }
+        public Editor edit() {
+            return new Editor() {
+                final Map<String, String> pendingStr = new HashMap<>();
+                final Map<String, Boolean> pendingBool = new HashMap<>();
+                public Editor putString(String k, String v) { pendingStr.put(k, v); return this; }
+                public Editor putBoolean(String k, boolean v) { pendingBool.put(k, v); return this; }
+                public void apply() {
+                    synchronized (Prefs.this) {
+                        strings.putAll(pendingStr);
+                        booleans.putAll(pendingBool);
+                    }
+                }
+            };
+        }
     }
+
     private static final class TestContext extends Context {
         final Prefs prefs = new Prefs();
         public SharedPreferences getSharedPreferences(String name, int mode) { return prefs; }
     }
+
     private static String b64(String s) {
         return Base64.getUrlEncoder().withoutPadding().encodeToString(s.getBytes(StandardCharsets.UTF_8));
     }
+
     private static void parsing() throws Exception {
         String nativeJson = "{\"outbounds\":[{\"type\":\"direct\",\"tag\":\"direct\"},"
                 + "{\"type\":\"vless\",\"tag\":\"Native\",\"server\":\"v.example\",\"server_port\":443,"
@@ -78,9 +95,11 @@ public final class SubscriptionCompatibilitySelfTest {
         String nativeRuntime = ProxyConfig.buildRuntimeConfig(nativeEntries.get(0).outboundJson, "Rule", "fixture");
         java.nio.file.Files.writeString(java.nio.file.Paths.get(System.getProperty("java.io.tmpdir"), "native-configs", "native.json"), nativeRuntime);
     }
+
     private static int sharesIndex(String value, String[] values) {
         return java.util.Arrays.asList(values).indexOf(value);
     }
+
     private static void directImportAndPreservation() throws Exception {
         TestContext context = new TestContext();
         ProxyProfileManager manager = new ProxyProfileManager(context);
@@ -96,11 +115,21 @@ public final class SubscriptionCompatibilitySelfTest {
         check(!manager.fetchAndParseSubscription(sub), "invalid update is rejected");
         check(new ProxyProfileManager(context).getNodes().size() == 2, "invalid update keeps old nodes");
     }
+
     private static void httpImportAndPreservation() throws Exception {
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         final String[] response = {"trojan://password@net.example:443#Network"};
+        final AtomicInteger mixedSubCalls = new AtomicInteger(0);
         server.createContext("/sub", exchange -> {
             byte[] bytes = response[0].getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, bytes.length);
+            exchange.getResponseBody().write(bytes);
+            exchange.close();
+        });
+        server.createContext("/mixed", exchange -> {
+            mixedSubCalls.incrementAndGet();
+            String payload = "trojan://password@good.example:443#Good\nsocks5://bad.example:1080#Unsupported\n";
+            byte[] bytes = payload.getBytes(StandardCharsets.UTF_8);
             exchange.sendResponseHeaders(200, bytes.length);
             exchange.getResponseBody().write(bytes);
             exchange.close();
@@ -124,20 +153,103 @@ public final class SubscriptionCompatibilitySelfTest {
         try {
             TestContext context = new TestContext();
             ProxyProfileManager manager = new ProxyProfileManager(context);
-            manager.addSubscription("http", "http://127.0.0.1:" + server.getAddress().getPort() + "/sub");
+            String base = "http://127.0.0.1:" + server.getAddress().getPort();
+            manager.addSubscription("http", base + "/sub");
             ProxyProfileManager.Subscription sub = manager.getSubscriptions().get(0);
             check(manager.fetchAndParseSubscription(sub), "HTTP subscription imported: " + manager.getLastError());
-            String redirected = "http://127.0.0.1:" + server.getAddress().getPort() + "/redirect";
+            String redirected = base + "/redirect";
             check(ProxyProfileManager.fetchHttpContent(redirected).equals(response[0]), "relative redirect and gzip decode");
             response[0] = "not a subscription";
             check(!manager.fetchAndParseSubscription(sub), "invalid HTTP response rejected");
             check(new ProxyProfileManager(context).getNodes().size() == 1, "failed HTTP refresh keeps old node");
-        } finally { server.stop(0); }
+
+            // 有可用节点又有被拒绝条目时不再重复切换 UA 反复拉取
+            manager.addSubscription("mixed", base + "/mixed");
+            ProxyProfileManager.Subscription mixedSub = manager.getSubscriptions().get(1);
+            check(manager.fetchAndParseSubscription(mixedSub), "mixed subscription imported");
+            check(mixedSubCalls.get() == 1, "usable nodes found on first UA without redundant UA retries");
+
+            // 同时测试本地导入分组在批量并发同步时被跳过
+            manager.importLocalNodes(null, "", "airport-export.yaml",
+                    "proxies:\n  - {name: LocalOnly, type: trojan, server: l.example, port: 443, password: pw}\n");
+            ProxyProfileManager.BatchSyncResult batch = manager.syncAllEnabledSubscriptions();
+            check(batch.skippedLocal == 1, "syncAllEnabledSubscriptions skips local file group");
+        } finally {
+            server.stop(0);
+        }
     }
+
+    /** 本地节点文件导入、覆盖保留测速延迟、重命名、以及跨订阅同名节点隔离验证。 */
+    private static void localImportAndCrossSubIsolation() throws Exception {
+        TestContext context = new TestContext();
+        ProxyProfileManager manager = new ProxyProfileManager(context);
+
+        // 1. 两个订阅包含同名节点 "香港 01"
+        manager.addSubscription("机场A", "trojan://pwA@a.example.com:443#%E9%A6%99%E6%B8%AF%2001");
+        manager.addSubscription("机场B", "trojan://pwB@b.example.com:443#%E9%A6%99%E6%B8%AF%2001");
+        List<ProxyProfileManager.Subscription> subs = manager.getSubscriptions();
+        check(manager.fetchAndParseSubscription(subs.get(0)), "机场A导入");
+        check(manager.fetchAndParseSubscription(subs.get(1)), "机场B导入");
+
+        List<ProxyProfileManager.Node> pool = manager.getNodes();
+        check(pool.size() == 2, "同名节点跨订阅共存于节点池");
+        ProxyProfileManager.Node nodeA = pool.get(0);
+        ProxyProfileManager.Node nodeB = pool.get(1);
+        check(!nodeA.uniqueKey().equals(nodeB.uniqueKey()), "两个同名节点 uniqueKey 不同");
+
+        // 2. 按 uniqueKey 更新测速与精确选中，互不覆盖
+        Map<String, int[]> delays = new HashMap<>();
+        delays.put(nodeA.uniqueKey(), new int[]{88, 5});
+        delays.put(nodeB.uniqueKey(), new int[]{166, 12});
+        manager.updateNodeDelaysByKey(delays, "http204");
+        manager.rememberSelectedNode(nodeB);
+        ProxyProfileManager reopened = new ProxyProfileManager(context);
+        ProxyProfileManager.Node resolved = reopened.resolveSelectedNode("香港 01");
+        check(resolved != null && nodeB.uniqueKey().equals(resolved.uniqueKey()), "精确恢复选中的机场B节点");
+        check(reopened.getNodes().get(0).delayMs == 88 && reopened.getNodes().get(1).delayMs == 166,
+                "同名节点各自保持独立延迟与抖动");
+
+        // 3. 删除机场A节点绝不误删机场B同名节点
+        reopened.removeNode(nodeA);
+        check(reopened.getNodes().size() == 1 && nodeB.uniqueKey().equals(reopened.getNodes().get(0).uniqueKey()),
+                "removeNode 精准按 uniqueKey 删除");
+
+        // 4. 本地节点文件导入与重选文件覆盖保留历史延迟
+        String localYaml = "proxies:\n"
+                + "  - {name: 本地节点, type: trojan, server: local.example.com, port: 443, password: pw}\n"
+                + "  - {name: 无效插件, type: ss, server: 1.1.1.1, port: 443, cipher: aes-128-gcm, password: x, plugin: obfs}\n";
+        ProxyProfileManager.LocalImportResult imp = manager.importLocalNodes(null, "", "my-nodes.yaml", localYaml);
+        check(imp.ok && "my-nodes".equals(imp.subName), "自动去掉扩展名作为默认分组名");
+        check(imp.usableCount == 1 && imp.totalCount == 2, "正确统计可用与总条数");
+
+        ProxyProfileManager.Subscription localSub = null;
+        for (ProxyProfileManager.Subscription s : manager.getSubscriptions()) {
+            if (imp.subId.equals(s.id)) localSub = s;
+        }
+        check(localSub != null && localSub.isLocalFile() && "my-nodes.yaml".equals(localSub.localFileName()),
+                "本地分组存储 local:// 文件名而非正文");
+
+        Map<String, int[]> localDelay = new HashMap<>();
+        localDelay.put(imp.firstUsableKey, new int[]{55, 3});
+        manager.updateNodeDelaysByKey(localDelay, "http204");
+
+        // 再次导入覆盖该本地分组，同一 server:port 节点应保留 55ms 延迟
+        ProxyProfileManager.LocalImportResult reimp = manager.importLocalNodes(
+                imp.subId, null, "updated.yaml", localYaml);
+        check(reimp.ok && "my-nodes".equals(reimp.subName), "覆盖时保留原分组名");
+        ProxyProfileManager.Node updatedLocalNode = null;
+        for (ProxyProfileManager.Node n : manager.getNodes()) {
+            if (imp.subId.equals(n.subId)) updatedLocalNode = n;
+        }
+        check(updatedLocalNode != null && updatedLocalNode.delayMs == 55, "本地文件重导入保留原测速延迟");
+        check(manager.renameSubscription(imp.subId, "新本地组"), "本地分组改名成功");
+    }
+
     public static void main(String[] args) throws Exception {
         directImportAndPreservation();
         parsing();
         httpImportAndPreservation();
+        localImportAndCrossSubIsolation();
         System.out.println("Subscription compatibility self-test passed (" + checks + " checks)");
     }
 }

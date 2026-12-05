@@ -52,15 +52,29 @@ public final class PocketVpnService extends VpnService {
         public final int port;
         public final String secret;
         private final Map<String, String> nameToTag;
+        private final Map<String, String> keyToTag;
 
         ProbeSession(int port, String secret, Map<String, String> nameToTag) {
+            this(port, secret, nameToTag, null);
+        }
+
+        ProbeSession(int port, String secret, Map<String, String> nameToTag, Map<String, String> keyToTag) {
             this.port = port;
             this.secret = secret == null ? "" : secret;
             this.nameToTag = nameToTag == null ? Collections.emptyMap() : new LinkedHashMap<>(nameToTag);
+            this.keyToTag = keyToTag == null ? Collections.emptyMap() : new LinkedHashMap<>(keyToTag);
         }
 
         public String tagFor(String nodeName) {
             return nodeName == null ? null : nameToTag.get(nodeName);
+        }
+
+        /** 按跨订阅唯一键优先查找测速标签，避免不同订阅同名节点互相遮蔽。 */
+        public String tagFor(ProxyProfileManager.Node node) {
+            if (node == null) return null;
+            String byKey = keyToTag.get(node.uniqueKey());
+            if (byKey != null) return byKey;
+            return tagFor(node.name);
         }
     }
 
@@ -83,6 +97,10 @@ public final class PocketVpnService extends VpnService {
     private ProxyState.Mode activeMode;
     private String activeProxy;
     private volatile boolean destroyed, stopping;
+    /** 关停期间收到新启动请求时暂存动作，彻底释放内核后再补发，避免固定延时丢启动。 */
+    private volatile String pendingRestartAction;
+    private long lastNotificationAtMs;
+    private String lastNotificationText = "";
     /** Newest startId seen, so a delayed shutdown cannot stop a start that arrived later. */
     private volatile int lastStartId;
 
@@ -105,7 +123,7 @@ public final class PocketVpnService extends VpnService {
             if (coreOwner == null || !coreOwner.running || activeProbeSession == null) return null;
             if (nodes == null || nodes.isEmpty()) return activeProbeSession;
             for (ProxyProfileManager.Node n : nodes) {
-                if (n != null && activeProbeSession.tagFor(n.name) != null) return activeProbeSession;
+                if (n != null && activeProbeSession.tagFor(n) != null) return activeProbeSession;
             }
             return null;
         }
@@ -179,7 +197,7 @@ public final class PocketVpnService extends VpnService {
 
                 tempProbePlatform = headless;
                 tempProbeCore = server;
-                tempProbeSession = new ProbeSession(port, secret, validNameToTag);
+                tempProbeSession = new ProbeSession(port, secret, validNameToTag, validNameToTag);
                 return tempProbeSession;
             } catch (Exception | LinkageError ignored) {
                 stopTempProbeSessionLocked();
@@ -216,13 +234,13 @@ public final class PocketVpnService extends VpnService {
         }
     }
 
-    /** Validate every candidate in RULE mode, even before the first tunnel or without a node. */
+    /** 在 RULE 模式下通过 sing-box 内核完整校验候选规则（含磁盘上的二进制 .srs 规则集）。 */
     public static boolean candidateAccepted(Context context, ProxyRules rules) {
         if (rules == null) return false;
         synchronized (CORE_LOCK) {
             try {
                 initializeCore(context.getApplicationContext());
-                // The placeholder checks rule/DNS syntax without opening a connection.
+                // 使用 direct 占位出站触发规则与 DNS 语法/规则集文件校验，不建立真实外网连接。
                 String config = ProxyConfig.buildRuntimeConfig("{\"type\":\"direct\"}",
                         "Rule", null, rules);
                 Libbox.checkConfig(config);
@@ -246,20 +264,16 @@ public final class PocketVpnService extends VpnService {
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         lastStartId = startId;
         String action = intent == null ? null : intent.getAction();
-        if (ACTION_STOP.equals(action) || action == null) { requestStop(); return START_NOT_STICKY; }
+        if (ACTION_STOP.equals(action) || action == null) {
+            pendingRestartAction = null;
+            requestStop();
+            return START_NOT_STICKY;
+        }
         if (destroyed) return START_NOT_STICKY;
         if (stopping) {
-            // A shutdown is already in flight. Dropping this START silently left the toggle on
-            // while nothing was running, so the request is re-queued after the stop settles.
+            // 关停未完成时暂存新的启动意向，待 requestStop 释放完内核与 TUN 后立即接续启动
             if (ACTION_START.equals(action)) {
-                main.postDelayed(() -> {
-                    if (!destroyed && !stopping && !running
-                            && ProxyState.get().getStatus() != ProxyState.Status.CONNECTING) {
-                        int reToken = generation.incrementAndGet();
-                        ProxyState.get().setStatus(ProxyState.Status.CONNECTING);
-                        worker.execute(() -> startCore(reToken, lastStartId));
-                    }
-                }, 400);
+                pendingRestartAction = ACTION_START;
             }
             return START_NOT_STICKY;
         }
@@ -293,52 +307,106 @@ public final class PocketVpnService extends VpnService {
         ProxyState.Mode requestedMode = ProxyState.get().getMode();
         String requestedProxy = ProxyState.get().getSelectedProxy();
         String clashSecret = UUID.randomUUID().toString();
+        int clashPort = findFreeLoopbackPort();
+        if (clashPort <= 0) clashPort = 19090;
         Map<String, String> nameToTag = new LinkedHashMap<>();
+        Map<String, String> keyToTag = new LinkedHashMap<>();
         String config;
         try {
             ProxyProfileManager profiles = new ProxyProfileManager(this);
             ProxyRules rules = new ProxyRulesStore(this).load();
             initializeCore(this);
 
-            // 优先将可用节点池一并注册到 Clash API，以便 VPN 连接时并发测速无需中断主连接
-            String baseConfig = profiles.buildRuntimeConfig(requestedProxy, requestedMode, clashSecret, rules);
+            ProxyProfileManager.Node chosenNode = null;
+            String chosenOutbound = null;
+            if (requestedMode != ProxyState.Mode.DIRECT) {
+                chosenNode = profiles.resolveSelectedNode(requestedProxy);
+                if (chosenNode == null) {
+                    // 触发原有精确不可用/未选择异常提示
+                    profiles.buildRuntimeConfig(requestedProxy, requestedMode, clashSecret, rules);
+                }
+                chosenOutbound = chosenNode.outboundJson;
+            }
+            String baseConfig = ProxyConfig.buildRuntimeConfigWithPool(
+                    chosenOutbound, null, requestedMode.coreValue, clashSecret, rules, clashPort);
+
+            // 优先将可用节点池一并注册到动态 Clash API，以便 VPN 连接时并发测速无需中断主连接
             Map<String, String> extraOutbounds = new LinkedHashMap<>();
             Map<String, String> candidateNameToTag = new LinkedHashMap<>();
-            String chosenOutbound = null;
+            Map<String, String> candidateKeyToTag = new LinkedHashMap<>();
             int probeIdx = 0;
+            String chosenKey = chosenNode == null ? "" : chosenNode.uniqueKey();
             for (ProxyProfileManager.Node node : profiles.getNodes()) {
                 if (node == null || !node.usable()) continue;
-                if (requestedMode != ProxyState.Mode.DIRECT && node.name.equals(requestedProxy) && chosenOutbound == null) {
-                    chosenOutbound = node.outboundJson;
+                if (requestedMode != ProxyState.Mode.DIRECT && chosenNode != null && chosenKey.equals(node.uniqueKey())) {
                     candidateNameToTag.put(node.name, "proxy");
+                    candidateKeyToTag.put(node.uniqueKey(), "proxy");
                 } else if (probeIdx < MAX_POOL_PROBES) {
                     String tag = "probe_" + (probeIdx++);
                     extraOutbounds.put(tag, node.outboundJson);
-                    candidateNameToTag.put(node.name, tag);
+                    candidateKeyToTag.put(node.uniqueKey(), tag);
+                    if (!candidateNameToTag.containsKey(node.name)) {
+                        candidateNameToTag.put(node.name, tag);
+                    }
                 }
             }
 
             if (!extraOutbounds.isEmpty() && (requestedMode == ProxyState.Mode.DIRECT || chosenOutbound != null)) {
                 String pooledConfig = ProxyConfig.buildRuntimeConfigWithPool(
-                        requestedMode == ProxyState.Mode.DIRECT ? null : chosenOutbound,
-                        extraOutbounds, requestedMode.coreValue, clashSecret, rules);
+                        chosenOutbound, extraOutbounds, requestedMode.coreValue, clashSecret, rules, clashPort);
                 try {
                     Libbox.checkConfig(pooledConfig);
                     config = pooledConfig;
                     nameToTag.putAll(candidateNameToTag);
+                    keyToTag.putAll(candidateKeyToTag);
                 } catch (Exception | LinkageError poolError) {
-                    // 候选池含异常节点时自动回退至纯净主配置，绝不阻断主隧道启动
+                    // 先确保纯净主配置可通过，再对候选测速池逐条校验剔除坏节点，避免单条坏节点废掉全池
                     Libbox.checkConfig(baseConfig);
-                    config = baseConfig;
-                    if (requestedMode != ProxyState.Mode.DIRECT && chosenOutbound != null) {
-                        nameToTag.put(requestedProxy, "proxy");
+                    Map<String, String> validOutbounds = new LinkedHashMap<>();
+                    for (Map.Entry<String, String> e : extraOutbounds.entrySet()) {
+                        Map<String, String> single = Collections.singletonMap(e.getKey(), e.getValue());
+                        try {
+                            Libbox.checkConfig(ProxyConfig.buildUrlTestConfig(single, clashPort, clashSecret));
+                            validOutbounds.put(e.getKey(), e.getValue());
+                        } catch (Exception | LinkageError ignored) { }
+                    }
+                    String selectedPoolConfig = null;
+                    if (!validOutbounds.isEmpty()) {
+                        String filtered = ProxyConfig.buildRuntimeConfigWithPool(
+                                chosenOutbound, validOutbounds, requestedMode.coreValue, clashSecret, rules, clashPort);
+                        try {
+                            Libbox.checkConfig(filtered);
+                            selectedPoolConfig = filtered;
+                        } catch (Exception | LinkageError ignored) { }
+                    }
+                    if (selectedPoolConfig != null) {
+                        config = selectedPoolConfig;
+                        for (Map.Entry<String, String> e : candidateKeyToTag.entrySet()) {
+                            String tag = e.getValue();
+                            if ("proxy".equals(tag) || validOutbounds.containsKey(tag)) {
+                                keyToTag.put(e.getKey(), tag);
+                            }
+                        }
+                        for (Map.Entry<String, String> e : candidateNameToTag.entrySet()) {
+                            String tag = e.getValue();
+                            if ("proxy".equals(tag) || validOutbounds.containsKey(tag)) {
+                                nameToTag.put(e.getKey(), tag);
+                            }
+                        }
+                    } else {
+                        config = baseConfig;
+                        if (chosenNode != null) {
+                            nameToTag.put(chosenNode.name, "proxy");
+                            keyToTag.put(chosenNode.uniqueKey(), "proxy");
+                        }
                     }
                 }
             } else {
                 Libbox.checkConfig(baseConfig);
                 config = baseConfig;
-                if (requestedMode != ProxyState.Mode.DIRECT && chosenOutbound != null) {
-                    nameToTag.put(requestedProxy, "proxy");
+                if (chosenNode != null) {
+                    nameToTag.put(chosenNode.name, "proxy");
+                    keyToTag.put(chosenNode.uniqueKey(), "proxy");
                 }
             }
         } catch (Exception | LinkageError error) {
@@ -350,7 +418,7 @@ public final class PocketVpnService extends VpnService {
                     ProxyState.get().setError("新配置未通过校验，继续使用原连接");
                     ProxyState.get().setStatus(ProxyState.Status.CONNECTED);
                     Toast.makeText(this, "新配置未通过校验，已保留原连接", Toast.LENGTH_LONG).show();
-                    updateNotification();
+                    updateNotification(true);
                 });
             } else {
                 fail("请选择有效节点并更新订阅后重试（" + error.getClass().getSimpleName() + "）", startId);
@@ -376,13 +444,14 @@ public final class PocketVpnService extends VpnService {
             if (token != generation.get()) { closeCore(); return; }
             activeMode = requestedMode;
             activeProxy = requestedProxy;
-            activeProbeSession = nameToTag.isEmpty() ? null : new ProbeSession(9090, clashSecret, nameToTag);
+            activeProbeSession = keyToTag.isEmpty() && nameToTag.isEmpty()
+                    ? null : new ProbeSession(clashPort, clashSecret, nameToTag, keyToTag);
             running = true;
             main.post(() -> {
                 if (token != generation.get()) return;
                 ProxyState.get().setError("");
                 ProxyState.get().setStatus(ProxyState.Status.CONNECTED);
-                updateNotification();
+                updateNotification(true);
                 OutboundIpDetector.refresh();
                 scheduleRulesCheck();
             });
@@ -461,7 +530,7 @@ public final class PocketVpnService extends VpnService {
                 long deltaUp = Math.max(0, up - lastUpload), deltaDown = Math.max(0, down - lastDownload);
                 lastUpload = up; lastDownload = down;
                 ProxyState.get().updateTraffic(status.getUplink(), status.getDownlink(), deltaUp, deltaDown);
-                main.post(() -> updateNotification());
+                main.post(() -> updateNotification(false));
             }
             public void connected() { }
             public void disconnected(String message) { }
@@ -487,6 +556,8 @@ public final class PocketVpnService extends VpnService {
     private void closeCore() {
         running = false;
         activeProbeSession = null;
+        lastNotificationText = "";
+        lastNotificationAtMs = 0L;
         main.removeCallbacks(rulesCheck);
         if (stats != null) { try { stats.disconnect(); } catch (Exception ignored) { } stats = null; }
         // libbox owns a duplicated descriptor; both native and Java TUN handles must close.
@@ -521,8 +592,25 @@ public final class PocketVpnService extends VpnService {
             synchronized (CORE_LOCK) { closeCore(); }
             main.post(() -> {
                 if (destroyed) return;
-                if (serviceEpoch == SERVICE_EPOCH.get()) ProxyState.get().setStatus(ProxyState.Status.DISCONNECTED);
                 stopping = false;
+                String pending = pendingRestartAction;
+                pendingRestartAction = null;
+                if (ACTION_START.equals(pending)) {
+                    try {
+                        Notification notification = notification("正在启动真实代理内核…");
+                        if (Build.VERSION.SDK_INT >= 34) startForeground(NOTIFICATION_ID, notification, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+                        else startForeground(NOTIFICATION_ID, notification);
+                    } catch (RuntimeException error) {
+                        if (serviceEpoch == SERVICE_EPOCH.get()) ProxyState.get().setStatus(ProxyState.Status.DISCONNECTED);
+                        fail("无法启动前台 VPN 服务，请重新授权后重试", lastStartId);
+                        return;
+                    }
+                    int reToken = generation.incrementAndGet();
+                    ProxyState.get().setStatus(ProxyState.Status.CONNECTING);
+                    worker.execute(() -> startCore(reToken, lastStartId));
+                    return;
+                }
+                if (serviceEpoch == SERVICE_EPOCH.get()) ProxyState.get().setStatus(ProxyState.Status.DISCONNECTED);
                 stopForeground(STOP_FOREGROUND_REMOVE);
                 // Without startId this could tear down a newer ACTION_START that arrived while the
                 // shutdown was in flight.
@@ -530,7 +618,10 @@ public final class PocketVpnService extends VpnService {
             });
         });
     }
-    @Override public void onRevoke() { requestStop(); }
+    @Override public void onRevoke() {
+        pendingRestartAction = null;
+        main.post(this::requestStop);
+    }
     @Override public void onDestroy() {
         generation.incrementAndGet();
         destroyed = true;
@@ -558,10 +649,37 @@ public final class PocketVpnService extends VpnService {
                 .setContentIntent(open)
                 .addAction(android.R.drawable.ic_menu_close_clear_cancel, "断开连接", stop).setOnlyAlertOnce(true).setOngoing(true).build();
     }
-    private void updateNotification() {
+    /** 底层物理默认网络发生真实切换且隧道运行中时，异步重置内核连接状态并重检出口 IP。 */
+    void onUnderlyingNetworkChanged() {
+        if (!running || stopping || destroyed) return;
+        main.post(() -> {
+            if (running && !stopping && !destroyed) {
+                OutboundIpDetector.refresh();
+            }
+        });
+        try {
+            worker.execute(() -> {
+                CommandServer current = core;
+                if (running && !stopping && !destroyed && current != null) {
+                    try {
+                        current.resetNetwork();
+                    } catch (Throwable ignored) { }
+                }
+            });
+        } catch (RejectedExecutionException ignored) { }
+    }
+
+    private void updateNotification(boolean force) {
         if (!running || destroyed) return;
         ProxyState state = ProxyState.get();
         String text = state.getSelectedProxy() + " · " + state.getMode().label + " ↑ " + ProxyState.formatSpeed(state.getUploadSpeedBps()) + " ↓ " + ProxyState.formatSpeed(state.getDownloadSpeedBps());
+        long now = SystemClock.elapsedRealtime();
+        // 空闲零变化或间隔不足 2 秒时不重复 notify()，避免部分系统对高频常驻通知限流
+        if (!force && (text.equals(lastNotificationText) || (now - lastNotificationAtMs < 2000L))) {
+            return;
+        }
+        lastNotificationText = text;
+        lastNotificationAtMs = now;
         getSystemService(NotificationManager.class).notify(NOTIFICATION_ID, notification(text));
     }
 

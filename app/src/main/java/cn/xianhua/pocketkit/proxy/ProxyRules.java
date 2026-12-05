@@ -8,41 +8,70 @@ import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
- * Cloud routing rules: {@code {schemaVersion:1, rules:{direct:{...}, proxy:{...}}}}.
+ * 代理分流规则载体与离线命中模拟引擎。
  *
- * <p>This payload is untrusted: unknown fields, unknown groups, malformed domains and malformed
- * CIDRs are rejected instead of being dropped, and the whole bundle is bounded in size and entry
- * count. Only four routing fields exist on purpose — the bundle can never carry nodes, code or an
- * arbitrary route/action. Pure Java (org.json + java.io) so tools/proxy-selftest runs off-device.
+ * <p>主分流通道已升级为基于 Mihomo 同源 Geo 数据的 sing-box 原生二进制规则集（{@code .srs}，
+ * 仅核心五包：{@code geosite-private}、{@code geosite-cn}、{@code geosite-geolocation-!cn}、
+ * {@code geoip-private}、{@code geoip-cn}）。同时保留旧版 {@code schemaVersion=1} JSON 解析与
+ * 内存终极兜底能力，确保在磁盘完全不可读或桌面离线单测时依然可用。
+ *
+ * <p>本类保持纯 Java（仅依赖 JDK 与 org.json），不引入 Android / libbox 依赖，使
+ * {@code tools/proxy-selftest} 可在桌面 JVM 中脱离设备直接运行。
  */
 public final class ProxyRules {
     public static final int SCHEMA_VERSION = 1;
+    public static final int SCHEMA_VERSION_V2 = 2;
     public static final int MAX_BYTES = 12 * 1024 * 1024;
     public static final int MAX_ENTRIES = 300_000;
 
+    /** 五个核心 Mihomo Geo 二进制规则集 tag 常量。 */
+    public static final String TAG_GEOSITE_PRIVATE = "geosite-private";
+    public static final String TAG_GEOSITE_CN = "geosite-cn";
+    public static final String TAG_GEOSITE_GEOLOCATION_NOT_CN = "geosite-geolocation-!cn";
+    public static final String TAG_GEOIP_PRIVATE = "geoip-private";
+    public static final String TAG_GEOIP_CN = "geoip-cn";
+
+    public static final List<String> CORE_TAGS = Collections.unmodifiableList(Arrays.asList(
+            TAG_GEOSITE_PRIVATE,
+            TAG_GEOSITE_CN,
+            TAG_GEOSITE_GEOLOCATION_NOT_CN,
+            TAG_GEOIP_PRIVATE,
+            TAG_GEOIP_CN));
+
     private static final int MAX_DOMAIN_LENGTH = 253;
-    /** Exact host: at least two labels, no wildcards. */
+    /** 精确域名：至少两个标签，不允许通配符。 */
     private static final Pattern DOMAIN = Pattern.compile(
             "[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+");
-    /** Suffix: same as a domain but a single label (a TLD) and an optional leading dot are allowed. */
+    /** 后缀：允许单标签顶级域及可选前导点号。 */
     private static final Pattern SUFFIX = Pattern.compile(
             "\\.?[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*");
 
     public final List<String> directDomain, directSuffix, directCidr, proxyDomain, proxySuffix;
-    /** Lowercase hex SHA-256 of the exact bytes these rules were parsed from; "" for built-ins. */
+    /** 规则集合的内容哈希或版本标识（64 位小写 hex）；若不可用则为空串。 */
     public String sha256 = "";
+
+    private final Map<String, File> srsFiles;
+    private final boolean builtIn;
+    private final String sourceSummary;
+    private final Map<String, SrsRuleSet> parsedSrsCache = new ConcurrentHashMap<>();
+    private final Set<String> failedSrsTags = Collections.newSetFromMap(new ConcurrentHashMap<>());
+    private volatile int cachedSrsEntries = -1;
 
     private ProxyRules(List<String> directDomain, List<String> directSuffix, List<String> directCidr,
                        List<String> proxyDomain, List<String> proxySuffix) {
@@ -51,17 +80,65 @@ public final class ProxyRules {
         this.directCidr = directCidr;
         this.proxyDomain = proxyDomain;
         this.proxySuffix = proxySuffix;
+        this.srsFiles = Collections.emptyMap();
+        this.builtIn = false;
+        this.sourceSummary = "";
+    }
+
+    private ProxyRules(Map<String, File> srsFiles, String versionId, boolean builtIn,
+                       String sourceSummary, int knownEntries) {
+        this.directDomain = Collections.emptyList();
+        this.directSuffix = Collections.emptyList();
+        this.directCidr = Collections.emptyList();
+        this.proxyDomain = Collections.emptyList();
+        this.proxySuffix = Collections.emptyList();
+        this.srsFiles = Collections.unmodifiableMap(new LinkedHashMap<>(srsFiles));
+        this.sha256 = versionId == null ? "" : versionId.trim();
+        this.builtIn = builtIn;
+        this.sourceSummary = sourceSummary == null ? "" : sourceSummary;
+        this.cachedSrsEntries = knownEntries > 0 ? knownEntries : -1;
     }
 
     /**
-     * Last-resort fallback used only if the packaged default asset cannot be read: private ranges,
-     * which the runtime config already blocks before any rule runs. The real built-in list ships as
-     * assets/proxy-rules-default.json and is read by {@link ProxyRulesStore#load()}.
+     * 基于本地 {@code .srs} 二进制规则集文件映射构造规则对象（懒加载解析，支持纯结构导出与零阻塞创建）。
+     *
+     * @param srsFiles      tag 到本地 {@code .srs} 文件的有序映射
+     * @param versionId     版本或清单摘要（如 64 位 SHA-256 hex）
+     * @param builtIn       是否为随包内置兜底核心包
+     * @param sourceSummary 可读来源摘要（如 "MetaCubeX/meta-rules-dat@sing"）
+     */
+    public static ProxyRules fromSrsFiles(Map<String, File> srsFiles, String versionId,
+                                          boolean builtIn, String sourceSummary) {
+        return fromSrsFiles(srsFiles, versionId, builtIn, sourceSummary, -1);
+    }
+
+    static ProxyRules fromSrsFiles(Map<String, File> srsFiles, String versionId,
+                                   boolean builtIn, String sourceSummary, int knownEntries) {
+        Map<String, File> clean = new LinkedHashMap<>();
+        if (srsFiles != null) {
+            for (String tag : CORE_TAGS) {
+                File f = srsFiles.get(tag);
+                if (f != null) clean.put(tag, f);
+            }
+            for (Map.Entry<String, File> entry : srsFiles.entrySet()) {
+                if (entry.getKey() != null && !entry.getKey().isEmpty() && entry.getValue() != null
+                        && !clean.containsKey(entry.getKey())) {
+                    clean.put(entry.getKey(), entry.getValue());
+                }
+            }
+        }
+        return new ProxyRules(clean, versionId, builtIn, sourceSummary, knownEntries);
+    }
+
+    /**
+     * 极端情况下的第 3 层内存终极兜底规则（仅当内置 {@code .srs} 释放完全失败时启用）：
+     * 私网保留段 + {@code .cn} 直连。
      */
     public static ProxyRules fallback() {
         try {
             return parse("{\"schemaVersion\":1,\"rules\":{"
-                    + "\"direct\":{\"ip_cidr\":[\"10.0.0.0/8\",\"172.16.0.0/12\",\"192.168.0.0/16\","
+                    + "\"direct\":{\"domain_suffix\":[\".cn\"],"
+                    + "\"ip_cidr\":[\"10.0.0.0/8\",\"172.16.0.0/12\",\"192.168.0.0/16\","
                     + "\"127.0.0.0/8\",\"169.254.0.0/16\",\"100.64.0.0/10\",\"fc00::/7\",\"fe80::/10\"]},"
                     + "\"proxy\":{\"domain\":[],\"domain_suffix\":[]}}}");
         } catch (IOException impossible) {
@@ -69,7 +146,7 @@ public final class ProxyRules {
         }
     }
 
-    /** @throws IOException with a user-safe reason (never echoes a URL or credentials). */
+    /** 解析旧版 {@code schemaVersion=1} JSON 规则包（向后兼容旧单测与内存兜底）。 */
     public static ProxyRules parse(String json) throws IOException {
         if (json == null || json.trim().isEmpty()) throw new IOException("规则内容为空");
         if (json.length() > MAX_BYTES || json.getBytes(StandardCharsets.UTF_8).length > MAX_BYTES) {
@@ -93,7 +170,6 @@ public final class ProxyRules {
         JSONObject proxy = groups.optJSONObject("proxy");
         if (direct == null || proxy == null) throw new IOException("规则缺少 direct 或 proxy 分组");
         rejectUnknown(direct, "domain", "domain_suffix", "ip_cidr");
-        // proxy.ip_cidr would silently send traffic out through the proxy; the contract has no such field.
         rejectUnknown(proxy, "domain", "domain_suffix");
 
         int[] budget = {MAX_ENTRIES};
@@ -105,17 +181,88 @@ public final class ProxyRules {
                 domains(proxy, "domain_suffix", budget, false));
     }
 
+    public boolean hasBinaryRuleSets() {
+        return !srsFiles.isEmpty();
+    }
+
+    public boolean isBuiltIn() {
+        return builtIn;
+    }
+
+    public String sourceSummary() {
+        return sourceSummary;
+    }
+
+    public int packageCount() {
+        return srsFiles.size();
+    }
+
+    /** 返回 tag 到本地路径字符串（保持插入顺序）的不可变视图。 */
+    public Map<String, String> ruleSetPaths() {
+        if (srsFiles.isEmpty()) return Collections.emptyMap();
+        Map<String, String> out = new LinkedHashMap<>();
+        for (Map.Entry<String, File> entry : srsFiles.entrySet()) {
+            out.put(entry.getKey(), entry.getValue().getPath());
+        }
+        return Collections.unmodifiableMap(out);
+    }
+
+    public File ruleSetFile(String tag) {
+        return tag == null ? null : srsFiles.get(tag);
+    }
+
+    /** 懒加载并缓存指定 tag 对应的二进制 {@link SrsRuleSet}；文件缺失或损坏时返回 null。 */
+    public SrsRuleSet ruleSet(String tag) {
+        if (tag == null || !srsFiles.containsKey(tag)) return null;
+        SrsRuleSet cached = parsedSrsCache.get(tag);
+        if (cached != null) return cached;
+        if (failedSrsTags.contains(tag)) return null;
+        File file = srsFiles.get(tag);
+        if (file == null || !file.isFile()) return null;
+        synchronized (this) {
+            cached = parsedSrsCache.get(tag);
+            if (cached != null) return cached;
+            if (failedSrsTags.contains(tag)) return null;
+            try {
+                SrsRuleSet parsed = SrsRuleSet.parseFile(file);
+                parsedSrsCache.put(tag, parsed);
+                return parsed;
+            } catch (IOException error) {
+                failedSrsTags.add(tag);
+                return null;
+            }
+        }
+    }
+
     public boolean isEmpty() {
+        if (hasBinaryRuleSets()) {
+            for (String tag : srsFiles.keySet()) {
+                File f = srsFiles.get(tag);
+                if (f != null && f.isFile() && f.length() > 4) return false;
+            }
+            return true;
+        }
         return directDomain.isEmpty() && directSuffix.isEmpty() && directCidr.isEmpty()
                 && proxyDomain.isEmpty() && proxySuffix.isEmpty();
     }
 
     public int entryCount() {
+        if (hasBinaryRuleSets()) {
+            int cached = cachedSrsEntries;
+            if (cached >= 0) return cached;
+            int sum = 0;
+            for (String tag : srsFiles.keySet()) {
+                SrsRuleSet set = ruleSet(tag);
+                if (set != null) sum += set.entryCount();
+            }
+            cachedSrsEntries = sum;
+            return sum;
+        }
         return directDomain.size() + directSuffix.size() + directCidr.size()
                 + proxyDomain.size() + proxySuffix.size();
     }
 
-    // ---------------------------------------------------------------- hashing / persistence
+    // ---------------------------------------------------------------- 哈希与原子持久化
 
     public static String sha256Hex(byte[] data) {
         try {
@@ -128,7 +275,7 @@ public final class ProxyRules {
         }
     }
 
-    /** The wire form of a rules version: 64 lowercase hex characters, nothing else. */
+    /** 64 位小写十六进制 SHA-256 格式检查。 */
     public static boolean isSha256Hex(String value) {
         if (value == null || value.length() != 64) return false;
         for (int i = 0; i < value.length(); i++) {
@@ -139,10 +286,7 @@ public final class ProxyRules {
         return true;
     }
 
-    /**
-     * The hub publishes the same hash twice (rulesVersion and rulesSha256). Either field alone is
-     * accepted, but a pair that disagrees makes the payload inconsistent, so it is refused.
-     */
+    /** 校验声明的 version 与 sha256 是否自洽。 */
     public static boolean versionsAgree(String rulesVersion, String rulesSha256) {
         String announced = rulesSha256 == null ? "" : rulesSha256.trim();
         String version = rulesVersion == null ? "" : rulesVersion.trim();
@@ -151,10 +295,7 @@ public final class ProxyRules {
         return version.isEmpty() || announced.isEmpty() || version.equals(announced);
     }
 
-    /**
-     * Reads a persisted bundle and re-checks it against the expected hash. A bad local file reports
-     * as absent, so a stale version string can never make broken rules look active.
-     */
+    /** 读取并校验旧版 JSON 规则包（供旧契约兼容校验）。 */
     public static ProxyRules verifyFile(File file, String sha256) {
         if (file == null || !isSha256Hex(sha256) || !file.isFile()) return null;
         if (file.length() <= 0 || file.length() > MAX_BYTES) return null;
@@ -169,7 +310,21 @@ public final class ProxyRules {
         }
     }
 
-    /** Writes {@code data} through a sibling temp file so a crash never leaves a half-written bundle. */
+    /** 校验磁盘 {@code .srs} 文件 SHA-256 并用纯 Java 解析器核验其结构合法性。 */
+    public static boolean verifySrsFile(File file, String expectedSha256) {
+        if (file == null || !isSha256Hex(expectedSha256) || !file.isFile()) return false;
+        if (file.length() < 4 || file.length() > MAX_BYTES) return false;
+        try {
+            byte[] data = Files.readAllBytes(file.toPath());
+            if (!expectedSha256.equals(sha256Hex(data))) return false;
+            SrsRuleSet.parse(data);
+            return true;
+        } catch (Exception error) {
+            return false;
+        }
+    }
+
+    /** 同目录临时文件 + fsync + ATOMIC_MOVE 原子写入，保证异常崩溃不产生半截文件。 */
     public static boolean writeAtomic(File file, byte[] data) {
         if (file == null || data == null || data.length == 0 || data.length > MAX_BYTES) return false;
         File dir = file.getParentFile();
@@ -188,13 +343,12 @@ public final class ProxyRules {
                     StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
             return true;
         } catch (Exception atomicFailed) {
-            // Never weaken the crash-safety guarantee on an unsupported filesystem.
             temp.delete();
             return false;
         }
     }
 
-    // ---------------------------------------------------------------- validation
+    // ---------------------------------------------------------------- 旧 JSON 格式校验
 
     private static List<String> domains(JSONObject group, String key, int[] budget, boolean exact)
             throws IOException {
@@ -219,8 +373,6 @@ public final class ProxyRules {
         for (int i = 0; i < array.length(); i++) {
             Object raw = array.opt(i);
             if (!(raw instanceof String)) throw new IOException(key + " 含非字符串条目");
-            // sing-box accepts uppercase hex and bare addresses; normalising keeps a legitimate
-            // bundle from being rejected wholesale over presentation.
             String value = ((String) raw).trim().toLowerCase(Locale.ROOT);
             if (!isIpOrCidr(value)) throw new IOException(key + " 含非法网段: " + preview(value));
             spend(budget);
@@ -229,7 +381,6 @@ public final class ProxyRules {
         return Collections.unmodifiableList(new ArrayList<>(out));
     }
 
-    /** A bare address means a single-host range, which is what sing-box does with it too. */
     private static boolean isIpOrCidr(String value) {
         int slash = value.indexOf('/');
         String address = slash < 0 ? value : value.substring(0, slash);
@@ -243,8 +394,6 @@ public final class ProxyRules {
             for (int i = 0; i < prefix.length(); i++) if (!Character.isDigit(prefix.charAt(i))) return false;
             if (Integer.parseInt(prefix) > maxBits) return false;
         }
-        // Literals are validated structurally, never handed to InetAddress: getByName would resolve a
-        // hostname, so malformed remote data could cause a DNS lookup during parsing.
         return v6 ? isIpv6(address) : isIpv4(address);
     }
 
@@ -259,11 +408,10 @@ public final class ProxyRules {
         return true;
     }
 
-    /** RFC 4291 text form: 8 groups, or one "::" elision; the last group may be an embedded IPv4. */
     private static boolean isIpv6(String value) {
         if (value.indexOf(':') < 0) return false;
         int elision = value.indexOf("::");
-        if (elision != value.lastIndexOf("::")) return false; // at most one "::"
+        if (elision != value.lastIndexOf("::")) return false;
         String head = elision < 0 ? value : value.substring(0, elision);
         String tail = elision < 0 ? "" : value.substring(elision + 2);
         int groups = 0;
@@ -289,7 +437,7 @@ public final class ProxyRules {
             }
         }
         if (elision < 0) return groups == 8;
-        return groups <= 7; // "::" stands for at least one zero group
+        return groups <= 7;
     }
 
     private static JSONArray array(JSONObject group, String key) throws IOException {
@@ -313,7 +461,6 @@ public final class ProxyRules {
         if (--budget[0] < 0) throw new IOException("规则条目超过 " + MAX_ENTRIES + " 上限");
     }
 
-    /** Remote values end up in messages and logs: keep them short and single-line. */
     static String preview(String value) {
         if (value == null) return "(null)";
         StringBuilder out = new StringBuilder();
@@ -327,21 +474,14 @@ public final class ProxyRules {
     // ---------------------------------------------------------------- 分流命中模拟（离线、纯 Java）
 
     /**
-     * 一次分流模拟的结论。决策顺序与 {@link ProxyConfig#buildRuntimeConfig} 生成的路由规则逐级对应：
-     * 嗅探/DNS 劫持 → 私网直连 → 精确代理域名 → 精确直连域名 → 后缀（层级深者优先，同层代理优先）
-     * → 国内 DNS 解析后匹配 CN 网段 → final 代理。全局与直连模式不读取云规则。
+     * 一次分流模拟的结论。决策顺序与 {@link ProxyConfig#buildRuntimeConfig} 生成的路由规则逐级对应。
      */
     public static final class Decision {
-        /** 规范化后的主机名或 IP。 */
         public final String host;
         public final boolean ipLiteral;
-        /** "proxy" 或 "direct"。 */
         public final String outbound;
-        /** "proxy-dns"、"direct-dns"；IP 目标无需解析时为空串。 */
         public final String dns;
-        /** 命中规则的中文说明。 */
         public final String rule;
-        /** 域名未命中任何域名规则，最终取决于国内 DNS 解析出的 IP 是否落入 CN 网段。 */
         public final boolean needsResolve;
         public final List<String> steps;
 
@@ -366,11 +506,13 @@ public final class ProxyRules {
 
         public String dnsLabel() {
             if (dns.isEmpty()) return "无需解析（目标已是 IP）";
-            return "proxy-dns".equals(dns) ? "proxy-dns · 1.1.1.1（TCP，经代理）" : "direct-dns · 223.5.5.5（UDP，直连）";
+            return "proxy-dns".equals(dns)
+                    ? "proxy-dns · 1.1.1.1（DoH HTTPS，经代理）"
+                    : "direct-dns · 223.5.5.5（UDP，直连）";
         }
     }
 
-    /** 模拟专用的哈希索引：10 万级条目下一次查询只需枚举主机名的各级后缀。 */
+    /** 旧版 JSON 规则用的内存哈希/CIDR 索引（二进制 .srs 模式直接走 SrsRuleSet）。 */
     private static final class Index {
         final Set<String> proxyDomain = new HashSet<>();
         final Set<String> directDomain = new HashSet<>();
@@ -393,7 +535,6 @@ public final class ProxyRules {
             built.directDomain.addAll(directDomain);
             built.proxySuffix.addAll(proxySuffix);
             built.directSuffix.addAll(directSuffix);
-            // 与 ProxyConfig.addSuffixRules 一致：直连后缀总是额外带上 .cn
             built.directSuffix.add(".cn");
             for (String cidr : directCidr) {
                 int slash = cidr.indexOf('/');
@@ -409,19 +550,13 @@ public final class ProxyRules {
         }
     }
 
-    /**
-     * 离线模拟一个目标在指定模式下的分流结果。
-     *
-     * @param rules      当前生效的规则；规则模式下为 null 表示未加载云规则（仅 .cn 直连）
-     * @param input      域名、网址或 IP（会自动去掉协议、路径、端口与账户信息）
-     * @param mode       "Rule" / "Global" / "Direct"（大小写不敏感）
-     * @param resolvedIp 可选：国内 DNS 对该域名的解析结果，用于判定私网与 CN 网段；可为 null
-     * @throws IllegalArgumentException 输入为空或无法识别
-     */
     public static Decision simulate(ProxyRules rules, String input, String mode) {
         return simulate(rules, input, mode, null);
     }
 
+    /**
+     * 离线模拟目标域名/网址/IP 在指定模式下的完整 DNS 与路由分流过程。
+     */
     public static Decision simulate(ProxyRules rules, String input, String mode, String resolvedIp) {
         String host = normalizeHost(input);
         if (host.isEmpty()) throw new IllegalArgumentException("请输入域名、网址或 IP");
@@ -435,10 +570,17 @@ public final class ProxyRules {
         List<String> steps = new ArrayList<>();
 
         if (direct) {
-            steps.add("直连模式：路由只保留协议嗅探与 DNS 劫持，final = direct");
-            return new Decision(host, isIp, "direct", isIp ? "" : "direct-dns", "直连模式（全部直连，不读取云规则）", false, steps);
+            steps.add("直连模式：路由仅保留协议嗅探与 DNS 劫持，final = direct");
+            return new Decision(host, isIp, "direct", isIp ? "" : "direct-dns",
+                    "直连模式（全部直连，不读取分流规则）", false, steps);
         }
-        String[] domainHit = isIp || global ? null : domainMatch(rules, host);
+
+        boolean binaryMode = rules != null && rules.hasBinaryRuleSets();
+        if (binaryMode && !global) {
+            return simulateBinary(rules, host, isIp, resolved, resolvedIp, steps);
+        }
+
+        String[] domainHit = isIp || global ? null : domainMatchLegacy(rules, host);
         String dns = isIp ? "" : global ? "proxy-dns" : domainHit == null ? "proxy-dns" : domainHit[0] + "-dns";
         steps.add("① 嗅探协议，劫持 DNS 请求（" + (isIp ? "目标为 IP，无需解析" : "DNS 走 " + dns) + "）");
         if (resolved != null && isPrivate(resolved)) {
@@ -447,16 +589,16 @@ public final class ProxyRules {
         }
         steps.add("② 非私网地址" + (resolved == null ? "（未提供解析结果，按公网处理）" : ""));
         if (global) {
-            steps.add("③ 全局模式不读取云规则 → final = proxy");
+            steps.add("③ 全局模式不读取分流规则 → final = proxy");
             return new Decision(host, isIp, "proxy", dns, "全局模式（除私网外全部代理）", false, steps);
         }
         if (isIp) {
-            steps.add("③ 目标为 IP，不参与域名与后缀规则");
+            steps.add("③ 目标为 IP，不参与域名规则集");
         } else if (domainHit != null) {
             steps.add("③ 命中" + domainHit[1] + " → " + ("proxy".equals(domainHit[0]) ? "代理" : "直连"));
             return new Decision(host, false, domainHit[0], dns, domainHit[1], false, steps);
         } else {
-            steps.add("③ 未命中任何精确域名或后缀规则");
+            steps.add("③ 未命中任何域名规则");
         }
         if (rules == null || rules.directCidr.isEmpty()) {
             steps.add("④ 未加载 CN 网段规则 → final = proxy");
@@ -466,7 +608,7 @@ public final class ProxyRules {
             steps.add("④ 需用 direct-dns 解析后匹配 CN 网段：落入则直连，否则 final = proxy");
             return new Decision(host, false, "proxy", dns, "待定：取决于国内 DNS 解析出的 IP 是否属于 CN 网段", true, steps);
         }
-        String cidr = cidrMatch(rules.index(), resolved);
+        String cidr = cidrMatchLegacy(rules.index(), resolved);
         if (cidr != null) {
             steps.add("④ " + (isIp ? "目标 IP" : "国内 DNS 解析结果 " + preview(resolvedIp)) + " 命中 CN 网段 " + cidr + " → 直连");
             return new Decision(host, isIp, "direct", dns, "CN 网段 " + cidr, false, steps);
@@ -475,10 +617,80 @@ public final class ProxyRules {
         return new Decision(host, isIp, "proxy", dns, "兜底规则 final（代理）", false, steps);
     }
 
-    /** 返回 {出站, 说明}；未命中返回 null。规则为 null 时退回内置 .cn 分流。 */
-    private static String[] domainMatch(ProxyRules rules, String host) {
+    /** 与 {@link ProxyConfig} 生成的 Mihomo Geo {@code .srs} 路由/DNS 规则顺序逐级对齐的模拟实现。 */
+    private static Decision simulateBinary(ProxyRules rules, String host, boolean isIp,
+                                           byte[] resolved, String resolvedIp, List<String> steps) {
+        String domainSide = null;
+        String domainTag = null;
+        String domainDetail = null;
+        if (!isIp) {
+            SrsRuleSet privSite = rules.ruleSet(TAG_GEOSITE_PRIVATE);
+            SrsRuleSet cnSite = rules.ruleSet(TAG_GEOSITE_CN);
+            SrsRuleSet notCnSite = rules.ruleSet(TAG_GEOSITE_GEOLOCATION_NOT_CN);
+            String hit;
+            if (privSite != null && (hit = privSite.explainDomainMatch(host)) != null) {
+                domainSide = "direct";
+                domainTag = TAG_GEOSITE_PRIVATE;
+                domainDetail = "私有域名规则集 geosite-private（" + hit + "）";
+            } else if (cnSite != null && (hit = cnSite.explainDomainMatch(host)) != null) {
+                domainSide = "direct";
+                domainTag = TAG_GEOSITE_CN;
+                domainDetail = "国内规则集 geosite-cn（" + hit + "）";
+            } else if (notCnSite != null && (hit = notCnSite.explainDomainMatch(host)) != null) {
+                domainSide = "proxy";
+                domainTag = TAG_GEOSITE_GEOLOCATION_NOT_CN;
+                domainDetail = "海外代理规则集 geosite-geolocation-!cn（" + hit + "）";
+            }
+        }
+
+        String dns = isIp ? "" : (domainSide == null ? "proxy-dns" : domainSide + "-dns");
+        steps.add("① 嗅探协议，劫持 DNS 请求（" + (isIp ? "目标为 IP，无需解析" : "DNS 走 " + dns) + "）");
+
+        if (resolved != null) {
+            boolean sysPriv = isPrivate(resolved);
+            SrsRuleSet privIp = rules.ruleSet(TAG_GEOIP_PRIVATE);
+            String privIpHit = privIp == null ? null : privIp.explainIpMatch(resolved);
+            if (sysPriv || privIpHit != null) {
+                String label = sysPriv && privIpHit != null ? "ip_is_private + geoip-private（" + privIpHit + "）"
+                        : sysPriv ? "ip_is_private" : "geoip-private（" + privIpHit + "）";
+                steps.add("② 目标 IP 属于私网/保留地址 → 直连（" + label + "）");
+                return new Decision(host, isIp, "direct", dns, "私网/保留地址直连（" + label + "）", false, steps);
+            }
+        }
+        steps.add("② 非私网地址" + (resolved == null ? "（未提供解析结果，按公网处理）" : ""));
+
+        if (isIp) {
+            steps.add("③ 目标为 IP，跳过 geosite-* 域名规则集");
+        } else if (domainSide != null) {
+            steps.add("③ 命中 " + domainTag + "（" + domainDetail + "）→ " + ("proxy".equals(domainSide) ? "代理" : "直连"));
+            return new Decision(host, false, domainSide, dns, domainDetail, false, steps);
+        } else {
+            steps.add("③ 未命中 geosite-private / geosite-cn / geosite-geolocation-!cn");
+        }
+
+        SrsRuleSet cnIp = rules.ruleSet(TAG_GEOIP_CN);
+        if (cnIp == null || cnIp.isEmpty()) {
+            steps.add("④ 未加载 geoip-cn 规则集 → final = proxy");
+            return new Decision(host, isIp, "proxy", dns, "兜底规则 final（代理）", false, steps);
+        }
+        if (resolved == null) {
+            steps.add("④ 执行 action: resolve（direct-dns, ipv4_only）并匹配 geoip-cn：落入则直连，否则 final = proxy");
+            return new Decision(host, false, "proxy", dns, "待定：取决于解析 IP 是否落入 geoip-cn 网段", true, steps);
+        }
+        String ipHit = cnIp.explainIpMatch(resolved);
+        if (ipHit != null) {
+            steps.add("④ " + (isIp ? "目标 IP" : "解析结果 " + preview(resolvedIp)) + " 命中 geoip-cn（" + ipHit + "）→ 直连");
+            return new Decision(host, isIp, "direct", dns, "国内 IP 规则集 geoip-cn（" + ipHit + "）", false, steps);
+        }
+        steps.add("④ " + (isIp ? "目标 IP" : "解析结果 " + preview(resolvedIp)) + " 不属于 geoip-cn → final = proxy");
+        return new Decision(host, isIp, "proxy", dns, "兜底规则 final（代理）", false, steps);
+    }
+
+    private static String[] domainMatchLegacy(ProxyRules rules, String host) {
         if (rules == null) {
-            return host.endsWith(".cn") ? new String[]{"direct", "内置后缀 .cn（未加载云规则）"} : null;
+            return (host.equals("cn") || host.endsWith(".cn"))
+                    ? new String[]{"direct", "内置后缀 .cn（未加载云规则）"}
+                    : null;
         }
         Index idx = rules.index();
         if (idx.proxyDomain.contains(host)) return new String[]{"proxy", "精确代理域名 " + host};
@@ -486,14 +698,12 @@ public final class ProxyRules {
         String bestRule = null;
         String bestSide = null;
         int bestDepth = 0;
-        // 枚举各级后缀：普通后缀匹配自身及子域名，带点后缀只匹配子域名。
         for (int dot = -1; dot < host.length(); dot = host.indexOf('.', dot + 1)) {
             String plain = host.substring(dot + 1);
             String dotted = dot >= 0 ? host.substring(dot) : null;
             for (String candidate : new String[]{plain, dotted}) {
                 if (candidate == null || candidate.isEmpty() || ".".equals(candidate)) continue;
                 int depth = suffixDepth(candidate);
-                // 层级深者优先；同层时代理优先（与 addSuffixRules 的生成顺序一致）。
                 if (idx.proxySuffix.contains(candidate) && depth > bestDepth
                         || idx.proxySuffix.contains(candidate) && depth == bestDepth && !"proxy".equals(bestSide)) {
                     bestRule = candidate;
@@ -514,14 +724,13 @@ public final class ProxyRules {
         return new String[]{bestSide, label};
     }
 
-    /** 与 ProxyConfig.suffixesByDepth 相同的层级算法。 */
     private static int suffixDepth(String suffix) {
         int depth = 1;
         for (int i = 1; i < suffix.length(); i++) if (suffix.charAt(i) == '.') depth++;
         return depth;
     }
 
-    private static String cidrMatch(Index idx, byte[] address) {
+    private static String cidrMatchLegacy(Index idx, byte[] address) {
         for (int i = 0; i < idx.cidrNet.size(); i++) {
             byte[] net = idx.cidrNet.get(i);
             if (net.length == address.length && prefixMatches(address, net, idx.cidrBits.get(i))) return idx.cidrText.get(i);
@@ -538,7 +747,7 @@ public final class ProxyRules {
         return (address[full] & mask) == (net[full] & mask);
     }
 
-    /** sing-box ip_is_private 覆盖的非公网地址：私网、回环、链路本地、组播与未指定地址。 */
+    /** sing-box ip_is_private 覆盖的非公网地址。 */
     static boolean isPrivate(byte[] a) {
         if (a.length == 4) {
             int b0 = a[0] & 0xFF, b1 = a[1] & 0xFF;
@@ -584,13 +793,11 @@ public final class ProxyRules {
             try {
                 s = java.net.IDN.toASCII(s, java.net.IDN.ALLOW_UNASSIGNED).toLowerCase(Locale.ROOT);
             } catch (IllegalArgumentException ignored) {
-                // 保留原值，交给后续格式校验给出可读提示
             }
         }
         return s;
     }
 
-    /** 结构化解析 IP 字面量（绝不触发 DNS），IPv4 返回 4 字节、IPv6 返回 16 字节，非法返回 null。 */
     static byte[] parseIpLiteral(String raw) {
         if (raw == null) return null;
         String value = raw.trim().toLowerCase(Locale.ROOT);

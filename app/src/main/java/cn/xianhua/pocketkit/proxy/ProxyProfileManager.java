@@ -24,6 +24,11 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.InflaterInputStream;
 import org.json.JSONArray;
@@ -51,6 +56,8 @@ public final class ProxyProfileManager {
     private static final String[] SUBSCRIPTION_AGENTS = {"sing-box/1.14.3", "Clash.Meta/1.19.0"};
 
     public static final class Subscription {
+        public static final String LOCAL_URL_PREFIX = "local://";
+
         public String id;
         public String name;
         public String url;
@@ -71,6 +78,16 @@ public final class ProxyProfileManager {
             this.nodeCount = 0;
             this.lastUpdated = 0;
             this.enabled = true;
+        }
+
+        /** 是否为从本地文件导入的静态节点分组。 */
+        public boolean isLocalFile() {
+            return url != null && url.startsWith(LOCAL_URL_PREFIX);
+        }
+
+        /** 本地导入时的原始文件名展示（非本地文件返回空串）。 */
+        public String localFileName() {
+            return isLocalFile() ? url.substring(LOCAL_URL_PREFIX.length()) : "";
         }
 
         public JSONObject toJson() {
@@ -143,6 +160,15 @@ public final class ProxyProfileManager {
             return outboundJson != null && !outboundJson.isEmpty();
         }
 
+        /** 跨订阅唯一键，避免不同订阅下同名节点互相覆盖测速或误删。 */
+        public String uniqueKey() {
+            return nodeKey(subId, name);
+        }
+
+        public static String nodeKey(String subId, String name) {
+            return (subId == null ? "" : subId) + "::" + (name == null ? "" : name);
+        }
+
         public JSONObject toJson() {
             try {
                 JSONObject obj = new JSONObject();
@@ -185,6 +211,45 @@ public final class ProxyProfileManager {
     private static final String KEY_SUBSCRIPTIONS = "subscriptions_list";
     private static final String KEY_NODES_POOL = "unified_nodes_pool";
     private static final String KEY_HUB_REMOVED = "hub_subscription_removed";
+    private static final String KEY_SELECTED_NODE_KEY = "selected_node_key";
+    private static final int MAX_SYNC_CONCURRENCY = 4;
+
+    /** 本地节点文件导入结果摘要。 */
+    public static final class LocalImportResult {
+        public final boolean ok;
+        public final String subId;
+        public final String subName;
+        public final int usableCount;
+        public final int totalCount;
+        public final String firstUsableName;
+        public final String firstUsableKey;
+        public final String message;
+
+        LocalImportResult(boolean ok, String subId, String subName, int usableCount, int totalCount,
+                          String firstUsableName, String firstUsableKey, String message) {
+            this.ok = ok;
+            this.subId = subId;
+            this.subName = subName;
+            this.usableCount = usableCount;
+            this.totalCount = totalCount;
+            this.firstUsableName = firstUsableName;
+            this.firstUsableKey = firstUsableKey;
+            this.message = message;
+        }
+    }
+
+    /** 并发订阅更新汇总结果。 */
+    public static final class BatchSyncResult {
+        public final int attempted;
+        public final int succeeded;
+        public final int skippedLocal;
+
+        BatchSyncResult(int attempted, int succeeded, int skippedLocal) {
+            this.attempted = attempted;
+            this.succeeded = succeeded;
+            this.skippedLocal = skippedLocal;
+        }
+    }
 
     private final Context context;
     private final List<Subscription> subscriptions = new ArrayList<>();
@@ -354,6 +419,63 @@ public final class ProxyProfileManager {
         }
     }
 
+    /** 记忆当前精确选中的节点唯一键（兼容仅支持 getString/putString 的测试桩）。 */
+    public void rememberSelectedNode(Node node) {
+        synchronized (DB_LOCK) {
+            String key = node == null ? "" : node.uniqueKey();
+            prefs().edit().putString(KEY_SELECTED_NODE_KEY, key).apply();
+        }
+    }
+
+    public String getRememberedNodeKey() {
+        return prefs().getString(KEY_SELECTED_NODE_KEY, "");
+    }
+
+    /**
+     * 按唯一键优先匹配已选节点；若无唯一键记录或名称外部切换过，则平滑回退到按名称匹配首个可用节点，
+     * 保证多订阅同名节点互不干扰且 100% 兼容历史配置。
+     */
+    public Node resolveSelectedNode(String selectedName) {
+        String wanted = selectedName == null ? "" : selectedName.trim();
+        if (wanted.isEmpty()) return null;
+        String rememberedKey = getRememberedNodeKey();
+        List<Node> pool = getNodes();
+        if (!rememberedKey.isEmpty()) {
+            for (Node n : pool) {
+                if (n.usable() && rememberedKey.equals(n.uniqueKey()) && wanted.equals(n.name)) {
+                    return n;
+                }
+            }
+        }
+        for (Node n : pool) {
+            if (n.usable() && wanted.equals(n.name)) {
+                return n;
+            }
+        }
+        return null;
+    }
+
+    /** 批量落盘更新多节点的延迟与抖动（按唯一键精确匹配，避免跨订阅同名节点互相覆盖）。 */
+    public void updateNodeDelaysByKey(java.util.Map<String, int[]> delayAndJitter, String mode) {
+        if (delayAndJitter == null || delayAndJitter.isEmpty()) return;
+        synchronized (DB_LOCK) {
+            SharedPreferences sp = prefs();
+            List<Node> stored = readNodes(sp);
+            String label = mode == null ? "" : mode;
+            for (Node n : stored) {
+                int[] pair = delayAndJitter.get(n.uniqueKey());
+                if (pair != null && pair.length >= 1) {
+                    n.delayMs = pair[0];
+                    n.jitterMs = pair.length >= 2 ? pair[1] : -1;
+                    n.delayMode = label;
+                }
+            }
+            write(sp, readSubscriptions(sp), stored);
+            nodes.clear();
+            nodes.addAll(stored);
+        }
+    }
+
     /** 批量落盘更新多节点的延迟与抖动（一次 JSON 序列化写回，消除并发测速时的磁盘 I/O 抖动）。 */
     public void updateNodeDelays(java.util.Map<String, int[]> delayAndJitter, String mode) {
         if (delayAndJitter == null || delayAndJitter.isEmpty()) return;
@@ -362,7 +484,8 @@ public final class ProxyProfileManager {
             List<Node> stored = readNodes(sp);
             String label = mode == null ? "" : mode;
             for (Node n : stored) {
-                int[] pair = delayAndJitter.get(n.name);
+                int[] pair = delayAndJitter.get(n.uniqueKey());
+                if (pair == null) pair = delayAndJitter.get(n.name);
                 if (pair != null && pair.length >= 1) {
                     n.delayMs = pair[0];
                     n.jitterMs = pair.length >= 2 ? pair[1] : -1;
@@ -456,6 +579,55 @@ public final class ProxyProfileManager {
         }
     }
 
+    /** 仅重命名订阅或本地导入分组，不改动来源地址并同步其名下节点标签。 */
+    public boolean renameSubscription(String subId, String newName) {
+        if (subId == null || subId.isEmpty() || newName == null || newName.trim().isEmpty()) {
+            lastError = "名称不能为空";
+            return false;
+        }
+        synchronized (DB_LOCK) {
+            SharedPreferences sp = prefs();
+            List<Subscription> subs = readSubscriptions(sp);
+            Subscription found = null;
+            for (Subscription s : subs) {
+                if (subId.equals(s.id)) {
+                    found = s;
+                    break;
+                }
+            }
+            if (found == null) return false;
+            String url = found.url;
+            return updateSubscription(subId, newName.trim(), url);
+        }
+    }
+
+    /** 删除单个指定节点（按跨订阅唯一键精确删除，避免误删其他订阅同名节点）。 */
+    public void removeNode(Node target) {
+        if (target == null) return;
+        removeNodeByKey(target.uniqueKey());
+    }
+
+    public void removeNodeByKey(String uniqueKey) {
+        if (uniqueKey == null || uniqueKey.isEmpty()) return;
+        synchronized (DB_LOCK) {
+            SharedPreferences sp = prefs();
+            List<Subscription> subs = readSubscriptions(sp);
+            List<Node> stored = readNodes(sp);
+            Iterator<Node> it = stored.iterator();
+            while (it.hasNext()) {
+                if (uniqueKey.equals(it.next().uniqueKey())) {
+                    it.remove();
+                    break;
+                }
+            }
+            write(sp, subs, stored);
+            subscriptions.clear();
+            subscriptions.addAll(subs);
+            nodes.clear();
+            nodes.addAll(retainActiveNodes(subs, stored));
+        }
+    }
+
     /** 删除单个节点；若某订阅因此清空，同步刷新其节点计数。 */
     public void removeNodeByName(String nodeName) {
         if (nodeName == null || nodeName.isEmpty()) return;
@@ -524,17 +696,13 @@ public final class ProxyProfileManager {
             lastError = "未选择节点";
             throw new IllegalStateException(lastError);
         }
-        Node chosen = null;
+        Node chosen = resolveSelectedNode(wanted);
         String reason = null;
-        for (Node n : getNodes()) {
-            if (!n.name.equals(wanted)) continue;
-            if (n.usable()) {
-                chosen = n;
-                break;
-            }
-            if (reason == null) reason = n.rejectReason;
-        }
         if (chosen == null) {
+            for (Node n : getNodes()) {
+                if (!n.name.equals(wanted)) continue;
+                if (reason == null) reason = n.rejectReason;
+            }
             lastError = reason != null && !reason.isEmpty()
                     ? "节点「" + wanted + "」不可用: " + reason
                     : "未找到有效节点「" + wanted + "」，请先更新订阅";
@@ -808,6 +976,10 @@ public final class ProxyProfileManager {
             return false;
         }
         String input = sub.url.trim();
+        if (input.startsWith(Subscription.LOCAL_URL_PREFIX)) {
+            lastError = "本地导入分组请通过重新选择文件更新";
+            return false;
+        }
         List<Node> parsed = null;
         UserInfoMeta bestMeta = null;
         if (input.regionMatches(true, 0, "http://", 0, 7)
@@ -822,7 +994,8 @@ public final class ProxyProfileManager {
                     int count = 0;
                     for (Node node : candidate) if (node.usable()) count++;
                     if (count > bestCount) { parsed = candidate; bestCount = count; bestMeta = candidateMeta; }
-                    if (count > 0 && count == candidate.size()) { parsed = candidate; bestMeta = candidateMeta; break; }
+                    // 仅当 HTTP 拒访或解析出 0 个可用节点时才换下一 UA，避免有部分不支持节点时重复拉取翻倍耗时
+                    if (count > 0) { parsed = candidate; bestMeta = candidateMeta; break; }
                 } catch (IOException error) {
                     failure = error;
                     if (!(error instanceof SubscriptionHttpException)) break;
@@ -909,6 +1082,144 @@ public final class ProxyProfileManager {
                 ? "「" + sub.name + "」部分节点被拒绝: " + (usable.size()) + "/" + parsed.size() + " 可用"
                 : null;
         return true;
+    }
+
+    /**
+     * 导入本地节点文件内容为独立分组（不把大文件正文存入 SharedPreferences），支持新建或覆盖已有本地分组。
+     */
+    public LocalImportResult importLocalNodes(String existingSubId, String groupName, String fileName, String content) {
+        String cleanFile = sanitizeLocalFileName(fileName);
+        String defaultGroup = stripExtension(cleanFile);
+        String cleanGroup = (groupName == null || groupName.trim().isEmpty())
+                ? (defaultGroup.isEmpty() ? "本地节点" : defaultGroup)
+                : groupName.trim();
+        if (content == null || content.trim().isEmpty()) {
+            lastError = "本地文件内容为空";
+            return new LocalImportResult(false, "", cleanGroup, 0, 0, "", "", lastError);
+        }
+
+        String targetSubId = (existingSubId != null && !existingSubId.trim().isEmpty())
+                ? existingSubId.trim() : UUID.randomUUID().toString();
+        List<Node> parsed = parseContentToNodes(content, targetSubId, cleanGroup);
+        List<Node> usable = new ArrayList<>();
+        String firstReject = null;
+        for (Node n : parsed) {
+            if (n.usable()) usable.add(n);
+            else if (firstReject == null) firstReject = n.rejectReason;
+        }
+        if (usable.isEmpty()) {
+            lastError = "「" + cleanGroup + "」未识别到可用节点"
+                    + (firstReject != null ? ": " + firstReject : "（请确认文件为 Clash/sing-box/节点链接）");
+            return new LocalImportResult(false, "", cleanGroup, 0, parsed.size(), "", "", lastError);
+        }
+
+        synchronized (DB_LOCK) {
+            SharedPreferences sp = prefs();
+            List<Subscription> subs = readSubscriptions(sp);
+            Subscription target = null;
+            for (Subscription s : subs) {
+                if (targetSubId.equals(s.id)) {
+                    target = s;
+                    break;
+                }
+            }
+            if (target == null) {
+                target = new Subscription(targetSubId, cleanGroup, Subscription.LOCAL_URL_PREFIX + cleanFile);
+                subs.add(target);
+            } else {
+                if (groupName != null && !groupName.trim().isEmpty()) {
+                    target.name = cleanGroup;
+                } else {
+                    cleanGroup = target.name;
+                    // 重新用最终分组名生成一次节点，确保 subName 一致
+                    parsed = parseContentToNodes(content, targetSubId, cleanGroup);
+                    usable.clear();
+                    for (Node n : parsed) if (n.usable()) usable.add(n);
+                }
+                target.url = Subscription.LOCAL_URL_PREFIX + cleanFile;
+                target.enabled = true;
+            }
+
+            List<Node> stored = retainActiveNodes(subs, readNodes(sp));
+            for (Node freshNode : usable) {
+                for (Node oldNode : stored) {
+                    if (targetSubId.equals(oldNode.subId) && freshNode.name.equals(oldNode.name)
+                            && freshNode.server.equals(oldNode.server) && freshNode.port == oldNode.port
+                            && oldNode.delayMs > 0) {
+                        freshNode.delayMs = oldNode.delayMs;
+                        freshNode.jitterMs = oldNode.jitterMs;
+                        freshNode.delayMode = oldNode.delayMode;
+                        break;
+                    }
+                }
+            }
+            List<Node> merged = mergeForSubscription(stored, targetSubId, usable);
+            target.nodeCount = usable.size();
+            target.lastUpdated = System.currentTimeMillis();
+            write(sp, subs, merged);
+
+            subscriptions.clear();
+            subscriptions.addAll(subs);
+            nodes.clear();
+            nodes.addAll(merged);
+        }
+
+        int skipped = Math.max(0, parsed.size() - usable.size());
+        Node first = usable.get(0);
+        String msg = "已导入「" + cleanGroup + "」：" + usable.size() + " 个可用节点"
+                + (skipped > 0 ? "（跳过 " + skipped + " 个不支持条目）" : "");
+        lastError = skipped > 0 ? msg : null;
+        return new LocalImportResult(true, targetSubId, cleanGroup, usable.size(), parsed.size(),
+                first.name, first.uniqueKey(), msg);
+    }
+
+    /** 有界并发刷新全部启用中的远程订阅（自动跳过本地导入文件分组）。 */
+    public BatchSyncResult syncAllEnabledSubscriptions() {
+        List<Subscription> snapshot = getSubscriptions();
+        List<Subscription> remoteTargets = new ArrayList<>();
+        int skippedLocal = 0;
+        for (Subscription s : snapshot) {
+            if (!s.enabled) continue;
+            if (s.isLocalFile()) {
+                skippedLocal++;
+            } else {
+                remoteTargets.add(s);
+            }
+        }
+        if (remoteTargets.isEmpty()) {
+            return new BatchSyncResult(0, 0, skippedLocal);
+        }
+        int threads = Math.min(MAX_SYNC_CONCURRENCY, remoteTargets.size());
+        ExecutorService pool = Executors.newFixedThreadPool(threads);
+        List<Future<Boolean>> futures = new ArrayList<>(remoteTargets.size());
+        for (Subscription target : remoteTargets) {
+            futures.add(pool.submit((Callable<Boolean>) () -> fetchAndParseSubscription(target)));
+        }
+        pool.shutdown();
+        int succeeded = 0;
+        for (Future<Boolean> future : futures) {
+            try {
+                if (Boolean.TRUE.equals(future.get())) succeeded++;
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            } catch (ExecutionException ignored) {
+            }
+        }
+        return new BatchSyncResult(remoteTargets.size(), succeeded, skippedLocal);
+    }
+
+    private static String sanitizeLocalFileName(String raw) {
+        if (raw == null) return "nodes.txt";
+        String name = raw.replace('\\', '/');
+        int slash = name.lastIndexOf('/');
+        if (slash >= 0) name = name.substring(slash + 1);
+        name = name.replaceAll("[\\r\\n\\t]+", " ").trim();
+        return name.isEmpty() ? "nodes.txt" : name;
+    }
+
+    private static String stripExtension(String fileName) {
+        int dot = fileName.lastIndexOf('.');
+        return dot > 0 ? fileName.substring(0, dot).trim() : fileName;
     }
 
     /**

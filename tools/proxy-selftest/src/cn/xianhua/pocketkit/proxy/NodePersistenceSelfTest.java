@@ -5,9 +5,8 @@ import java.util.List;
 import org.json.JSONObject;
 
 /**
- * Node persistence round-trip: the old parser kept only name/type/server and lost every credential.
- * Compiled against android.jar (for the Context import) but only touches org.json, so it runs on a
- * desktop JVM with org.json ahead of android.jar on the classpath.
+ * 节点持久化与跨订阅唯一键契约自测。
+ * 针对 android.jar 与 ProxyState 桩编译，脱离设备校验节点序列化往返与合并隔离规则。
  */
 public final class NodePersistenceSelfTest {
     private static int checks = 0;
@@ -21,11 +20,12 @@ public final class NodePersistenceSelfTest {
         check(entries.size() == 1, "parse yields one entry");
         ProxyConfig.Entry entry = entries.get(0);
 
-        // what the manager stores in SharedPreferences
         ProxyProfileManager.Node node = new ProxyProfileManager.Node(
                 entry.name, entry.type, entry.server, entry.port, "sub-1", "订阅一",
                 entry.outboundJson, entry.rejectReason);
         node.delayMs = 42;
+        node.jitterMs = 7;
+        node.delayMode = "http204";
         String stored = node.toJson().toString();
 
         ProxyProfileManager.Node restored = ProxyProfileManager.Node.fromJson(new JSONObject(stored));
@@ -34,6 +34,9 @@ public final class NodePersistenceSelfTest {
         check("a.example.com".equals(restored.server) && 443 == restored.port, "server/port survived");
         check("sub-1".equals(restored.subId) && "订阅一".equals(restored.subName), "subscription link survived");
         check(42 == restored.delayMs, "delay survived");
+        check(7 == restored.jitterMs, "jitterMs survived");
+        check("http204".equals(restored.delayMode), "delayMode survived");
+        check("sub-1::A".equals(restored.uniqueKey()), "uniqueKey combines subId and name");
         check(restored.usable(), "usable flag survived");
         check(entry.outboundJson.equals(restored.outboundJson), "full outbound survived verbatim");
 
@@ -43,19 +46,25 @@ public final class NodePersistenceSelfTest {
         check("pk".equals(outbound.getJSONObject("tls").getJSONObject("reality").getString("public_key")),
                 "reality public key survived");
 
-        // rejected nodes must keep their reason across a restart, and stay unusable
+        // 被拒绝的节点重启后保持不可用并保留原因
         ProxyProfileManager.Node bad = new ProxyProfileManager.Node(
                 "B", "hysteria", "b.example.com", 443, "sub-1", "订阅一", null, "不支持的协议: hysteria");
         ProxyProfileManager.Node badBack = ProxyProfileManager.Node.fromJson(new JSONObject(bad.toJson().toString()));
         check(!badBack.usable(), "rejected node stays unusable");
         check("不支持的协议: hysteria".equals(badBack.rejectReason), "reject reason survived");
 
-        // a legacy stored node (no outbound field) must not crash or claim to be usable
+        // 缺少 outbound 的历史节点不能崩溃也不能误标为可用
         JSONObject legacy = new JSONObject(new String(
                 "{\"name\":\"old\",\"type\":\"ss\",\"server\":\"1.2.3.4\",\"port\":8388}".getBytes(StandardCharsets.UTF_8),
                 StandardCharsets.UTF_8));
         ProxyProfileManager.Node legacyNode = ProxyProfileManager.Node.fromJson(legacy);
         check(!legacyNode.usable(), "legacy node without credentials is not usable");
+        check("::old".equals(legacyNode.uniqueKey()), "empty subId uniqueKey format");
+
+        // 同名节点跨订阅唯一键必须互不相同
+        ProxyProfileManager.Node sameInOtherSub = new ProxyProfileManager.Node(
+                "A", "vless", "a2.example.com", 443, "sub-2", "订阅二", entry.outboundJson, null);
+        check(!node.uniqueKey().equals(sameInOtherSub.uniqueKey()), "same node name across subscriptions has distinct key");
 
         multiInstanceMergeKeepsOtherSubscriptions();
         parseFailureKeepsOldNodes();
@@ -64,7 +73,7 @@ public final class NodePersistenceSelfTest {
         System.out.println("Node persistence self-test passed (" + checks + " checks)");
     }
 
-    /** Subscription URLs are user input: only http(s) with a host may be fetched. */
+    /** 订阅 URL 属于用户输入，仅允许含合法主机的 http(s) 地址。 */
     private static void urlValidationRejectsUnsafeTargets() throws Exception {
         String[] accepted = {
                 "https://cross-bomb-alexander-kenneth.trycloudflare.com/sub",
@@ -88,7 +97,7 @@ public final class NodePersistenceSelfTest {
         }
     }
 
-    /** Two manager instances must not clobber each other's nodes on refresh. */
+    /** 多实例并发刷新各自订阅时不得互相抹除其他订阅的节点。 */
     private static void multiInstanceMergeKeepsOtherSubscriptions() {
         ProxyProfileManager.Node a1 = new ProxyProfileManager.Node(
                 "A1", "vless", "a.example.com", 443, "sub-A", "订阅A", "{\"type\":\"vless\"}", null);
@@ -97,7 +106,6 @@ public final class NodePersistenceSelfTest {
         java.util.List<ProxyProfileManager.Node> stored =
                 new java.util.ArrayList<>(java.util.Arrays.asList(a1, b1));
 
-        // instance 2 refreshes sub-A while the stored pool still holds both subscriptions
         ProxyProfileManager.Node a2 = new ProxyProfileManager.Node(
                 "A2", "vless", "a2.example.com", 443, "sub-A", "订阅A", "{\"type\":\"vless\"}", null);
         java.util.List<ProxyProfileManager.Node> merged = ProxyProfileManager.mergeForSubscription(
@@ -117,7 +125,7 @@ public final class NodePersistenceSelfTest {
         check(!hasOldA, "refreshed subscription's stale node replaced");
     }
 
-    /** A fetch that yields nothing must leave the previously stored pool untouched. */
+    /** 解析失败时保留旧节点池。 */
     private static void parseFailureKeepsOldNodes() {
         ProxyProfileManager.Node keep = new ProxyProfileManager.Node(
                 "keep", "vless", "k.example.com", 443, "sub-A", "订阅A", "{\"type\":\"vless\"}", null);

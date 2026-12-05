@@ -1,13 +1,11 @@
 #!/usr/bin/env bash
-# Off-device self-test for ProxyConfig parsing/runtime config, cloud rule bundles and Node persistence.
+# ProxyConfig、SrsRuleSet、ProxyRulesStore 与节点持久化的离线桌面 JVM 自测入口。
 #
-# ProxyConfig itself needs only SnakeYAML. The test harnesses read emitted JSON with org.json from
-# the gradle cache. No device and no libbox native library is required: ProxyProfileManager is
-# compiled against a ProxyState stub, so its persistence logic stays testable regardless of the VPN
-# service code, and ProxyRulesStore is loaded only for its pure static URL check.
+# 不需要真机与 libbox 原生库：ProxyProfileManager 针对 ProxyState 桩类编译，
+# ProxyRulesStore 在测试内以纯静态路径校验或内存中 Android 桩运行。
 set -euo pipefail
 
-# Windows javac/java want ";"-separated classpaths in native form; stop MSYS from rewriting them.
+# 阻止 MSYS2 把以分号分隔的 Windows Java classpath 自动改写为 Unix 路径。
 export MSYS2_ARG_CONV_EXCL='*'
 export MSYS2_ENV_CONV_EXCL='*'
 
@@ -16,7 +14,7 @@ JDK="${JAVA_HOME:-F:/mlbuild/tools/jdk-17.0.20.1+1}"
 ANDROID_JAR="${ANDROID_JAR:-F:/mlbuild/sdk/platforms/android-36/android.jar}"
 JAVAC="$JDK/bin/javac.exe"
 JAVA="$JDK/bin/java.exe"
-# Scratch output only; never pollutes build/ or the app tree.
+# 所有编译产物只放入 .scratch，不污染仓库源码与 build/ 目录。
 OUT="$ROOT/.scratch/proxy-repair/selftest-classes"
 
 SNAKEYAML="$ROOT/app/libs/snakeyaml-2.0.jar"
@@ -25,13 +23,17 @@ PROXY_SRC="$ROOT/app/src/main/java/cn/xianhua/pocketkit/proxy"
 TEST_SRC="$ROOT/tools/proxy-selftest/src/cn/xianhua/pocketkit/proxy"
 STUB="$ROOT/tools/proxy-selftest/stub"
 
-[ -x "$JAVAC" ] || { echo "javac not found at $JAVAC (set JAVA_HOME)" >&2; exit 1; }
-[ -f "$SNAKEYAML" ] || { echo "missing app/libs/snakeyaml-2.0.jar" >&2; exit 1; }
-[ -f "$ANDROID_JAR" ] || { echo "missing android.jar at $ANDROID_JAR (set ANDROID_JAR)" >&2; exit 1; }
+[ -x "$JAVAC" ] || { echo "未找到 javac: $JAVAC (请设置 JAVA_HOME)" >&2; exit 1; }
+[ -f "$SNAKEYAML" ] || { echo "缺少 app/libs/snakeyaml-2.0.jar" >&2; exit 1; }
+[ -f "$ANDROID_JAR" ] || { echo "未找到 android.jar: $ANDROID_JAR (请设置 ANDROID_JAR)" >&2; exit 1; }
 mkdir -p "$ROOT/.scratch/proxy-repair"
 if [ ! -f "$JSON" ]; then
-  found="$(find "$HOME/.gradle/caches/modules-2/files-2.1/org.json/json" -name 'json-*.jar' 2>/dev/null | sort | tail -1)"
-  [ -n "$found" ] || { echo "missing org.json jar in the gradle cache (test harness only)" >&2; exit 1; }
+  gradle_home="${GRADLE_USER_HOME:-$HOME/.gradle}"
+  if command -v cygpath >/dev/null 2>&1; then
+    gradle_home="$(cygpath -u "$gradle_home" 2>/dev/null || echo "$gradle_home")"
+  fi
+  found="$(find "$gradle_home/caches/modules-2/files-2.1/org.json/json" "$HOME/.gradle/caches/modules-2/files-2.1/org.json/json" -name 'json-*.jar' 2>/dev/null | sort | tail -1 || true)"
+  [ -n "$found" ] || { echo "Gradle 缓存中未找到 org.json jar（仅测试框架需要）" >&2; exit 1; }
   cp "$found" "$JSON"
 fi
 
@@ -39,42 +41,54 @@ run_java() { "$JAVA" -Djava.io.tmpdir="$OUT/tmp" -Dfile.encoding=UTF-8 -Dstdout.
 
 mkdir -p "$OUT/tmp"
 
-# --- 1. parsing + runtime config (no Android classes at all)
+# --- 1. 配置解析、兼容回退与运行时配置生成（纯 Java，无 Android 类）
 "$JAVAC" -encoding UTF-8 -nowarn -cp "$SNAKEYAML;$JSON" -d "$OUT" \
+  "$PROXY_SRC/SrsRuleSet.java" \
   "$PROXY_SRC/ProxyConfig.java" \
   "$PROXY_SRC/ProxyRules.java" \
   "$TEST_SRC/ProxyConfigSelfTest.java"
-run_java -cp "$OUT;$SNAKEYAML;$JSON" cn.xianhua.pocketkit.proxy.ProxyConfigSelfTest
+run_java -cp "$OUT;$SNAKEYAML;$JSON" cn.xianhua.pocketkit.proxy.ProxyConfigSelfTest "$ROOT"
 
-# --- 2. node persistence round-trip (manager + ProxyState stub; android.jar for Context/SharedPreferences)
+# --- 2. 节点持久化与跨订阅隔离（依赖 ProxyState 桩与 android.jar）
 "$JAVAC" -encoding UTF-8 -nowarn -cp "$SNAKEYAML;$JSON;$ANDROID_JAR" -d "$OUT" \
   "$STUB/cn/xianhua/pocketkit/proxy/ProxyState.java" \
+  "$PROXY_SRC/SrsRuleSet.java" \
   "$PROXY_SRC/ProxyConfig.java" \
   "$PROXY_SRC/ProxyRules.java" \
   "$PROXY_SRC/ProxyProfileManager.java" \
   "$TEST_SRC/NodePersistenceSelfTest.java"
 run_java -cp "$OUT;$SNAKEYAML;$JSON;$ANDROID_JAR" cn.xianhua.pocketkit.proxy.NodePersistenceSelfTest
 
-# Subscription import end-to-end with local HTTP and in-memory Android preferences.
-python "$ROOT/tools/proxy-selftest/subscription-selftest.py"
+# --- 3. 订阅与本地导入端到端自测（含本地 HTTP 与内存级 Android 桩）
+python -B "$ROOT/tools/proxy-selftest/subscription-selftest.py"
 
-# --- 3. cloud rule bundle: parser, hash, atomic save, route/DNS ordering.
-# ProxyRulesStore is compiled for its pure static URL check; its Context-based methods are never called.
+# --- 4. .srs 二进制规则集解析、随包五核心包与模拟分流测试
 "$JAVAC" -encoding UTF-8 -nowarn -cp "$SNAKEYAML;$JSON;$ANDROID_JAR" -d "$OUT" \
+  "$PROXY_SRC/SrsRuleSet.java" \
   "$PROXY_SRC/ProxyConfig.java" \
   "$PROXY_SRC/ProxyRules.java" \
   "$PROXY_SRC/ProxyRulesStore.java" \
   "$TEST_SRC/ProxyRulesSelfTest.java"
 run_java -cp "$OUT;$SNAKEYAML;$JSON;$ANDROID_JAR" cn.xianhua.pocketkit.proxy.ProxyRulesSelfTest "$ROOT"
 
-# --- 4. optional: validate emitted configs against sing-box's own schema (catches a misspelled
-# rule field, which config-level tests cannot see). Offline unless SINGBOX_SCHEMA is exported:
-#   curl -sSo schema.json https://raw.githubusercontent.com/SagerNet/sing-box/v1.14.3/docs/schema.json
-#   SINGBOX_SCHEMA=schema.json bash tools/proxy-selftest/run.sh
+# --- 5. 云端 V1/V2 (.srs) 传输与同源校验自测
+python -B "$ROOT/tools/proxy-selftest/transport-selftest.py"
+
+# --- 6. 导出真实运行配置并通过 sing-box schema（及可选原生 sing-box check）验证
 "$JAVAC" -encoding UTF-8 -nowarn -cp "$SNAKEYAML;$JSON" -d "$OUT" \
+  "$PROXY_SRC/SrsRuleSet.java" \
   "$PROXY_SRC/ProxyConfig.java" \
   "$PROXY_SRC/ProxyRules.java" \
   "$TEST_SRC/RuntimeConfigExport.java"
 CONFIGS="$ROOT/.scratch/proxy-repair/runtime-configs"
+rm -rf "$CONFIGS"
 run_java -cp "$OUT;$SNAKEYAML;$JSON" cn.xianhua.pocketkit.proxy.RuntimeConfigExport "$CONFIGS" "$ROOT"
-python "$ROOT/tools/proxy-selftest/schema-check.py" "$CONFIGS"/*.json
+python -B "$ROOT/tools/proxy-selftest/schema-check.py" "$CONFIGS"/*.json
+
+SINGBOX_BIN="${SINGBOX_BIN:-$ROOT/.scratch/proxy-repair/sing-box.exe}"
+if [ -x "$SINGBOX_BIN" ]; then
+  for cfg in "$CONFIGS"/*.json; do
+    "$SINGBOX_BIN" check -c "$cfg"
+  done
+  echo "sing-box native check passed ($(ls -1 "$CONFIGS"/*.json | wc -l) configs)"
+fi

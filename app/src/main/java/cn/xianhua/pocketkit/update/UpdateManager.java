@@ -9,17 +9,22 @@ import android.os.Handler;
 import android.os.Looper;
 import android.widget.Toast;
 import cn.xianhua.pocketkit.proxy.PocketVpnService;
+import cn.xianhua.pocketkit.proxy.ProxyNodeTester;
 import cn.xianhua.pocketkit.proxy.ProxyProfileManager;
 import cn.xianhua.pocketkit.proxy.ProxyRules;
 import cn.xianhua.pocketkit.proxy.ProxyRulesStore;
 import cn.xianhua.pocketkit.proxy.ProxyState;
+import cn.xianhua.pocketkit.proxy.SpeedTestEngine;
 import java.io.IOException;
 import java.net.URL;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
@@ -37,6 +42,7 @@ public final class UpdateManager {
     private final ExecutorService worker = new ThreadPoolExecutor(
             0, 1, 30, TimeUnit.SECONDS, new LinkedBlockingQueue<>());
     private final AtomicBoolean checking = new AtomicBoolean();
+    private final AtomicBoolean pendingRuleReload = new AtomicBoolean();
     public interface UpdateCallback {
         void onCheckFinished(boolean hasConfigUpdate, String message);
     }
@@ -94,15 +100,37 @@ public final class UpdateManager {
             try {
                 JSONObject payload = new ProxyRulesStore(context).fetchManifest(DEFAULT_HUB_URL);
                 boolean synced = syncRules(context, payload);
-                if (synced) main.post(() -> {
-                    if (ProxyState.get().getMode() == ProxyState.Mode.RULE) {
-                        PocketVpnService.reload(context.getApplicationContext());
-                    }
-                });
+                if (synced) {
+                    scheduleRuleReloadWhenIdle(context);
+                }
             } catch (Exception ignored) {
                 new ProxyRulesStore(context).recordFailure("云端暂不可达，继续使用原规则");
             } finally { checking.set(false); }
         });
+    }
+
+    /** 当正在并发测速或流量测速时延迟静默规则重载，待测速空闲后再刷新内核配置。 */
+    private void scheduleRuleReloadWhenIdle(Context context) {
+        Context appCtx = context.getApplicationContext();
+        if (!pendingRuleReload.compareAndSet(false, true)) return;
+        main.post(() -> tryReloadOrDefer(appCtx, 0));
+    }
+
+    private void tryReloadOrDefer(Context appCtx, int attempt) {
+        if (ProxyState.get().getMode() != ProxyState.Mode.RULE) {
+            pendingRuleReload.set(false);
+            return;
+        }
+        if (!ProxyNodeTester.isTestingAny() && !SpeedTestEngine.isTestingAny()) {
+            pendingRuleReload.set(false);
+            PocketVpnService.reload(appCtx);
+            return;
+        }
+        if (attempt >= 30) {
+            pendingRuleReload.set(false);
+            return;
+        }
+        main.postDelayed(() -> tryReloadOrDefer(appCtx, attempt + 1), 2000L);
     }
 
     /** Existing behaviour: the Hub subscription only replaces its own nodes in the pool. */
@@ -146,44 +174,46 @@ public final class UpdateManager {
     }
 
     /**
-     * Downloads, verifies and activates the cloud rule bundle.
+     * 下载、校验并激活云端 V2 Mihomo Geo ({@code .srs}) 规则包组。
      *
-     * <p>Contract: rulesVersion is a 64-character lowercase SHA-256 and rulesSha256 repeats it;
-     * rulesUrl must be an HTTPS URL on the hub's own origin; rulesBytes bounds the payload. A local
-     * file is only trusted when it still hashes to the recorded value, so an equal version never
-     * hides a corrupted bundle. Anything unexpected keeps the last known good rules.
+     * <p>优先识别 {@code rulesV2SchemaVersion == 2} 与 {@code rulesV2Files} 清单；若服务端仅提供旧版 V1
+     * JSON 规则且无 V2 字段，则保持当前内置/已激活 {@code .srs} 核心包不被旧格式覆盖。
      *
-     * @return true only when a new bundle was committed
+     * @return 仅当成功提交新版规则集时返回 true
      */
     private boolean syncRules(Context context, JSONObject payload) {
         ProxyRulesStore store = new ProxyRulesStore(context);
         store.recordUpstreams(payload);
-        String url = payload.optString("rulesUrl", "").trim();
-        if (url.isEmpty()) return false; // hub does not publish rules yet
-        if (payload.optLong("rulesMinAppCode", 0) > cn.xianhua.pocketkit.BuildConfig.VERSION_CODE) {
+
+        if (payload.optInt("rulesV2SchemaVersion", 0) != ProxyRules.SCHEMA_VERSION_V2
+                || !payload.has("rulesV2Files")) {
+            // 服务端未开启 V2 .srs 下发时，安全保持随包内置或当前已激活的 Mihomo Geo (.srs)
+            return false;
+        }
+        if (payload.optLong("rulesV2MinAppCode", 0) > cn.xianhua.pocketkit.BuildConfig.VERSION_CODE) {
             store.recordFailure("新规则需要升级应用，继续使用原规则");
             return false;
         }
-        String version = payload.optString("rulesVersion", "").trim();
-        String announced = payload.optString("rulesSha256", "").trim();
-        String sha = announced.isEmpty() ? version : announced;
+        String version = payload.optString("rulesV2Version", "").trim();
+        String announced = payload.optString("rulesV2Sha256", "").trim();
         if (!ProxyRules.versionsAgree(version, announced)) {
             store.recordFailure("规则版本信息不一致，继续使用上一版");
             return false;
         }
-        // Equal version is not proof: the on-disk bundle must still hash to it.
-        if (store.hasVerifiedRules(sha)) {
+        String effectiveSha = announced.isEmpty() ? version : announced;
+
+        Map<String, String> expectedTagShas = extractV2TagShas(payload.optJSONArray("rulesV2Files"));
+        if (store.hasVerifiedV2Rules(effectiveSha, expectedTagShas)) {
             store.recordFailure("");
             return false;
         }
         try {
-            ProxyRulesStore.Pending pending = store.download(DEFAULT_HUB_URL, url, sha,
-                    payload.optLong("rulesBytes", 0), payload.optInt("rulesSchemaVersion", 0));
+            ProxyRulesStore.PendingSrsBundle pending = store.downloadSrsBundle(DEFAULT_HUB_URL, payload);
             if (!PocketVpnService.candidateAccepted(context, pending.rules)) {
                 store.recordFailure("新规则未通过内核校验，继续使用上一版");
                 return false;
             }
-            if (!store.commit(pending)) {
+            if (!store.commitSrsBundle(pending)) {
                 store.recordFailure("规则保存失败，继续使用上一版");
                 return false;
             }
@@ -193,6 +223,21 @@ public final class UpdateManager {
             store.recordFailure(reason == null || reason.isEmpty() ? "规则下载失败，继续使用上一版" : reason);
             return false;
         }
+    }
+
+    private static Map<String, String> extractV2TagShas(JSONArray filesArr) {
+        Map<String, String> map = new LinkedHashMap<>();
+        if (filesArr == null) return map;
+        for (int i = 0; i < filesArr.length(); i++) {
+            JSONObject item = filesArr.optJSONObject(i);
+            if (item == null) continue;
+            String tag = item.optString("tag", "").trim();
+            String sha = item.optString("sha256", "").trim();
+            if (!tag.isEmpty() && ProxyRules.isSha256Hex(sha)) {
+                map.put(tag, sha);
+            }
+        }
+        return map;
     }
 
     private static boolean alive(Context context) {
