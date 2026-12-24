@@ -3,6 +3,8 @@ package cn.xianhua.pocketkit;
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
@@ -15,8 +17,10 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.Message;
 import android.os.SystemClock;
+import android.text.Editable;
 import android.text.InputType;
 import android.text.TextUtils;
+import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
@@ -64,16 +68,16 @@ import org.json.JSONTokener;
 public final class PrivateBrowserActivity extends Activity {
     private static final int MAX_TABS = 8;
     private static final long EXTRAS_DEADLINE_MS = 6000;
-
-    // Process-level: Activity recreation must reuse the same lease, never re-lock the same JVM.
-    private static BrowserVault.Lease processLease;
-    private static boolean suffixSet;
+    private static boolean profileSuffixSet;
 
     private static final class Tab {
         WebView view;
         String url = "";
         String title = "";
         int version;
+        boolean loading;
+        boolean desktopMode;
+        Tab opener;
         String restoreUrl, restoreOrigin;
         int restoreY;
         ScriptHandler script;
@@ -91,12 +95,13 @@ public final class PrivateBrowserActivity extends Activity {
     private final List<Tab> tabs = new ArrayList<>();
     private final Handler handler = new Handler(Looper.getMainLooper());
     private BrowserVault vault;
+    private BrowserVault.Lease lease;
     private JSONObject session;
     private int active = -1;
     private FrameLayout root, viewport, sheetHost;
-    private LinearLayout column, chrome, startPage, busyView;
-    private EditText address;
-    private TextView backGlyph, forwardGlyph, tabCount, menuGlyph;
+    private LinearLayout column, chrome, findBar, startPage, busyView;
+    private EditText address, findInput;
+    private TextView backGlyph, forwardGlyph, actionGlyph, tabCount, menuGlyph, findCount;
     private ProgressBar progress;
     private int ink, muted, surface, accent, base, outline;
     private boolean busy, leaving, initialized;
@@ -113,13 +118,15 @@ public final class PrivateBrowserActivity extends Activity {
         try {
             if (Build.VERSION.SDK_INT < 28) throw new IllegalStateException("需要 Android 9 及以上");
             vault = new BrowserVault(this);
-            if (processLease == null) processLease = vault.tryLease();
-            if (processLease == null) throw new IllegalStateException("另一个无痕窗口正在运行，请先返回它");
+            lease = vault.tryLease();
+            if (lease == null) {
+                throw new IllegalStateException("另一个无痕窗口正在运行，请先返回它");
+            }
             session = vault.active(getIntent().getStringExtra("session_token"));
-            if (!suffixSet) {
+            if (!profileSuffixSet) {
                 WebView.setDataDirectorySuffix(BrowserVault.SUFFIX);
                 WebView.setWebContentsDebuggingEnabled(false);
-                suffixSet = true;
+                profileSuffixSet = true;
             }
             initialized = true;
             protectServiceWorker();
@@ -181,6 +188,10 @@ public final class PrivateBrowserActivity extends Activity {
         chrome = buildChrome();
         column.addView(chrome, new LinearLayout.LayoutParams(-1, -2));
 
+        findBar = buildFindBar();
+        findBar.setVisibility(View.GONE);
+        column.addView(findBar, new LinearLayout.LayoutParams(-1, -2));
+
         viewport = new FrameLayout(this);
         column.addView(viewport, new LinearLayout.LayoutParams(-1, 0, 1));
 
@@ -188,6 +199,7 @@ public final class PrivateBrowserActivity extends Activity {
         startPage.setOrientation(LinearLayout.VERTICAL);
         startPage.setGravity(Gravity.CENTER);
         startPage.setBackgroundColor(base);
+        startPage.setPadding(dp(24), dp(24), dp(24), dp(24));
         startPage.setOnClickListener(v -> focusAddress());
         viewport.addView(startPage, new FrameLayout.LayoutParams(-1, -1));
         rebuildStartPage();
@@ -232,8 +244,39 @@ public final class PrivateBrowserActivity extends Activity {
         hint.setText("退出即清除，不留记录");
         ToolUi.text(hint, muted, 13);
         hint.setGravity(Gravity.CENTER);
-        hint.setPadding(0, dp(8), 0, 0);
+        hint.setPadding(0, dp(8), 0, dp(16));
         startPage.addView(hint, new LinearLayout.LayoutParams(-1, -2));
+
+        try {
+            JSONArray bookmarks = bookmarksData();
+            int show = Math.min(bookmarks.length(), 6);
+            if (show > 0) {
+                TextView bmLabel = new TextView(this);
+                bmLabel.setText("快速访问收藏");
+                ToolUi.text(bmLabel, muted, 12);
+                bmLabel.setGravity(Gravity.CENTER);
+                bmLabel.setPadding(0, dp(4), 0, dp(8));
+                startPage.addView(bmLabel, new LinearLayout.LayoutParams(-1, -2));
+                for (int i = 0; i < show; i++) {
+                    JSONObject item = bookmarks.getJSONObject(i);
+                    final String bUrl = item.optString("url", "");
+                    if (!BrowserUrls.allowed(bUrl)) continue;
+                    String bTitle = item.optString("title", bUrl);
+                    TextView chip = new TextView(this);
+                    chip.setText(bTitle);
+                    ToolUi.text(chip, ink, 14);
+                    chip.setSingleLine(true);
+                    chip.setEllipsize(TextUtils.TruncateAt.END);
+                    chip.setGravity(Gravity.CENTER);
+                    chip.setPadding(dp(16), dp(10), dp(16), dp(10));
+                    chip.setBackground(ToolUi.ripple(this, surface, dp(14), outline, dp(1)));
+                    chip.setOnClickListener(v -> openUrl(bUrl));
+                    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(260), -2);
+                    lp.bottomMargin = dp(8);
+                    startPage.addView(chip, lp);
+                }
+            }
+        } catch (Exception ignored) { }
     }
 
     private LinearLayout buildChrome() {
@@ -265,9 +308,10 @@ public final class PrivateBrowserActivity extends Activity {
         address.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         address.setImeOptions(EditorInfo.IME_ACTION_GO | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
         address.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
-        address.setBackground(ToolUi.ripple(this, base, dp(17), Color.TRANSPARENT, 0));
-        address.setPadding(dp(12), 0, dp(12), 0);
+        address.setBackground(null);
+        address.setPadding(dp(12), 0, dp(4), 0);
         address.setCursorVisible(false);
+        address.setSelectAllOnFocus(true);
         // Tapping an already-focused bar only brings the keyboard back; focus itself is handled below.
         address.setOnClickListener(v -> {
             if (!address.hasFocus()) return;
@@ -279,9 +323,10 @@ public final class PrivateBrowserActivity extends Activity {
             if (focused) {
                 Tab t = current();
                 address.setText(t == null || t.url.isEmpty() ? "" : t.url);
-                address.setSelection(address.getText().length());
+                address.selectAll();
                 address.setCursorVisible(true);
-                        address.postDelayed(() -> {
+                syncActionGlyph();
+                address.postDelayed(() -> {
                     InputMethodManager ime = (InputMethodManager)getSystemService(INPUT_METHOD_SERVICE);
                     if (ime != null) ime.showSoftInput(address, InputMethodManager.SHOW_IMPLICIT);
                 }, 120);
@@ -290,6 +335,7 @@ public final class PrivateBrowserActivity extends Activity {
                 InputMethodManager ime = (InputMethodManager)getSystemService(INPUT_METHOD_SERVICE);
                 if (ime != null) ime.hideSoftInputFromWindow(address.getWindowToken(), 0);
                 syncAddress();
+                syncActionGlyph();
             }
         });
         address.setOnEditorActionListener((v, action, event) -> {
@@ -299,9 +345,20 @@ public final class PrivateBrowserActivity extends Activity {
             }
             return false;
         });
+
+        LinearLayout addressPill = new LinearLayout(this);
+        addressPill.setOrientation(LinearLayout.HORIZONTAL);
+        addressPill.setGravity(Gravity.CENTER_VERTICAL);
+        addressPill.setBackground(ToolUi.ripple(this, base, dp(17), Color.TRANSPARENT, 0));
+        addressPill.addView(address, new LinearLayout.LayoutParams(0, -1, 1));
+
+        actionGlyph = glyph("↻", 15);
+        actionGlyph.setOnClickListener(v -> onActionGlyphTap());
+        addressPill.addView(actionGlyph, new LinearLayout.LayoutParams(dp(32), -1));
+
         LinearLayout.LayoutParams addressLayout = new LinearLayout.LayoutParams(0, dp(36), 1);
         addressLayout.setMargins(dp(2), 0, dp(2), 0);
-        row.addView(address, addressLayout);
+        row.addView(addressPill, addressLayout);
 
         tabCount = glyph("1", 12);
         tabCount.setTypeface(null, Typeface.BOLD);
@@ -324,6 +381,109 @@ public final class PrivateBrowserActivity extends Activity {
         progress.setVisibility(View.INVISIBLE);
         bar.addView(progress, new LinearLayout.LayoutParams(-1, dp(2)));
         return bar;
+    }
+
+    private LinearLayout buildFindBar() {
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setBackgroundColor(surface);
+        bar.setPadding(dp(10), dp(4), dp(8), dp(6));
+
+        findInput = new EditText(this);
+        findInput.setSingleLine(true);
+        findInput.setSaveEnabled(false);
+        findInput.setHint("在当前页查找…");
+        findInput.setHintTextColor(muted);
+        findInput.setTextColor(ink);
+        findInput.setTextSize(14);
+        findInput.setBackground(ToolUi.ripple(this, base, dp(14), Color.TRANSPARENT, 0));
+        findInput.setPadding(dp(10), dp(6), dp(10), dp(6));
+        findInput.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) { }
+            @Override public void afterTextChanged(Editable s) {
+                Tab t = current();
+                if (t == null || t.view == null) return;
+                String q = s.toString();
+                if (q.isEmpty()) {
+                    t.view.clearMatches();
+                    findCount.setText("0/0");
+                } else {
+                    t.view.findAllAsync(q);
+                }
+            }
+        });
+        bar.addView(findInput, new LinearLayout.LayoutParams(0, dp(34), 1));
+
+        findCount = new TextView(this);
+        findCount.setText("0/0");
+        ToolUi.text(findCount, muted, 12);
+        findCount.setPadding(dp(8), 0, dp(4), 0);
+        bar.addView(findCount, new LinearLayout.LayoutParams(-2, -2));
+
+        TextView prev = glyph("↑", 16);
+        prev.setOnClickListener(v -> { Tab t = current(); if (t != null && t.view != null) t.view.findNext(false); });
+        bar.addView(prev, new LinearLayout.LayoutParams(dp(34), dp(34)));
+
+        TextView next = glyph("↓", 16);
+        next.setOnClickListener(v -> { Tab t = current(); if (t != null && t.view != null) t.view.findNext(true); });
+        bar.addView(next, new LinearLayout.LayoutParams(dp(34), dp(34)));
+
+        TextView close = glyph("✕", 15);
+        close.setOnClickListener(v -> closeFindBar());
+        bar.addView(close, new LinearLayout.LayoutParams(dp(34), dp(34)));
+        return bar;
+    }
+
+    private void openFindBar() {
+        if (findBar == null) return;
+        findBar.setVisibility(View.VISIBLE);
+        findInput.requestFocus();
+        InputMethodManager ime = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+        if (ime != null) ime.showSoftInput(findInput, InputMethodManager.SHOW_IMPLICIT);
+    }
+
+    private void closeFindBar() {
+        if (findBar == null) return;
+        findBar.setVisibility(View.GONE);
+        findInput.setText("");
+        findCount.setText("0/0");
+        Tab t = current();
+        if (t != null && t.view != null) t.view.clearMatches();
+        InputMethodManager ime = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+        if (ime != null) ime.hideSoftInputFromWindow(findInput.getWindowToken(), 0);
+    }
+
+    private void syncActionGlyph() {
+        if (actionGlyph == null) return;
+        if (address != null && address.hasFocus()) {
+            actionGlyph.setText("✕");
+            actionGlyph.setVisibility(View.VISIBLE);
+            return;
+        }
+        Tab t = current();
+        if (t == null || t.url.isEmpty()) {
+            actionGlyph.setVisibility(View.GONE);
+        } else if (t.loading) {
+            actionGlyph.setText("✕");
+            actionGlyph.setVisibility(View.VISIBLE);
+        } else {
+            actionGlyph.setText("↻");
+            actionGlyph.setVisibility(View.VISIBLE);
+        }
+    }
+
+    private void onActionGlyphTap() {
+        if (busy || leaving) return;
+        if (address != null && address.hasFocus()) {
+            address.setText("");
+            return;
+        }
+        Tab t = current();
+        if (t == null || t.view == null || t.url.isEmpty()) return;
+        if (t.loading) t.view.stopLoading();
+        else t.view.reload();
     }
 
     private TextView glyph(String text, float size) {
@@ -394,12 +554,17 @@ public final class PrivateBrowserActivity extends Activity {
         }
         Tab tab = current();
         boolean blank = tab == null || tab.url.isEmpty();
-        if (blank) startPage.bringToFront();
+        if (blank) {
+            rebuildStartPage();
+            startPage.bringToFront();
+        }
         startPage.setVisibility(blank ? View.VISIBLE : View.GONE);
-        progress.setVisibility(View.INVISIBLE);
+        progress.setVisibility(tab != null && tab.loading ? View.VISIBLE : View.INVISIBLE);
+        closeFindBar();
         syncAddress();
         syncNav();
         syncTabs();
+        syncActionGlyph();
         hideKeyboard();
     }
 
@@ -458,6 +623,10 @@ public final class PrivateBrowserActivity extends Activity {
     private void destroyTab(Tab tab) {
         WebView view = tab.view;
         tab.view = null;
+        if (tab.script != null) {
+            try { tab.script.remove(); } catch (RuntimeException ignored) { }
+            tab.script = null;
+        }
         if (view == null) return;
         try {
             view.stopLoading();
@@ -528,6 +697,19 @@ public final class PrivateBrowserActivity extends Activity {
         CookieManager.getInstance().setAcceptThirdPartyCookies(view, false);
         try { BrowserPrivacy.apply(this, view, session); }
         catch (Exception ex) { toast("页面防护未完全启用：" + ex.getMessage()); }
+        view.setFindListener((activeOrdinal, numberOfMatches, isDoneCounting) -> {
+            if (findCount != null) findCount.setText(numberOfMatches > 0 ? ((activeOrdinal + 1) + "/" + numberOfMatches) : "0/0");
+        });
+        view.setOnLongClickListener(v -> {
+            WebView.HitTestResult hit = view.getHitTestResult();
+            if (hit == null) return false;
+            int type = hit.getType();
+            if (type != WebView.HitTestResult.SRC_ANCHOR_TYPE && type != WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE) return false;
+            String link = hit.getExtra();
+            if (!BrowserUrls.allowed(link)) return false;
+            showLinkActions(link);
+            return true;
+        });
     }
 
     private void protectServiceWorker() {
@@ -558,12 +740,14 @@ public final class PrivateBrowserActivity extends Activity {
             @Override public void onPageStarted(WebView v, String url, Bitmap icon) {
                 if (v != tab.view || leaving) return;
                 tab.version++;
+                tab.loading = true;
                 tab.url = url == null ? "" : url;
                 if (tab != current()) return;
                 if (!tab.url.isEmpty()) startPage.setVisibility(View.GONE);
                 syncAddress();
                 syncNav();
                 syncTabs();
+                syncActionGlyph();
             }
             @Override public void onPageCommitVisible(WebView v, String url) {
                 if (tab.script != null && BrowserUrls.allowed(url) && BrowserUrls.origin(url).equals(tab.restoreOrigin)) {
@@ -572,6 +756,7 @@ public final class PrivateBrowserActivity extends Activity {
             }
             @Override public void onPageFinished(WebView v, String url) {
                 if (v != tab.view || leaving) return;
+                tab.loading = false;
                 String title = v.getTitle();
                 if (title != null && !title.trim().isEmpty()) tab.title = title.trim();
                 if (tab.restoreUrl != null && tab.restoreUrl.equals(url)) {
@@ -583,13 +768,16 @@ public final class PrivateBrowserActivity extends Activity {
                 syncAddress();
                 syncNav();
                 syncTabs();
+                syncActionGlyph();
             }
             @Override public void onReceivedSslError(WebView v, android.webkit.SslErrorHandler h, SslError error) {
                 h.cancel();
-                if (v == tab.view && tab == current()) toast("证书校验失败，已阻止访问");
+                if (v == tab.view) tab.loading = false;
+                if (v == tab.view && tab == current()) { syncActionGlyph(); toast("证书校验失败，已阻止访问"); }
             }
             @Override public void onReceivedError(WebView v, WebResourceRequest request, WebResourceError error) {
-                if (v == tab.view && request.isForMainFrame() && tab == current()) toast("加载失败，请检查地址、网络或系统 WebView");
+                if (v == tab.view && request.isForMainFrame()) tab.loading = false;
+                if (v == tab.view && request.isForMainFrame() && tab == current()) { syncActionGlyph(); toast("加载失败，请检查地址、网络或系统 WebView"); }
             }
             @Override public boolean onRenderProcessGone(WebView v, android.webkit.RenderProcessGoneDetail detail) {
                 if (v == tab.view) {
@@ -619,6 +807,7 @@ public final class PrivateBrowserActivity extends Activity {
                 // Open behind the current page, so nothing can take the page away mid-read.
                 Tab opened = newTab(null, null, false);
                 if (opened == null) return true;
+                opened.opener = tab;
                 WebView.WebViewTransport transport = (WebView.WebViewTransport)resultMsg.obj;
                 transport.setWebView(opened.view);
                 resultMsg.sendToTarget();
@@ -836,6 +1025,37 @@ public final class PrivateBrowserActivity extends Activity {
         dialog.show();
     }
 
+    // ---------------------------------------------------------------- link actions
+
+    private void showLinkActions(final String link) {
+        String[] actions = {"新标签页打开", "后台标签页打开", "复制链接地址"};
+        new AlertDialog.Builder(this)
+                .setTitle(compact(link))
+                .setItems(actions, (d, which) -> {
+                    if (which == 0) {
+                        Tab opened = newTab(link, null, true);
+                        if (opened != null) opened.opener = current();
+                    } else if (which == 1) {
+                        Tab opened = newTab(link, null, false);
+                        if (opened != null) {
+                            opened.opener = current();
+                            toast("已在后台标签页打开");
+                        }
+                    } else {
+                        copyText(link, "已复制链接");
+                    }
+                })
+                .show().getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+    }
+
+    private void copyText(String value, String toastMsg) {
+        ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+        if (cm != null && value != null) {
+            cm.setPrimaryClip(ClipData.newPlainText("网址", value));
+            toast(toastMsg);
+        }
+    }
+
     // ---------------------------------------------------------------- menu
 
     private void showMenu() {
@@ -844,7 +1064,13 @@ public final class PrivateBrowserActivity extends Activity {
         PopupMenu popup = new PopupMenu(this, menuGlyph);
         popup.getMenu().add("新标签页");
         popup.getMenu().add("标签页");
-        if (live) { popup.getMenu().add("刷新"); popup.getMenu().add("收藏当前页"); }
+        if (live) {
+            popup.getMenu().add("刷新");
+            popup.getMenu().add("网页查找");
+            popup.getMenu().add(tab.desktopMode ? "桌面版网页 ✓" : "桌面版网页");
+            popup.getMenu().add("复制网址");
+            popup.getMenu().add("收藏当前页");
+        }
         popup.getMenu().add("收藏夹");
         if (tabs.size() > 1) popup.getMenu().add("关闭当前标签页");
         popup.getMenu().add("冻结并退出");
@@ -855,6 +1081,17 @@ public final class PrivateBrowserActivity extends Activity {
             if ("新标签页".equals(label)) { newTab(null, null); focusAddress(); }
             else if ("标签页".equals(label)) openTabs();
             else if ("刷新".equals(label)) { Tab t = current(); if (t != null) t.view.reload(); }
+            else if ("网页查找".equals(label)) openFindBar();
+            else if (label.startsWith("桌面版网页")) {
+                Tab t = current();
+                if (t != null && t.view != null) {
+                    t.desktopMode = !t.desktopMode;
+                    BrowserPrivacy.setDesktopMode(t.view, t.desktopMode);
+                    t.view.reload();
+                    toast(t.desktopMode ? "已切换桌面版网页" : "已恢复手机版网页");
+                }
+            }
+            else if ("复制网址".equals(label)) { Tab t = current(); if (t != null) copyText(t.url, "已复制当前网址"); }
             else if ("收藏当前页".equals(label)) saveBookmark();
             else if ("收藏夹".equals(label)) openBookmarks();
             else if ("关闭当前标签页".equals(label)) closeTab(active);
@@ -1038,6 +1275,7 @@ public final class PrivateBrowserActivity extends Activity {
         try { if (initialized) CookieManager.getInstance().flush(); } catch (RuntimeException ignored) { }
         for (Tab tab : new ArrayList<>(tabs)) destroyTab(tab);
         tabs.clear();
+        releaseLease();
         final java.io.File profile = vault == null ? null : vault.profile;
         final Intent back = new Intent(this, BrowserHomeActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP)
@@ -1052,6 +1290,13 @@ public final class PrivateBrowserActivity extends Activity {
                 android.os.Process.killProcess(android.os.Process.myPid());
             }, 200));
         });
+    }
+
+    private void releaseLease() {
+        if (lease != null) {
+            try { lease.close(); } catch (Exception ignored) { }
+            lease = null;
+        }
     }
 
     /** @return true when the cookie store stopped changing; false on the bounded timeout. */
@@ -1088,9 +1333,17 @@ public final class PrivateBrowserActivity extends Activity {
 
     private void back() {
         if (sheetHost != null && sheetHost.getVisibility() == View.VISIBLE) { hideSheet(); return; }
+        if (findBar != null && findBar.getVisibility() == View.VISIBLE) { closeFindBar(); return; }
         if (address != null && address.hasFocus()) { address.clearFocus(); return; }
         Tab tab = current();
         if (!busy && tab != null && tab.view != null && tab.view.canGoBack()) { tab.view.goBack(); return; }
+        if (!busy && tab != null && tab.opener != null && tabs.contains(tab.opener)) {
+            Tab parent = tab.opener;
+            closeTab(active);
+            int idx = tabs.indexOf(parent);
+            if (idx >= 0) select(idx);
+            return;
+        }
         finish();
     }
 
@@ -1117,17 +1370,22 @@ public final class PrivateBrowserActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
-        if (!busy) for (Tab tab : tabs) if (tab.view != null) tab.view.onResume();
+        if (!busy) {
+            for (Tab tab : tabs) if (tab.view != null) tab.view.onResume();
+        }
     }
 
     @Override protected void onDestroy() {
         if (Build.VERSION.SDK_INT >= 33 && backCallback != null) Api33Back.unregister(this, backCallback);
         for (Tab tab : new ArrayList<>(tabs)) destroyTab(tab);
         tabs.clear();
+        releaseLease();
         workers.shutdownNow();
         // A configuration change also destroys the Activity. Killing then would take the new
-        // instance down with it, so only a real finish ends this dedicated process.
-        if (isFinishing()) handler.postDelayed(() -> android.os.Process.killProcess(android.os.Process.myPid()), 200);
+        // instance down with it, so only a real finish ends this process.
+        if (isFinishing()) {
+            handler.postDelayed(() -> android.os.Process.killProcess(android.os.Process.myPid()), 200);
+        }
         super.onDestroy();
     }
 

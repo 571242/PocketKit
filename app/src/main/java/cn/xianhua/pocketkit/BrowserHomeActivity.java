@@ -13,7 +13,7 @@ import java.util.Date;
 import java.util.List;
 import org.json.JSONObject;
 
-/** No WebView lives here: files are archived only after the isolated browser process releases its lease. */
+/** No WebView lives here: files are archived only after the isolated incognito process releases its lease. */
 public final class BrowserHomeActivity extends BaseToolActivity {
     private BrowserVault vault;
     private boolean busy;
@@ -73,7 +73,7 @@ public final class BrowserHomeActivity extends BaseToolActivity {
 
     private void render(String notice, boolean running, Exception failure, List<JSONObject> entries) {
         body.removeAllViews();
-        note("退出即清除；要下次继续就点「冻结并退出」。");
+        note("退出即清除；要下次继续就点「冻结并退出」。如需长保登录态与挂机脚本，请使用「脚本浏览器」。");
         message = note(notice.isEmpty() ? "无痕浏览 · 退出即清除" : notice);
         if (Build.VERSION.SDK_INT < 28) { message.setText(limitation("N02")); return; }
         if (failure != null) {
@@ -117,7 +117,7 @@ public final class BrowserHomeActivity extends BaseToolActivity {
             });
         }
         button("隐私与冻结边界", () -> new AlertDialog.Builder(this).setTitle("无痕浏览")
-                .setMessage("浏览记录只留在本机，退出即清除；冻结会把登录状态加密存在手机上，下次点开继续。")
+                .setMessage("浏览记录只留在本机，退出即清除；冻结会把登录状态加密存在手机上，下次点开继续。\n\n脚本注入与后台持久挂机已拆分为独立工具「脚本浏览器」，与无痕浏览彻底隔离。")
                 .setPositiveButton("知道了", null).show());
     }
 

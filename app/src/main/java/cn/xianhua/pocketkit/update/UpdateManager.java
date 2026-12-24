@@ -1,37 +1,30 @@
 package cn.xianhua.pocketkit.update;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.Context;
-import android.content.Intent;
-import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
 import android.widget.Toast;
 import cn.xianhua.pocketkit.proxy.PocketVpnService;
 import cn.xianhua.pocketkit.proxy.ProxyNodeTester;
 import cn.xianhua.pocketkit.proxy.ProxyProfileManager;
-import cn.xianhua.pocketkit.proxy.ProxyRules;
 import cn.xianhua.pocketkit.proxy.ProxyRulesStore;
 import cn.xianhua.pocketkit.proxy.ProxyState;
 import cn.xianhua.pocketkit.proxy.SpeedTestEngine;
 import java.io.IOException;
 import java.net.URL;
-import java.util.LinkedHashMap;
-import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
-import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
- * Syncs the cloud proxy rules (and the hub's own subscription) from the author's host.
+ * Syncs the cloud proxy rules directly from {@code MetaCubeX/meta-rules-dat} ({@code sing} branch)
+ * with multi-CDN/GitHub fallback, and optionally checks the legacy hub subscription on startup.
  *
- * <p>APK updates no longer travel through this host — see {@link RepositoryUpdater} and
- * {@link UpdateSheet}; the small free host only carries the rule bundle now.
+ * <p>APK updates travel through {@link RepositoryUpdater} and {@link UpdateSheet}.
  */
 public final class UpdateManager {
     public static final String DEFAULT_HUB_URL = "https://9876-agqvov42zisdyuvnzmi23lrrw4.instabox.tech/api/check-update";
@@ -49,9 +42,24 @@ public final class UpdateManager {
     private UpdateManager() { }
     public static UpdateManager get() { return INSTANCE; }
 
+    private static final class RuleSyncOutcome {
+        final boolean ok;
+        final boolean updated;
+        final int entries;
+        final String errorMessage;
+
+        RuleSyncOutcome(boolean ok, boolean updated, int entries, String errorMessage) {
+            this.ok = ok;
+            this.updated = updated;
+            this.entries = entries;
+            this.errorMessage = errorMessage;
+        }
+    }
+
     /**
-     * Manual/timed rule and subscription sync. Never looks for an APK: the release channel is the
-     * user's chosen repository, so this host only answers for proxy rules and config.
+     * Manual/startup rule sync (and best-effort startup hub-node sync when {@code !manual}).
+     * Manual "更新规则" runs directly against {@code MetaCubeX/meta-rules-dat@sing} mirrors so a
+     * stale or unreachable legacy hub never blocks rule updates.
      */
     public void check(Context context, boolean manual, UpdateCallback callback) {
         if (!checking.compareAndSet(false, true)) {
@@ -60,32 +68,41 @@ public final class UpdateManager {
         }
         worker.execute(() -> {
             try {
-                JSONObject payload = new ProxyRulesStore(context).fetchManifest(DEFAULT_HUB_URL);
-                boolean configSynced = syncNodes(context, payload);
-                boolean rulesSynced = syncRules(context, payload);
-                // One reload for both: nodes and rules share the same live tunnel.
-                if (configSynced || rulesSynced) {
+                boolean configSynced = false;
+                if (!manual) {
+                    configSynced = syncNodesFromHubBestEffort(context);
+                }
+                RuleSyncOutcome outcome = syncRulesDirect(context);
+                final boolean reloadConfig = configSynced;
+                if (configSynced || outcome.updated) {
                     main.post(() -> {
-                        if (configSynced || ProxyState.get().getMode() == ProxyState.Mode.RULE) {
+                        if (reloadConfig || ProxyState.get().getMode() == ProxyState.Mode.RULE) {
                             PocketVpnService.reload(context.getApplicationContext());
                         }
                     });
                 }
-                String result = rulesSynced ? "分流规则已更新"
-                        : new ProxyRulesStore(context).getLastError().isEmpty()
-                        ? "本地分流规则与云端一致" : "规则同步未成功，继续使用本地规则";
+                String result;
+                if (outcome.updated) {
+                    result = outcome.entries > 0
+                            ? "分流规则已更新（" + outcome.entries + " 条）"
+                            : "分流规则已更新";
+                } else if (outcome.ok) {
+                    result = "本地分流规则与云端一致";
+                } else {
+                    result = outcome.errorMessage.isEmpty()
+                            ? "规则同步未成功，继续使用本地规则"
+                            : outcome.errorMessage;
+                }
                 if (configSynced) result = "订阅已同步；" + result;
-                else if (hasPendingNodeSync(context, payload)) result = "订阅同步未成功，已保留原配置；" + result;
                 String message = result;
                 main.post(() -> {
                     if (!alive(context)) return;
                     if (manual) Toast.makeText(context, message, Toast.LENGTH_LONG).show();
-                    if (callback != null) callback.onCheckFinished(configSynced || rulesSynced, message);
+                    if (callback != null) callback.onCheckFinished(reloadConfig || outcome.updated, message);
                 });
             } catch (Exception error) {
-                // URLs and native/parser messages can contain subscription credentials.
-                new ProxyRulesStore(context).recordFailure("规则清单获取失败，继续使用本地规则");
-                report(context, manual, callback, false, "规则清单获取失败，继续使用本地规则");
+                new ProxyRulesStore(context).recordFailure("云端暂不可达，继续使用原规则");
+                report(context, manual, callback, false, "云端暂不可达，继续使用原规则");
             } finally { checking.set(false); }
         });
     }
@@ -98,15 +115,24 @@ public final class UpdateManager {
         if (!checking.compareAndSet(false, true)) return;
         worker.execute(() -> {
             try {
-                JSONObject payload = new ProxyRulesStore(context).fetchManifest(DEFAULT_HUB_URL);
-                boolean synced = syncRules(context, payload);
-                if (synced) {
+                RuleSyncOutcome outcome = syncRulesDirect(context);
+                if (outcome.updated) {
                     scheduleRuleReloadWhenIdle(context);
                 }
             } catch (Exception ignored) {
                 new ProxyRulesStore(context).recordFailure("云端暂不可达，继续使用原规则");
             } finally { checking.set(false); }
         });
+    }
+
+    private boolean syncNodesFromHubBestEffort(Context context) {
+        if (new ProxyProfileManager(context).isHubSyncDisabled()) return false;
+        try {
+            JSONObject payload = new ProxyRulesStore(context).fetchManifest(DEFAULT_HUB_URL);
+            return syncNodes(context, payload);
+        } catch (Exception ignored) {
+            return false;
+        }
     }
 
     /** 当正在并发测速或流量测速时延迟静默规则重载，待测速空闲后再刷新内核配置。 */
@@ -160,13 +186,6 @@ public final class UpdateManager {
         }
     }
 
-    private boolean hasPendingNodeSync(Context context, JSONObject payload) {
-        String configVersion = payload.optString("configVersion", "");
-        return !new ProxyProfileManager(context).isHubSyncDisabled()
-                && !configVersion.isEmpty() && !payload.optString("proxyConfigUrl", "").isEmpty()
-                && isVersionPending(context, configVersion);
-    }
-
     private static boolean isVersionPending(Context context, String configVersion) {
         String local = context.getSharedPreferences(PREF_UPDATE, Context.MODE_PRIVATE)
                 .getString(KEY_CONFIG_VERSION, "");
@@ -174,70 +193,36 @@ public final class UpdateManager {
     }
 
     /**
-     * 下载、校验并激活云端 V2 Mihomo Geo ({@code .srs}) 规则包组。
-     *
-     * <p>优先识别 {@code rulesV2SchemaVersion == 2} 与 {@code rulesV2Files} 清单；若服务端仅提供旧版 V1
-     * JSON 规则且无 V2 字段，则保持当前内置/已激活 {@code .srs} 核心包不被旧格式覆盖。
-     *
-     * @return 仅当成功提交新版规则集时返回 true
+     * 直接从官方上游 {@code MetaCubeX/meta-rules-dat}（{@code sing} 分支）下载、校验并激活
+     * Mihomo Geo ({@code .srs}) 规则包组。
      */
-    private boolean syncRules(Context context, JSONObject payload) {
+    private RuleSyncOutcome syncRulesDirect(Context context) {
         ProxyRulesStore store = new ProxyRulesStore(context);
-        store.recordUpstreams(payload);
-
-        if (payload.optInt("rulesV2SchemaVersion", 0) != ProxyRules.SCHEMA_VERSION_V2
-                || !payload.has("rulesV2Files")) {
-            // 服务端未开启 V2 .srs 下发时，安全保持随包内置或当前已激活的 Mihomo Geo (.srs)
-            return false;
-        }
-        if (payload.optLong("rulesV2MinAppCode", 0) > cn.xianhua.pocketkit.BuildConfig.VERSION_CODE) {
-            store.recordFailure("新规则需要升级应用，继续使用原规则");
-            return false;
-        }
-        String version = payload.optString("rulesV2Version", "").trim();
-        String announced = payload.optString("rulesV2Sha256", "").trim();
-        if (!ProxyRules.versionsAgree(version, announced)) {
-            store.recordFailure("规则版本信息不一致，继续使用上一版");
-            return false;
-        }
-        String effectiveSha = announced.isEmpty() ? version : announced;
-
-        Map<String, String> expectedTagShas = extractV2TagShas(payload.optJSONArray("rulesV2Files"));
-        if (store.hasVerifiedV2Rules(effectiveSha, expectedTagShas)) {
-            store.recordFailure("");
-            return false;
-        }
         try {
-            ProxyRulesStore.PendingSrsBundle pending = store.downloadSrsBundle(DEFAULT_HUB_URL, payload);
+            ProxyRulesStore.PendingSrsBundle pending = store.downloadDirectMetaBundle();
+            if (pending == null) {
+                store.recordFailure("");
+                return new RuleSyncOutcome(true, false, 0, "");
+            }
             if (!PocketVpnService.candidateAccepted(context, pending.rules)) {
-                store.recordFailure("新规则未通过内核校验，继续使用上一版");
-                return false;
+                String msg = "新规则未通过内核校验，继续使用上一版";
+                store.recordFailure(msg);
+                return new RuleSyncOutcome(false, false, 0, msg);
             }
             if (!store.commitSrsBundle(pending)) {
-                store.recordFailure("规则保存失败，继续使用上一版");
-                return false;
+                String msg = "规则保存失败，继续使用上一版";
+                store.recordFailure(msg);
+                return new RuleSyncOutcome(false, false, 0, msg);
             }
-            return true;
+            return new RuleSyncOutcome(true, true, pending.totalEntries, "");
         } catch (IOException error) {
             String reason = error.getMessage();
-            store.recordFailure(reason == null || reason.isEmpty() ? "规则下载失败，继续使用上一版" : reason);
-            return false;
-        }
-    }
-
-    private static Map<String, String> extractV2TagShas(JSONArray filesArr) {
-        Map<String, String> map = new LinkedHashMap<>();
-        if (filesArr == null) return map;
-        for (int i = 0; i < filesArr.length(); i++) {
-            JSONObject item = filesArr.optJSONObject(i);
-            if (item == null) continue;
-            String tag = item.optString("tag", "").trim();
-            String sha = item.optString("sha256", "").trim();
-            if (!tag.isEmpty() && ProxyRules.isSha256Hex(sha)) {
-                map.put(tag, sha);
+            if (reason == null || reason.isEmpty() || reason.contains("://")) {
+                reason = "云端暂不可达，继续使用原规则";
             }
+            store.recordFailure(reason);
+            return new RuleSyncOutcome(false, false, 0, reason);
         }
-        return map;
     }
 
     private static boolean alive(Context context) {

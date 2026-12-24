@@ -753,7 +753,9 @@
     "name": "无痕浏览",
     "category": "网络工具",
     "module": "BrowserHomeActivity",
-    "enhancements": []
+    "enhancements": [
+      "独立进程无痕浏览、加密冻结库、页内查找、长按链接菜单与桌面版切换"
+    ]
   },
   {
     "id": "N03",
@@ -820,6 +822,15 @@
     "module": "DeviceToolsActivity",
     "enhancements": [
       "网卡全景、TCP Ping、并发端口扫描、局域网设备雷达、多源 UDP DNS 与 TLS 证书透视"
+    ]
+  },
+  {
+    "id": "N05",
+    "name": "脚本浏览器",
+    "category": "网络工具",
+    "module": "ScriptBrowserActivity",
+    "enhancements": [
+      "类 Via 极简持久登录态浏览器、6 款内置通用脚本（含视频助手）、独立进程后台持续挂机与自动启动"
     ]
   },
   {

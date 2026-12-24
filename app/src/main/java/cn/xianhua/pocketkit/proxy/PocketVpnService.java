@@ -17,9 +17,16 @@ import android.widget.Toast;
 import cn.xianhua.pocketkit.R;
 import cn.xianhua.pocketkit.update.UpdateManager;
 import io.nekohasekai.libbox.*;
+import java.io.BufferedReader;
 import java.io.File;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.ServerSocket;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+import org.json.JSONObject;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Iterator;
@@ -93,7 +100,9 @@ public final class PocketVpnService extends VpnService {
     private CommandServer core;
     private CommandClient stats;
     private volatile boolean running;
+    private volatile boolean unifiedCoreReady;
     private long lastUpload, lastDownload;
+    private final TrafficAlertMonitor trafficAlerts = new TrafficAlertMonitor();
     private ProxyState.Mode activeMode;
     private String activeProxy;
     private volatile boolean destroyed, stopping;
@@ -114,6 +123,136 @@ public final class PocketVpnService extends VpnService {
         ProxyState.Status status = ProxyState.get().getStatus();
         if (status == ProxyState.Status.CONNECTED || status == ProxyState.Status.CONNECTING) {
             context.startService(new Intent(context, PocketVpnService.class).setAction(ACTION_RELOAD));
+        }
+    }
+
+    /**
+     * 优先通过本机 Clash API 毫秒级热切运行模式（规则/全局/直连），不拆 TUN、不断流；
+     * 若当前内核尚未就绪或处于无节点直连模式，则平滑回退至 {@link #reload(Context)}。
+     */
+    public static void switchModeOrReload(Context context, ProxyState.Mode targetMode) {
+        if (context == null || targetMode == null) return;
+        ProxyState.Status status = ProxyState.get().getStatus();
+        if (status != ProxyState.Status.CONNECTED && status != ProxyState.Status.CONNECTING) return;
+        PocketVpnService owner;
+        ProbeSession session;
+        synchronized (CORE_LOCK) {
+            owner = coreOwner;
+            session = activeProbeSession;
+        }
+        if (owner == null || !owner.running || !owner.unifiedCoreReady || session == null) {
+            reload(context);
+            return;
+        }
+        Context appCtx = context.getApplicationContext();
+        try {
+            owner.worker.execute(() -> {
+                boolean ok = false;
+                if (owner.running && owner.unifiedCoreReady && !owner.stopping && !owner.destroyed) {
+                    try {
+                        String body = new JSONObject().put("mode", targetMode.coreValue).toString();
+                        ok = clashApiRequest(session.port, session.secret, "PATCH", "/configs", body);
+                    } catch (Exception ignored) { }
+                }
+                if (ok) {
+                    owner.activeMode = targetMode;
+                    owner.main.post(() -> {
+                        if (!owner.running || owner.destroyed) return;
+                        owner.updateNotification(true);
+                        OutboundIpDetector.refresh();
+                        ProxyTileService.requestRefresh(appCtx);
+                    });
+                } else if (owner.running && !owner.stopping && !owner.destroyed) {
+                    reload(appCtx);
+                }
+            });
+        } catch (RejectedExecutionException ignored) {
+            reload(appCtx);
+        }
+    }
+
+    /**
+     * 优先通过本机 Clash API 毫秒级热切 selector("proxy") 出站节点（含「自动选优」urltest），
+     * 仅打断旧代理连接，国内直连完全不受影响；新导入未入池节点自动回退至 {@link #reload(Context)}。
+     */
+    public static void switchNodeOrReload(Context context, ProxyProfileManager.Node node, boolean autoSelect) {
+        if (context == null) return;
+        ProxyState.Status status = ProxyState.get().getStatus();
+        if (status != ProxyState.Status.CONNECTED && status != ProxyState.Status.CONNECTING) return;
+        PocketVpnService owner;
+        ProbeSession session;
+        synchronized (CORE_LOCK) {
+            owner = coreOwner;
+            session = activeProbeSession;
+        }
+        if (owner == null || !owner.running || !owner.unifiedCoreReady || session == null) {
+            reload(context);
+            return;
+        }
+        String tag = autoSelect ? ProxyConfig.AUTO_SELECT_TAG
+                : (node != null ? session.tagFor(node) : session.tagFor(ProxyState.get().getSelectedProxy()));
+        if (tag == null || tag.isEmpty()) {
+            reload(context);
+            return;
+        }
+        String chosenLabel = autoSelect ? ProxyConfig.AUTO_SELECT_NAME
+                : (node != null ? node.name : ProxyState.get().getSelectedProxy());
+        Context appCtx = context.getApplicationContext();
+        try {
+            owner.worker.execute(() -> {
+                boolean ok = false;
+                if (owner.running && owner.unifiedCoreReady && !owner.stopping && !owner.destroyed) {
+                    try {
+                        String body = new JSONObject().put("name", tag).toString();
+                        ok = clashApiRequest(session.port, session.secret, "PUT", "/proxies/proxy", body);
+                    } catch (Exception ignored) { }
+                }
+                if (ok) {
+                    owner.activeProxy = chosenLabel;
+                    owner.main.post(() -> {
+                        if (!owner.running || owner.destroyed) return;
+                        owner.updateNotification(true);
+                        OutboundIpDetector.refresh();
+                        ProxyTileService.requestRefresh(appCtx);
+                    });
+                } else if (owner.running && !owner.stopping && !owner.destroyed) {
+                    reload(appCtx);
+                }
+            });
+        } catch (RejectedExecutionException ignored) {
+            reload(appCtx);
+        }
+    }
+
+    /** 轻量本机回环 HTTP/1.1 请求（原生支持 PATCH/PUT，规避部分 Android HttpURLConnection 拒收 PATCH）。 */
+    private static boolean clashApiRequest(int port, String secret, String method, String path, String jsonBody) {
+        try (Socket socket = new Socket()) {
+            socket.connect(new InetSocketAddress("127.0.0.1", port), 1500);
+            socket.setSoTimeout(2000);
+            byte[] bodyBytes = jsonBody == null ? new byte[0] : jsonBody.getBytes(StandardCharsets.UTF_8);
+            StringBuilder header = new StringBuilder();
+            header.append(method).append(' ').append(path).append(" HTTP/1.1\r\n");
+            header.append("Host: 127.0.0.1:").append(port).append("\r\n");
+            if (secret != null && !secret.isEmpty()) {
+                header.append("Authorization: Bearer ").append(secret).append("\r\n");
+            }
+            header.append("Content-Type: application/json\r\n");
+            header.append("Content-Length: ").append(bodyBytes.length).append("\r\n");
+            header.append("Connection: close\r\n\r\n");
+            OutputStream out = socket.getOutputStream();
+            out.write(header.toString().getBytes(StandardCharsets.UTF_8));
+            if (bodyBytes.length > 0) out.write(bodyBytes);
+            out.flush();
+            BufferedReader reader = new BufferedReader(
+                    new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8));
+            String statusLine = reader.readLine();
+            if (statusLine == null) return false;
+            String[] parts = statusLine.split(" ");
+            if (parts.length < 2) return false;
+            int code = Integer.parseInt(parts[1]);
+            return code >= 200 && code < 300;
+        } catch (Exception ignored) {
+            return false;
         }
     }
 
@@ -240,8 +379,9 @@ public final class PocketVpnService extends VpnService {
         synchronized (CORE_LOCK) {
             try {
                 initializeCore(context.getApplicationContext());
-                // 使用 direct 占位出站触发规则与 DNS 语法/规则集文件校验，不建立真实外网连接。
-                String config = ProxyConfig.buildRuntimeConfig("{\"type\":\"direct\"}",
+                // 使用本地占位出站触发规则与 DNS 语法/规则集文件校验，不建立真实外网连接。
+                String config = ProxyConfig.buildRuntimeConfig(
+                        "{\"type\":\"trojan\",\"server\":\"127.0.0.1\",\"server_port\":443,\"password\":\"check\"}",
                         "Rule", null, rules);
                 Libbox.checkConfig(config);
                 return true;
@@ -312,102 +452,106 @@ public final class PocketVpnService extends VpnService {
         Map<String, String> nameToTag = new LinkedHashMap<>();
         Map<String, String> keyToTag = new LinkedHashMap<>();
         String config;
+        boolean useUnified = false;
         try {
             ProxyProfileManager profiles = new ProxyProfileManager(this);
-            ProxyRules rules = new ProxyRulesStore(this).load();
+            ProxyRulesStore rulesStore = new ProxyRulesStore(this);
+            ProxyRules rules = rulesStore.load();
+            ProxyRules.DnsFilterOptions dnsFilter = rulesStore.loadDnsFilterOptions();
             initializeCore(this);
 
+            boolean wantAuto = ProxyConfig.AUTO_SELECT_NAME.equals(requestedProxy);
             ProxyProfileManager.Node chosenNode = null;
-            String chosenOutbound = null;
             if (requestedMode != ProxyState.Mode.DIRECT) {
                 chosenNode = profiles.resolveSelectedNode(requestedProxy);
                 if (chosenNode == null) {
                     // 触发原有精确不可用/未选择异常提示
                     profiles.buildRuntimeConfig(requestedProxy, requestedMode, clashSecret, rules);
                 }
-                chosenOutbound = chosenNode.outboundJson;
+            } else {
+                chosenNode = profiles.resolveSelectedNode(requestedProxy);
             }
-            String baseConfig = ProxyConfig.buildRuntimeConfigWithPool(
-                    chosenOutbound, null, requestedMode.coreValue, clashSecret, rules, clashPort);
 
-            // 优先将可用节点池一并注册到动态 Clash API，以便 VPN 连接时并发测速无需中断主连接
-            Map<String, String> extraOutbounds = new LinkedHashMap<>();
+            // 将全部可用节点（上限 MAX_POOL_PROBES）装入统一 selector("proxy") + urltest("auto") 配置，
+            // 实现节点与规则/全局/直连三模式毫秒级热切换，并支持不中断主连接的并发测速。
+            Map<String, String> poolOutbounds = new LinkedHashMap<>();
             Map<String, String> candidateNameToTag = new LinkedHashMap<>();
             Map<String, String> candidateKeyToTag = new LinkedHashMap<>();
-            int probeIdx = 0;
             String chosenKey = chosenNode == null ? "" : chosenNode.uniqueKey();
+            int nodeIdx = 0;
+
+            if (chosenNode != null && chosenNode.usable()) {
+                String tag = "node_" + (nodeIdx++);
+                poolOutbounds.put(tag, chosenNode.outboundJson);
+                candidateKeyToTag.put(chosenNode.uniqueKey(), tag);
+                candidateNameToTag.put(chosenNode.name, tag);
+            }
             for (ProxyProfileManager.Node node : profiles.getNodes()) {
                 if (node == null || !node.usable()) continue;
-                if (requestedMode != ProxyState.Mode.DIRECT && chosenNode != null && chosenKey.equals(node.uniqueKey())) {
-                    candidateNameToTag.put(node.name, "proxy");
-                    candidateKeyToTag.put(node.uniqueKey(), "proxy");
-                } else if (probeIdx < MAX_POOL_PROBES) {
-                    String tag = "probe_" + (probeIdx++);
-                    extraOutbounds.put(tag, node.outboundJson);
-                    candidateKeyToTag.put(node.uniqueKey(), tag);
-                    if (!candidateNameToTag.containsKey(node.name)) {
-                        candidateNameToTag.put(node.name, tag);
-                    }
+                if (chosenNode != null && chosenKey.equals(node.uniqueKey())) continue;
+                if (nodeIdx >= MAX_POOL_PROBES) break;
+                String tag = "node_" + (nodeIdx++);
+                poolOutbounds.put(tag, node.outboundJson);
+                candidateKeyToTag.put(node.uniqueKey(), tag);
+                if (!candidateNameToTag.containsKey(node.name)) {
+                    candidateNameToTag.put(node.name, tag);
                 }
             }
 
-            if (!extraOutbounds.isEmpty() && (requestedMode == ProxyState.Mode.DIRECT || chosenOutbound != null)) {
-                String pooledConfig = ProxyConfig.buildRuntimeConfigWithPool(
-                        chosenOutbound, extraOutbounds, requestedMode.coreValue, clashSecret, rules, clashPort);
+            if (!poolOutbounds.isEmpty()) {
+                String selectedTag = wantAuto ? ProxyConfig.AUTO_SELECT_TAG
+                        : (chosenNode != null && candidateKeyToTag.containsKey(chosenKey)
+                                ? candidateKeyToTag.get(chosenKey) : poolOutbounds.keySet().iterator().next());
+                String unifiedConfig = ProxyConfig.buildUnifiedRuntimeConfig(
+                        poolOutbounds, selectedTag, requestedMode.coreValue, clashSecret, rules, clashPort, dnsFilter);
                 try {
-                    Libbox.checkConfig(pooledConfig);
-                    config = pooledConfig;
+                    Libbox.checkConfig(unifiedConfig);
+                    config = unifiedConfig;
+                    useUnified = true;
                     nameToTag.putAll(candidateNameToTag);
                     keyToTag.putAll(candidateKeyToTag);
+                    nameToTag.put(ProxyConfig.AUTO_SELECT_NAME, ProxyConfig.AUTO_SELECT_TAG);
                 } catch (Exception | LinkageError poolError) {
-                    // 先确保纯净主配置可通过，再对候选测速池逐条校验剔除坏节点，避免单条坏节点废掉全池
-                    Libbox.checkConfig(baseConfig);
+                    // 整批校验失败时逐条过滤坏节点，尽量保留统一热切换能力
                     Map<String, String> validOutbounds = new LinkedHashMap<>();
-                    for (Map.Entry<String, String> e : extraOutbounds.entrySet()) {
+                    for (Map.Entry<String, String> e : poolOutbounds.entrySet()) {
                         Map<String, String> single = Collections.singletonMap(e.getKey(), e.getValue());
                         try {
                             Libbox.checkConfig(ProxyConfig.buildUrlTestConfig(single, clashPort, clashSecret));
                             validOutbounds.put(e.getKey(), e.getValue());
                         } catch (Exception | LinkageError ignored) { }
                     }
-                    String selectedPoolConfig = null;
                     if (!validOutbounds.isEmpty()) {
-                        String filtered = ProxyConfig.buildRuntimeConfigWithPool(
-                                chosenOutbound, validOutbounds, requestedMode.coreValue, clashSecret, rules, clashPort);
-                        try {
-                            Libbox.checkConfig(filtered);
-                            selectedPoolConfig = filtered;
-                        } catch (Exception | LinkageError ignored) { }
-                    }
-                    if (selectedPoolConfig != null) {
-                        config = selectedPoolConfig;
+                        String filteredSelected = ProxyConfig.AUTO_SELECT_TAG.equals(selectedTag)
+                                ? ProxyConfig.AUTO_SELECT_TAG
+                                : (validOutbounds.containsKey(selectedTag)
+                                        ? selectedTag : validOutbounds.keySet().iterator().next());
+                        String filteredConfig = ProxyConfig.buildUnifiedRuntimeConfig(
+                                validOutbounds, filteredSelected, requestedMode.coreValue, clashSecret, rules, clashPort, dnsFilter);
+                        Libbox.checkConfig(filteredConfig);
+                        config = filteredConfig;
+                        useUnified = true;
                         for (Map.Entry<String, String> e : candidateKeyToTag.entrySet()) {
-                            String tag = e.getValue();
-                            if ("proxy".equals(tag) || validOutbounds.containsKey(tag)) {
-                                keyToTag.put(e.getKey(), tag);
-                            }
+                            if (validOutbounds.containsKey(e.getValue())) keyToTag.put(e.getKey(), e.getValue());
                         }
                         for (Map.Entry<String, String> e : candidateNameToTag.entrySet()) {
-                            String tag = e.getValue();
-                            if ("proxy".equals(tag) || validOutbounds.containsKey(tag)) {
-                                nameToTag.put(e.getKey(), tag);
-                            }
+                            if (validOutbounds.containsKey(e.getValue())) nameToTag.put(e.getKey(), e.getValue());
                         }
+                        nameToTag.put(ProxyConfig.AUTO_SELECT_NAME, ProxyConfig.AUTO_SELECT_TAG);
+                    } else if (requestedMode == ProxyState.Mode.DIRECT) {
+                        String bareDirect = ProxyConfig.buildRuntimeConfigWithPool(
+                                null, null, requestedMode.coreValue, clashSecret, rules, clashPort, dnsFilter);
+                        Libbox.checkConfig(bareDirect);
+                        config = bareDirect;
                     } else {
-                        config = baseConfig;
-                        if (chosenNode != null) {
-                            nameToTag.put(chosenNode.name, "proxy");
-                            keyToTag.put(chosenNode.uniqueKey(), "proxy");
-                        }
+                        throw poolError;
                     }
                 }
             } else {
-                Libbox.checkConfig(baseConfig);
-                config = baseConfig;
-                if (chosenNode != null) {
-                    nameToTag.put(chosenNode.name, "proxy");
-                    keyToTag.put(chosenNode.uniqueKey(), "proxy");
-                }
+                String bareDirect = ProxyConfig.buildRuntimeConfigWithPool(
+                        null, null, requestedMode.coreValue, clashSecret, rules, clashPort, dnsFilter);
+                Libbox.checkConfig(bareDirect);
+                config = bareDirect;
             }
         } catch (Exception | LinkageError error) {
             if (token != generation.get()) return;
@@ -446,12 +590,14 @@ public final class PocketVpnService extends VpnService {
             activeProxy = requestedProxy;
             activeProbeSession = keyToTag.isEmpty() && nameToTag.isEmpty()
                     ? null : new ProbeSession(clashPort, clashSecret, nameToTag, keyToTag);
+            unifiedCoreReady = useUnified;
             running = true;
             main.post(() -> {
                 if (token != generation.get()) return;
                 ProxyState.get().setError("");
                 ProxyState.get().setStatus(ProxyState.Status.CONNECTED);
                 updateNotification(true);
+                ProxyTileService.requestRefresh(PocketVpnService.this);
                 OutboundIpDetector.refresh();
                 scheduleRulesCheck();
             });
@@ -478,6 +624,9 @@ public final class PocketVpnService extends VpnService {
         options.setFixAndroidStack(true);
         options.setCommandServerSecret(UUID.randomUUID().toString());
         options.setLogMaxLines(50);
+        // 启用 libbox 软内存限制（128 MiB），防止高速下载时 Go 堆暴涨触发国产系统后台查杀
+        options.setOomKillerEnabled(true);
+        options.setOomMemoryLimit(128L * 1024L * 1024L);
         Libbox.setup(options);
         coreInitialized = true;
     }
@@ -486,11 +635,57 @@ public final class PocketVpnService extends VpnService {
         if (stopping || destroyed) throw new java.io.IOException("VPN start cancelled");
         if (prepare(this) != null) throw new SecurityException("VPN permission revoked");
         Builder builder = new Builder().setSession("拾用 · " + ProxyState.get().getMode().label).setMtu(options.getMTU());
+        boolean hasV4 = false;
         RoutePrefixIterator addresses = options.getInet4Address();
-        while (addresses.hasNext()) { RoutePrefix address = addresses.next(); builder.addAddress(address.address(), address.prefix()); }
+        while (addresses.hasNext()) {
+            RoutePrefix address = addresses.next();
+            builder.addAddress(address.address(), address.prefix());
+            hasV4 = true;
+        }
+        boolean hasV6 = false;
         addresses = options.getInet6Address();
-        while (addresses.hasNext()) { RoutePrefix address = addresses.next(); builder.addAddress(address.address(), address.prefix()); }
-        builder.addRoute("0.0.0.0", 0).addRoute("::", 0).addDnsServer("172.19.0.2");
+        while (addresses.hasNext()) {
+            RoutePrefix address = addresses.next();
+            builder.addAddress(address.address(), address.prefix());
+            hasV6 = true;
+        }
+        // 遵循 sing-box 计算好的排除局域网后的路由段，避免局域网与无效 IPv6 流量白绕 TUN
+        if (hasV4) {
+            boolean addedV4Route = false;
+            RoutePrefixIterator v4Routes = options.getInet4RouteRange();
+            if (v4Routes != null) {
+                while (v4Routes.hasNext()) {
+                    RoutePrefix route = v4Routes.next();
+                    builder.addRoute(route.address(), route.prefix());
+                    addedV4Route = true;
+                }
+            }
+            if (!addedV4Route) builder.addRoute("0.0.0.0", 0);
+        }
+        if (hasV6) {
+            boolean addedV6Route = false;
+            RoutePrefixIterator v6Routes = options.getInet6RouteRange();
+            if (v6Routes != null) {
+                while (v6Routes.hasNext()) {
+                    RoutePrefix route = v6Routes.next();
+                    builder.addRoute(route.address(), route.prefix());
+                    addedV6Route = true;
+                }
+            }
+            if (!addedV6Route) builder.addRoute("::", 0);
+        }
+        boolean addedDns = false;
+        StringIterator dnsServers = options.getDNSServerAddress();
+        if (dnsServers != null) {
+            while (dnsServers.hasNext()) {
+                String dnsAddr = dnsServers.next();
+                if (dnsAddr != null && !dnsAddr.isEmpty()) {
+                    builder.addDnsServer(dnsAddr);
+                    addedDns = true;
+                }
+            }
+        }
+        if (!addedDns) builder.addDnsServer("172.19.0.2");
         if (Build.VERSION.SDK_INT >= 29) builder.setMetered(false);
         // Core sockets use protect(fd); only user-selected packages bypass this TUN.
         ProxyBypass.apply(ProxyBypass.preferences(this), builder);
@@ -520,6 +715,7 @@ public final class PocketVpnService extends VpnService {
 
     private void startStatistics() {
         lastUpload = lastDownload = 0;
+        trafficAlerts.resetSession();
         CommandClientOptions options = new CommandClientOptions();
         options.addCommand(Libbox.CommandStatus);
         options.setStatusInterval(TimeUnit.SECONDS.toNanos(1));
@@ -530,6 +726,8 @@ public final class PocketVpnService extends VpnService {
                 long deltaUp = Math.max(0, up - lastUpload), deltaDown = Math.max(0, down - lastDownload);
                 lastUpload = up; lastDownload = down;
                 ProxyState.get().updateTraffic(status.getUplink(), status.getDownlink(), deltaUp, deltaDown);
+                // 复用既有每秒 1 次状态回调执行 O(1) 流量异常检测（零新增订阅、零新增线程）
+                trafficAlerts.onSample(getApplicationContext(), status.getUplink(), status.getDownlink(), up, down);
                 main.post(() -> updateNotification(false));
             }
             public void connected() { }
@@ -555,7 +753,9 @@ public final class PocketVpnService extends VpnService {
     }
     private void closeCore() {
         running = false;
+        unifiedCoreReady = false;
         activeProbeSession = null;
+        trafficAlerts.resetSession();
         lastNotificationText = "";
         lastNotificationAtMs = 0L;
         main.removeCallbacks(rulesCheck);
@@ -611,6 +811,7 @@ public final class PocketVpnService extends VpnService {
                     return;
                 }
                 if (serviceEpoch == SERVICE_EPOCH.get()) ProxyState.get().setStatus(ProxyState.Status.DISCONNECTED);
+                ProxyTileService.requestRefresh(PocketVpnService.this);
                 stopForeground(STOP_FOREGROUND_REMOVE);
                 // Without startId this could tear down a newer ACTION_START that arrived while the
                 // shutdown was in flight.

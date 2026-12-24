@@ -35,14 +35,36 @@ public final class RuntimeConfigExport {
         ProxyRules fallback = ProxyRules.fallback();
 
         Map<String, String> pool = Collections.singletonMap("cand_0", outbound);
+        Map<String, String> unifiedPool = new LinkedHashMap<>();
+        unifiedPool.put("node_0", outbound);
+        unifiedPool.put("node_1", outbound);
 
         write(output, "rule-srs.json", ProxyConfig.buildRuntimeConfig(outbound, "Rule", "s", builtInSrs));
         write(output, "rule-srs-pool.json", ProxyConfig.buildRuntimeConfigWithPool(outbound, pool, "Rule", "s", builtInSrs, 19091));
+        write(output, "unified-rule-srs.json", ProxyConfig.buildUnifiedRuntimeConfig(unifiedPool, "node_0", "Rule", "s", builtInSrs, 19092));
+        write(output, "unified-auto-srs.json", ProxyConfig.buildUnifiedRuntimeConfig(unifiedPool, ProxyConfig.AUTO_SELECT_TAG, "Global", "s", builtInSrs, 19093));
         write(output, "rule-fallback.json", ProxyConfig.buildRuntimeConfig(outbound, "Rule", "s", fallback));
         write(output, "rule-legacy.json", ProxyConfig.buildRuntimeConfig(outbound, "Rule", "s"));
         write(output, "global-srs.json", ProxyConfig.buildRuntimeConfig(outbound, "Global", "s", builtInSrs));
         write(output, "direct-srs.json", ProxyConfig.buildRuntimeConfig(null, "Direct", null, builtInSrs));
-        System.out.println("Exported 6 runtime configs (incl. .srs rule_set & pool) for schema validation");
+
+        // 本地 DNS 过滤与防追踪（基线 / 白名单 / 增强 .srs / 直连模式）
+        String sampleSrs = rulesDir.resolve("geosite-private.srs").toAbsolutePath().toString();
+        ProxyRules.DnsFilterOptions filterBase =
+                new ProxyRules.DnsFilterOptions(true, Collections.emptyList(), "");
+        ProxyRules.DnsFilterOptions filterWhitelist =
+                new ProxyRules.DnsFilterOptions(true, ProxyRules.normalizeWhitelist("https://www.google-analytics.com/x\n*.cnzz.com, bad domain!"), "");
+        ProxyRules.DnsFilterOptions filterFull =
+                new ProxyRules.DnsFilterOptions(true, ProxyRules.normalizeWhitelist("analytics.tiktok.com"), sampleSrs);
+        write(output, "unified-rule-dnsfilter-base.json",
+                ProxyConfig.buildUnifiedRuntimeConfig(unifiedPool, "node_0", "Rule", "s", builtInSrs, 19094, filterBase));
+        write(output, "unified-rule-dnsfilter-whitelist.json",
+                ProxyConfig.buildUnifiedRuntimeConfig(unifiedPool, "node_0", "Rule", "s", builtInSrs, 19095, filterWhitelist));
+        write(output, "unified-rule-dnsfilter-full.json",
+                ProxyConfig.buildUnifiedRuntimeConfig(unifiedPool, "node_0", "Rule", "s", builtInSrs, 19096, filterFull));
+        write(output, "direct-dnsfilter-full.json",
+                ProxyConfig.buildRuntimeConfigWithPool(null, null, "Direct", null, builtInSrs, 19097, filterFull));
+        System.out.println("Exported 12 runtime configs (incl. unified selector/urltest, .srs rule_set & DNS filter) for schema validation");
     }
 
     private static void write(Path output, String name, String config) throws Exception {

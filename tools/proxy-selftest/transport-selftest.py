@@ -92,6 +92,7 @@ public final class CloudTransportSelfTest {
     static String scenario="ok", location="";
     static byte[] body="{\"ok\":true}".getBytes(StandardCharsets.UTF_8);
     static final Map<String, byte[]> pathPayloads = new HashMap<>();
+    static final Map<String, byte[]> urlPayloads = new HashMap<>();
     static final String HUB="https://hub.example/api/check-update";
 
     static final class MemPrefs implements SharedPreferences {
@@ -127,7 +128,8 @@ public final class CloudTransportSelfTest {
         public InputStream getInputStream(){
             if(scenario.equals("partial-reset"))return new InputStream(){int n;
                 public int read()throws IOException{if(n++<5)return 'x';throw new SocketException("Connection reset");}};
-            byte[] mapped = pathPayloads.get(u.getPath());
+            byte[] mapped = urlPayloads.get(u.toString());
+            if (mapped == null) mapped = pathPayloads.get(u.getPath());
             return new ByteArrayInputStream(mapped != null ? mapped : body);
         }
     };}
@@ -137,7 +139,7 @@ public final class CloudTransportSelfTest {
         public NetworkCapabilities getNetworkCapabilities(Network n){return new NetworkCapabilities(n==physical);}
     };
 
-    static void reset(String s){scenario=s;location="";physicalCalls=activeCalls=0;pathPayloads.clear();body="{\"ok\":true}".getBytes(StandardCharsets.UTF_8);}
+    static void reset(String s){scenario=s;location="";physicalCalls=activeCalls=0;pathPayloads.clear();urlPayloads.clear();body="{\"ok\":true}".getBytes(StandardCharsets.UTF_8);}
     static void check(boolean value,String label){checks++;if(!value)throw new AssertionError(label);}
     interface Work{void run()throws Exception;}
     static void rejects(Work work,String label)throws Exception{try{work.run();throw new AssertionError(label);}catch(IOException expected){checks++;}}
@@ -236,6 +238,59 @@ public final class CloudTransportSelfTest {
         check(store.resetToBuiltIn(), "resetToBuiltIn() 成功");
         ProxyRules restored = store.load();
         check(restored.hasBinaryRuleSets() && restored.isBuiltIn(), "重置后恢复为随包内置 .srs 核心包");
+
+        // 6. 验证直连 MetaCubeX/meta-rules-dat@sing 拉取、去重与“上游观察”彻底移除
+        reset("ok");
+        prefs.edit().putString("rules_upstream_summary", "上游观察：FlClash v0.9.5").commit();
+        check(!store.statusLine().contains("上游观察") && !store.statusLine().contains("FlClash"),
+                "statusLine 不得再显示上游观察或 FlClash");
+
+        String newCommit = "1234567890abcdef1234567890abcdef12345678";
+        urlPayloads.put("https://github.com/MetaCubeX/meta-rules-dat.git/info/refs?service=git-upload-pack",
+                ("001e# service=git-upload-pack\n00000040" + newCommit + " refs/heads/sing\n").getBytes(StandardCharsets.UTF_8));
+        String[] rels = {
+            "geo/geosite/private.srs",
+            "geo/geosite/cn.srs",
+            "geo/geosite/geolocation-!cn.srs",
+            "geo/geoip/private.srs",
+            "geo/geoip/cn.srs"
+        };
+        for (int i = 0; i < srcFiles.length(); i++) {
+            JSONObject item = srcFiles.getJSONObject(i);
+            byte[] srsBytes = Files.readAllBytes(assetsRules.resolve(item.getString("file")));
+            urlPayloads.put("https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@" + newCommit + "/" + rels[i], srsBytes);
+        }
+        // 首次 commit 不同但 5 包哈希与随包一致时，自动判为一致且清空历史错误
+        store.recordFailure("云端暂不可达，继续使用原规则");
+        ProxyRulesStore.PendingSrsBundle directSame = store.downloadDirectMetaBundle();
+        check(directSame == null && store.getLastError().isEmpty(), "哈希一致时跳过重复写盘并清空失败状态");
+
+        // 构造一个 >= 10 条规则的合法 geosite-private 变更包，触发真实更新提交
+        ByteArrayOutputStream modPrivPayload = new ByteArrayOutputStream();
+        modPrivPayload.write(1); modPrivPayload.write(0); modPrivPayload.write(3); modPrivPayload.write(12);
+        for (int k = 0; k < 12; k++) {
+            byte[] kw = ("privk" + k).getBytes(StandardCharsets.UTF_8);
+            modPrivPayload.write(kw.length);
+            modPrivPayload.write(kw);
+        }
+        modPrivPayload.write(0xFF); modPrivPayload.write(0);
+        ByteArrayOutputStream modPrivSrs = new ByteArrayOutputStream();
+        modPrivSrs.write('S'); modPrivSrs.write('R'); modPrivSrs.write('S'); modPrivSrs.write(2);
+        try (java.util.zip.DeflaterOutputStream def = new java.util.zip.DeflaterOutputStream(modPrivSrs)) {
+            def.write(modPrivPayload.toByteArray());
+        }
+        urlPayloads.put("https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@" + newCommit + "/" + rels[0], modPrivSrs.toByteArray());
+
+        ProxyRulesStore.PendingSrsBundle directUpdated = store.downloadDirectMetaBundle();
+        check(directUpdated != null && newCommit.equals(directUpdated.sourceCommit), "直连镜像检测到新规则集并产出 PendingSrsBundle");
+        check(store.commitSrsBundle(directUpdated), "直连拉取的规则提交成功");
+        check(store.statusLine().contains("云端 Mihomo Geo") && !store.statusLine().contains("上游观察"),
+                "提交后状态为云端 Mihomo Geo 且无上游观察行");
+
+        // 相同 commit 再次检测应零文件下载短路返回 null
+        physicalCalls = activeCalls = 0;
+        check(store.downloadDirectMetaBundle() == null, "相同 commit 短路返回 null");
+        check(physicalCalls == 1 && activeCalls == 0, "仅探测 1 次 refs 即短路，零 .srs 下载");
     }
 
     public static void main(String[]args)throws Exception{

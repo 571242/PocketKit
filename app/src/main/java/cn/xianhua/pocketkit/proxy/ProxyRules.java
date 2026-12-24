@@ -46,6 +46,104 @@ public final class ProxyRules {
     public static final String TAG_GEOSITE_GEOLOCATION_NOT_CN = "geosite-geolocation-!cn";
     public static final String TAG_GEOIP_PRIVATE = "geoip-private";
     public static final String TAG_GEOIP_CN = "geoip-cn";
+    /** 可选的云端广告/追踪增强规则集 tag（不属于核心五包，不影响 {@link #CORE_TAGS}）。 */
+    public static final String TAG_GEOSITE_ADS = "geosite-category-ads-all";
+
+    /** 内置保守广告/追踪域名基线（不含深链/登录/CDN，避免误杀正常 App 功能）。 */
+    public static final List<String> DEFAULT_TRACKER_SUFFIXES = Collections.unmodifiableList(Arrays.asList(
+            "doubleclick.net",
+            "googlesyndication.com",
+            "googleadservices.com",
+            "google-analytics.com",
+            "adservice.google.com",
+            "app-measurement.com",
+            "scorecardresearch.com",
+            "taboola.com",
+            "outbrain.com",
+            "adnxs.com",
+            "criteo.com",
+            "criteo.net",
+            "pubmatic.com",
+            "moatads.com",
+            "ads.twitter.com",
+            "analytics.twitter.com",
+            "ads-api.tiktok.com",
+            "analytics.tiktok.com",
+            "cnzz.com",
+            "51.la",
+            "cpro.baidu.com",
+            "pos.baidu.com",
+            "hm.baidu.com",
+            "admaster.com.cn",
+            "miaozhen.com"));
+
+    /** 本地 DNS 过滤与防追踪运行时参数（纯值对象，无 Android/SnakeYAML 依赖）。 */
+    public static final class DnsFilterOptions {
+        public static final DnsFilterOptions DISABLED = new DnsFilterOptions(false, Collections.emptyList(), "");
+
+        public final boolean enabled;
+        public final List<String> whitelist;
+        /** 可选本地 {@code geosite-category-ads-all.srs} 文件路径；为空时仅启用内置基线域名列表。 */
+        public final String blockRuleSetPath;
+
+        public DnsFilterOptions(boolean enabled, List<String> whitelist, String blockRuleSetPath) {
+            this.enabled = enabled;
+            if (whitelist == null || whitelist.isEmpty()) {
+                this.whitelist = Collections.emptyList();
+            } else {
+                List<String> clean = new ArrayList<>();
+                for (String item : whitelist) {
+                    String norm = normalizeFilterDomain(item);
+                    if (!norm.isEmpty() && !clean.contains(norm)) clean.add(norm);
+                }
+                this.whitelist = Collections.unmodifiableList(clean);
+            }
+            this.blockRuleSetPath = blockRuleSetPath == null ? "" : blockRuleSetPath.trim();
+        }
+
+        public boolean hasRuleSet() {
+            return !blockRuleSetPath.isEmpty();
+        }
+    }
+
+    /** 将用户输入的多行/逗号分隔白名单规范化为安全域名后缀列表（剔除协议头、路径、非法字符与空白）。 */
+    public static List<String> normalizeWhitelist(String raw) {
+        if (raw == null || raw.trim().isEmpty()) return Collections.emptyList();
+        List<String> out = new ArrayList<>();
+        for (String token : raw.split("[\\s,;，；]+")) {
+            String domain = normalizeFilterDomain(token);
+            if (!domain.isEmpty() && !out.contains(domain)) {
+                out.add(domain);
+            }
+        }
+        return out;
+    }
+
+    private static String normalizeFilterDomain(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim().toLowerCase(Locale.ROOT);
+        if (s.isEmpty()) return "";
+        int scheme = s.indexOf("://");
+        if (scheme >= 0) s = s.substring(scheme + 3);
+        int slash = s.indexOf('/');
+        if (slash >= 0) s = s.substring(0, slash);
+        int q = s.indexOf('?');
+        if (q >= 0) s = s.substring(0, q);
+        int hash = s.indexOf('#');
+        if (hash >= 0) s = s.substring(0, hash);
+        int colon = s.indexOf(':');
+        if (colon >= 0) s = s.substring(0, colon);
+        while (s.startsWith(".") || s.startsWith("*")) s = s.substring(1);
+        while (s.endsWith(".")) s = s.substring(0, s.length() - 1);
+        if (s.isEmpty() || s.length() > 253 || s.indexOf('.') < 0) return "";
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            boolean ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '.';
+            if (!ok) return "";
+        }
+        if (s.contains("..") || s.startsWith("-") || s.endsWith("-")) return "";
+        return s;
+    }
 
     public static final List<String> CORE_TAGS = Collections.unmodifiableList(Arrays.asList(
             TAG_GEOSITE_PRIVATE,
@@ -506,9 +604,12 @@ public final class ProxyRules {
 
         public String dnsLabel() {
             if (dns.isEmpty()) return "无需解析（目标已是 IP）";
+            if ("fakeip-dns".equals(dns)) {
+                return "fakeip-dns · 198.18.0.0/15（本地 0ms 秒回，远端节点解析）";
+            }
             return "proxy-dns".equals(dns)
                     ? "proxy-dns · 1.1.1.1（DoH HTTPS，经代理）"
-                    : "direct-dns · 223.5.5.5（UDP，直连）";
+                    : "direct-dns · 223.5.5.5（DoH HTTPS，直连）";
         }
     }
 
@@ -643,8 +744,8 @@ public final class ProxyRules {
             }
         }
 
-        String dns = isIp ? "" : (domainSide == null ? "proxy-dns" : domainSide + "-dns");
-        steps.add("① 嗅探协议，劫持 DNS 请求（" + (isIp ? "目标为 IP，无需解析" : "DNS 走 " + dns) + "）");
+        String dns = isIp ? "" : ("direct".equals(domainSide) ? "direct-dns" : "fakeip-dns");
+        steps.add("① 嗅探协议，劫持 DNS（" + (isIp ? "目标为 IP，无需解析" : "DNS 走 " + dns) + "），本地拦截 QUIC");
 
         if (resolved != null) {
             boolean sysPriv = isPrivate(resolved);
@@ -674,8 +775,8 @@ public final class ProxyRules {
             return new Decision(host, isIp, "proxy", dns, "兜底规则 final（代理）", false, steps);
         }
         if (resolved == null) {
-            steps.add("④ 执行 action: resolve（direct-dns, ipv4_only）并匹配 geoip-cn：落入则直连，否则 final = proxy");
-            return new Decision(host, false, "proxy", dns, "待定：取决于解析 IP 是否落入 geoip-cn 网段", true, steps);
+            steps.add("④ 未命中域名规则且无 IP 字面量 → 跳过国内 DNS 阻塞解析，直接 final = proxy（远端解析）");
+            return new Decision(host, false, "proxy", dns, "兜底规则 final（代理 · Fake-IP 远端解析）", false, steps);
         }
         String ipHit = cnIp.explainIpMatch(resolved);
         if (ipHit != null) {

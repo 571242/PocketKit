@@ -53,7 +53,7 @@ public final class ProxyProfileManager {
     private static final int READ_TIMEOUT_MS = 15000;
     private static final int MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
     private static final String USER_AGENT = "clash.meta/1.19.0 sing-box/1.14.3";
-    private static final String[] SUBSCRIPTION_AGENTS = {"sing-box/1.14.3", "Clash.Meta/1.19.0"};
+    private static final String[] SUBSCRIPTION_AGENTS = {"Clash.Meta/1.19.0", "sing-box/1.14.3"};
 
     public static final class Subscription {
         public static final String LOCAL_URL_PREFIX = "local://";
@@ -438,6 +438,15 @@ public final class ProxyProfileManager {
     public Node resolveSelectedNode(String selectedName) {
         String wanted = selectedName == null ? "" : selectedName.trim();
         if (wanted.isEmpty()) return null;
+        if (ProxyConfig.AUTO_SELECT_NAME.equals(wanted)) {
+            for (Node n : getEnabledNodes()) {
+                if (n != null && n.usable()) return n;
+            }
+            for (Node n : getNodes()) {
+                if (n != null && n.usable()) return n;
+            }
+            return null;
+        }
         String rememberedKey = getRememberedNodeKey();
         List<Node> pool = getNodes();
         if (!rememberedKey.isEmpty()) {

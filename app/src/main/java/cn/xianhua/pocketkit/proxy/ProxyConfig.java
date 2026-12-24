@@ -29,6 +29,21 @@ import org.yaml.snakeyaml.constructor.SafeConstructor;
  * Unsupported options are rejected with a readable reason instead of being silently dropped.
  */
 public final class ProxyConfig {
+    /** 自动选优（sing-box 原生 urltest）出站标签与 UI 展示名。 */
+    public static final String AUTO_SELECT_TAG = "auto";
+    public static final String AUTO_SELECT_NAME = "自动选优";
+
+    /** 不适合返回 Fake-IP 的局域网、时间同步与连通性探测后缀，统一走直连真实解析。 */
+    private static final List<Object> FAKEIP_BYPASS_SUFFIXES = Collections.unmodifiableList(Arrays.asList(
+            ".lan", ".local", ".ntp.org",
+            "time.apple.com", "time.windows.com", "time.cloudflare.com",
+            "msftconnecttest.com", "msftncsi.com", "captive.apple.com"));
+
+    /** TUN 排除的局域网/保留段（特意保留 172.16.0.0/12 不排除，避免误绕过 172.19.0.1/30 与 172.19.0.2 TUN DNS）。 */
+    private static final List<Object> TUN_ROUTE_EXCLUDE_IPV4 = Collections.unmodifiableList(Arrays.asList(
+            "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8",
+            "169.254.0.0/16", "192.168.0.0/16", "224.0.0.0/4", "255.255.255.255/32"));
+
     /** Types we can translate to a complete sing-box outbound. */
     private static final Set<String> TYPES =
             new HashSet<>(Arrays.asList("vless", "vmess", "trojan", "shadowsocks", "hysteria2"));
@@ -134,9 +149,17 @@ public final class ProxyConfig {
             }
             if ("shadowsocks".equals(type)) require(str(proxy.get("method")), "缺少加密方式");
             Map<String, Object> outbound = new LinkedHashMap<>();
+            boolean visionVless = "vless".equals(type) && "xtls-rprx-vision".equals(str(proxy.get("flow")));
             for (Map.Entry<?, ?> field : proxy.entrySet()) {
                 if (!(field.getKey() instanceof String)) throw new Reject("出站字段名无效");
-                if (!"tag".equals(field.getKey())) outbound.put((String) field.getKey(), field.getValue());
+                String key = (String) field.getKey();
+                if ("tag".equals(key)) continue;
+                // XTLS-Vision 与 sing-mux 冲突会导致频繁 EOF 断流，导入时主动剥离 multiplex
+                if (visionVless && "multiplex".equals(key)) continue;
+                outbound.put(key, field.getValue());
+            }
+            if ("vless".equals(type) && !outbound.containsKey("packet_encoding")) {
+                outbound.put("packet_encoding", "xudp");
             }
             return new Entry(name, type, server, port, json(outbound), null);
         } catch (Reject | RuntimeException error) {
@@ -274,55 +297,186 @@ public final class ProxyConfig {
      */
     public static String buildRuntimeConfigWithPool(String outboundJson, Map<String, String> extraOutbounds,
                                                     String mode, String secret, ProxyRules rules, int clashApiPort) {
+        return buildRuntimeConfigInternal(outboundJson, extraOutbounds, null, false, mode, secret, rules, clashApiPort,
+                ProxyRules.DnsFilterOptions.DISABLED);
+    }
+
+    /** 构建带可选本地 DNS 过滤与防追踪参数的运行时配置（兼容单节点/直连模式）。 */
+    public static String buildRuntimeConfigWithPool(String outboundJson, Map<String, String> extraOutbounds,
+                                                    String mode, String secret, ProxyRules rules, int clashApiPort,
+                                                    ProxyRules.DnsFilterOptions dnsFilter) {
+        return buildRuntimeConfigInternal(outboundJson, extraOutbounds, null, false, mode, secret, rules, clashApiPort,
+                dnsFilter == null ? ProxyRules.DnsFilterOptions.DISABLED : dnsFilter);
+    }
+
+    /**
+     * 构建面向毫秒级热切换的统一运行时配置：将全部可用节点注册为独立出站，挂载 {@code selector("proxy")}
+     * 与原生 {@code urltest("auto")} 自动故障切换组，并通过 {@code clash_mode} 实现规则/全局/直连无感瞬切。
+     *
+     * @param nodeOutbounds tag -> outbound JSON 有序映射（至少 1 个可用节点）
+     * @param selectedTag   初始选中的节点 tag 或 {@link #AUTO_SELECT_TAG}
+     */
+    public static String buildUnifiedRuntimeConfig(Map<String, String> nodeOutbounds, String selectedTag,
+                                                   String mode, String secret, ProxyRules rules, int clashApiPort) {
+        return buildUnifiedRuntimeConfig(nodeOutbounds, selectedTag, mode, secret, rules, clashApiPort,
+                ProxyRules.DnsFilterOptions.DISABLED);
+    }
+
+    /** 构建带可选本地 DNS 过滤与防追踪参数的统一热切换运行时配置。 */
+    public static String buildUnifiedRuntimeConfig(Map<String, String> nodeOutbounds, String selectedTag,
+                                                   String mode, String secret, ProxyRules rules, int clashApiPort,
+                                                   ProxyRules.DnsFilterOptions dnsFilter) {
+        if (nodeOutbounds == null || nodeOutbounds.isEmpty()) {
+            throw new IllegalArgumentException("统一运行时配置至少需要一个有效节点");
+        }
+        return buildRuntimeConfigInternal(null, nodeOutbounds, selectedTag, true, mode, secret, rules, clashApiPort,
+                dnsFilter == null ? ProxyRules.DnsFilterOptions.DISABLED : dnsFilter);
+    }
+
+    private static String canonicalClashMode(String mode) {
         String normalized = mode == null ? "" : mode.trim();
-        boolean direct = "direct".equalsIgnoreCase(normalized);
-        boolean global = "global".equalsIgnoreCase(normalized);
-        String finalOut = direct ? "direct" : "proxy";
+        if ("direct".equalsIgnoreCase(normalized)) return "Direct";
+        if ("global".equalsIgnoreCase(normalized)) return "Global";
+        return "Rule";
+    }
+
+    private static String buildRuntimeConfigInternal(String outboundJson, Map<String, String> extraOutbounds,
+                                                     String selectedTag, boolean unifiedSelector,
+                                                     String mode, String secret, ProxyRules rules, int clashApiPort,
+                                                     ProxyRules.DnsFilterOptions dnsFilter) {
+        ProxyRules.DnsFilterOptions filter = dnsFilter == null ? ProxyRules.DnsFilterOptions.DISABLED : dnsFilter;
+        boolean filterEnabled = filter.enabled;
+        boolean filterHasRuleSet = filterEnabled && filter.hasRuleSet();
+        String canonicalMode = canonicalClashMode(mode);
+        boolean directOnly = !unifiedSelector && "Direct".equals(canonicalMode);
+        boolean globalOnly = !unifiedSelector && "Global".equals(canonicalMode);
+        String finalOut = directOnly ? "direct" : "proxy";
         int apiPort = (clashApiPort > 0 && clashApiPort <= 65535) ? clashApiPort : 9090;
 
         List<Object> outbounds = new ArrayList<>();
         outbounds.add(map("type", "direct", "tag", "direct"));
-        if (!direct) {
-            if (outboundJson == null || outboundJson.trim().isEmpty()) {
-                throw new IllegalArgumentException("当前模式需要有效节点，但未提供 outbound 配置");
+        if (unifiedSelector) {
+            List<Map<String, Object>> validNodes = new ArrayList<>();
+            List<Object> validNodeTags = new ArrayList<>();
+            if (extraOutbounds != null) {
+                for (Map.Entry<String, String> item : extraOutbounds.entrySet()) {
+                    String tag = item.getKey();
+                    String raw = item.getValue();
+                    if (tag == null || tag.isEmpty() || "direct".equals(tag)
+                            || "proxy".equals(tag) || AUTO_SELECT_TAG.equals(tag)) continue;
+                    if (raw == null || raw.trim().isEmpty()) continue;
+                    try {
+                        Map<String, Object> candidate = new LinkedHashMap<>(readFlatJson(raw));
+                        candidate.put("tag", tag);
+                        validNodes.add(candidate);
+                        validNodeTags.add(tag);
+                    } catch (RuntimeException ignored) {
+                        // 单个坏候选节点绝不能阻断主隧道启动
+                    }
+                }
             }
-            Map<String, Object> proxy = new LinkedHashMap<>(readFlatJson(outboundJson));
-            proxy.put("tag", "proxy");
-            outbounds.add(proxy);
-        }
-        if (extraOutbounds != null && !extraOutbounds.isEmpty()) {
-            for (Map.Entry<String, String> item : extraOutbounds.entrySet()) {
-                String tag = item.getKey();
-                String raw = item.getValue();
-                if (tag == null || tag.isEmpty() || "direct".equals(tag) || "proxy".equals(tag)) continue;
-                if (raw == null || raw.trim().isEmpty()) continue;
-                try {
-                    Map<String, Object> candidate = new LinkedHashMap<>(readFlatJson(raw));
-                    candidate.put("tag", tag);
-                    outbounds.add(candidate);
-                } catch (RuntimeException ignored) {
-                    // 单个坏候选节点绝不能阻断主隧道启动
+            if (validNodes.isEmpty()) {
+                throw new IllegalArgumentException("当前模式需要有效节点，但未提供可用 outbound 配置");
+            }
+            List<Object> selectorMembers = new ArrayList<>(validNodeTags.size() + 1);
+            selectorMembers.add(AUTO_SELECT_TAG);
+            selectorMembers.addAll(validNodeTags);
+
+            String defaultChoice = AUTO_SELECT_TAG.equals(selectedTag)
+                    ? AUTO_SELECT_TAG
+                    : (selectedTag != null && validNodeTags.contains(selectedTag)
+                            ? selectedTag : String.valueOf(validNodeTags.get(0)));
+
+            Map<String, Object> selector = new LinkedHashMap<>();
+            selector.put("type", "selector");
+            selector.put("tag", "proxy");
+            selector.put("outbounds", selectorMembers);
+            selector.put("default", defaultChoice);
+            // 手动切节点时仅打断旧代理连接，国内直连完全不受影响
+            selector.put("interrupt_exist_connections", true);
+            outbounds.add(selector);
+
+            Map<String, Object> urltest = new LinkedHashMap<>();
+            urltest.put("type", "urltest");
+            urltest.put("tag", AUTO_SELECT_TAG);
+            urltest.put("outbounds", validNodeTags);
+            urltest.put("url", "http://www.gstatic.com/generate_204");
+            urltest.put("interval", "5m");
+            urltest.put("tolerance", 50);
+            urltest.put("interrupt_exist_connections", false);
+            outbounds.add(urltest);
+
+            outbounds.addAll(validNodes);
+        } else {
+            if (!directOnly) {
+                if (outboundJson == null || outboundJson.trim().isEmpty()) {
+                    throw new IllegalArgumentException("当前模式需要有效节点，但未提供 outbound 配置");
+                }
+                Map<String, Object> proxy = new LinkedHashMap<>(readFlatJson(outboundJson));
+                proxy.put("tag", "proxy");
+                outbounds.add(proxy);
+            }
+            if (extraOutbounds != null && !extraOutbounds.isEmpty()) {
+                for (Map.Entry<String, String> item : extraOutbounds.entrySet()) {
+                    String tag = item.getKey();
+                    String raw = item.getValue();
+                    if (tag == null || tag.isEmpty() || "direct".equals(tag) || "proxy".equals(tag)) continue;
+                    if (raw == null || raw.trim().isEmpty()) continue;
+                    try {
+                        Map<String, Object> candidate = new LinkedHashMap<>(readFlatJson(raw));
+                        candidate.put("tag", tag);
+                        outbounds.add(candidate);
+                    } catch (RuntimeException ignored) {
+                        // 单个坏候选节点绝不能阻断主隧道启动
+                    }
                 }
             }
         }
 
         List<Object> servers = new ArrayList<>();
-        if (!direct) {
+        if (!directOnly) {
             servers.add(dnsServer("proxy-dns", "1.1.1.1", "proxy"));
         }
         servers.add(dnsServer("direct-dns", "223.5.5.5", "direct"));
+        if (!directOnly) {
+            Map<String, Object> fakeip = new LinkedHashMap<>();
+            fakeip.put("type", "fakeip");
+            fakeip.put("tag", "fakeip-dns");
+            fakeip.put("inet4_range", "198.18.0.0/15");
+            servers.add(fakeip);
+        }
 
-        boolean binaryRules = !direct && !global && rules != null && rules.hasBinaryRuleSets();
-        boolean legacyRules = !direct && !global && rules != null && !binaryRules;
+        boolean attachSplitRules = !directOnly && !globalOnly;
+        boolean binaryRules = attachSplitRules && rules != null && rules.hasBinaryRuleSets();
+        boolean legacyRules = attachSplitRules && rules != null && !binaryRules;
         List<Object> routeSuffixRules = new ArrayList<>();
         List<Object> dnsSuffixRules = new ArrayList<>();
         if (legacyRules) addSuffixRules(routeSuffixRules, dnsSuffixRules, rules);
         List<Object> routeRuleSets = new ArrayList<>();
+        if (filterHasRuleSet) {
+            routeRuleSets.add(map(
+                    "type", "local",
+                    "tag", ProxyRules.TAG_GEOSITE_ADS,
+                    "format", "binary",
+                    "path", filter.blockRuleSetPath));
+        }
         List<Object> routeRules = new ArrayList<>();
         routeRules.add(map("action", "sniff"));
         routeRules.add(map("protocol", "dns", "action", "hijack-dns"));
-        if (!direct) {
+        if (filterEnabled) {
+            // 路由层兜底拦截广告/追踪域名的直连或 SNI 流量；白名单通过 logical invert 跳过
+            routeRules.add(buildFilterRejectRule(filter));
+        }
+        if (!directOnly) {
+            // 客户端本地 0ms 拦截 QUIC，促使 Chrome / Google Play / YouTube 瞬间回退 TCP，避免跨国 UDP 抖动与白跑 RTT
+            routeRules.add(map("protocol", "quic", "action", "reject"));
+            if (unifiedSelector) {
+                routeRules.add(map("clash_mode", "Direct", "action", "route", "outbound", "direct"));
+            }
             routeRules.add(map("ip_is_private", true, "action", "route", "outbound", "direct"));
+            if (unifiedSelector) {
+                routeRules.add(map("clash_mode", "Global", "action", "route", "outbound", "proxy"));
+            }
             if (binaryRules) {
                 Map<String, String> paths = rules.ruleSetPaths();
                 for (Map.Entry<String, String> entry : paths.entrySet()) {
@@ -345,8 +499,7 @@ public final class ProxyConfig {
                     routeRules.add(map("rule_set", list(ProxyRules.TAG_GEOSITE_GEOLOCATION_NOT_CN), "action", "route", "outbound", "proxy"));
                 }
                 if (paths.containsKey(ProxyRules.TAG_GEOIP_CN)) {
-                    // 纯域名连接在匹配 CN IP 规则集前先走国内 DNS 解析，避免国外域名落入未解析空白
-                    routeRules.add(map("action", "resolve", "server", "direct-dns", "strategy", "ipv4_only"));
+                    // 仅直接匹配 IP 字面量，不再对未知海外域名强行同步查国内 DNS，彻底消除解析阻塞与 DNS 污染拖慢
                     routeRules.add(map("rule_set", list(ProxyRules.TAG_GEOIP_CN), "action", "route", "outbound", "direct"));
                 }
             } else if (legacyRules) {
@@ -356,12 +509,10 @@ public final class ProxyConfig {
                 addDomainRule(routeRules, rules.directDomain, Collections.emptyList(), "direct");
                 routeRules.addAll(routeSuffixRules);
                 if (!rules.directCidr.isEmpty()) {
-                    // Domain-only connections need an IP for CN fallback, after explicit domain policy.
-                    routeRules.add(map("action", "resolve", "server", "direct-dns", "strategy", "ipv4_only"));
                     routeRules.add(map("ip_cidr", new ArrayList<Object>(rules.directCidr),
                             "action", "route", "outbound", "direct"));
                 }
-            } else if (!global) {
+            } else if (!globalOnly) {
                 // No cloud rules yet: keep the original .cn-only split.
                 routeRules.add(map("domain_suffix", list(".cn"), "action", "route", "outbound", "direct"));
             }
@@ -370,11 +521,14 @@ public final class ProxyConfig {
         Map<String, Object> tun = new LinkedHashMap<>();
         tun.put("type", "tun");
         tun.put("tag", "tun-in");
-        tun.put("address", list("172.19.0.1/30", "fdfe:dcba:9876::1/126"));
-        tun.put("mtu", 1500);
+        // 默认仅开启 IPv4 TUN，规避无 IPv6 出口时的 Happy Eyeballs 黑洞等待
+        tun.put("address", list("172.19.0.1/30"));
+        // Android 本地 TUN 通道采用 9000 MTU（SFA 默认值），大幅降低大文件下载时的内核态/用户态拷贝次数
+        tun.put("mtu", 9000);
         tun.put("stack", "mixed");
         tun.put("auto_route", true);
         tun.put("strict_route", false);
+        tun.put("route_exclude_address", new ArrayList<>(TUN_ROUTE_EXCLUDE_IPV4));
 
         Map<String, Object> mixed = new LinkedHashMap<>();
         mixed.put("type", "mixed");
@@ -392,36 +546,75 @@ public final class ProxyConfig {
 
         Map<String, Object> dns = new LinkedHashMap<>();
         dns.put("servers", servers);
-        dns.put("final", direct ? "direct-dns" : "proxy-dns");
+        dns.put("final", directOnly ? "direct-dns" : "proxy-dns");
         // Some node exits return AAAA records but cannot complete IPv6 TLS; preference is not a filter.
-        dns.put("strategy", direct ? "prefer_ipv4" : "ipv4_only");
-        if (binaryRules) {
-            // sing-box 1.14 禁止普通 dns.rules 直接引用纯 IP 规则集（geoip-*），仅引用 geosite-*
-            Map<String, String> paths = rules.ruleSetPaths();
+        dns.put("strategy", directOnly ? "prefer_ipv4" : "ipv4_only");
+        if (!directOnly) {
             List<Object> dnsRules = new ArrayList<>();
-            if (paths.containsKey(ProxyRules.TAG_GEOSITE_PRIVATE)) {
-                dnsRules.add(map("rule_set", list(ProxyRules.TAG_GEOSITE_PRIVATE), "action", "route", "server", "direct-dns"));
+            // 局域网/NTP/连通性检测始终走直连真实解析，避免误伤系统联网探测
+            dnsRules.add(map("domain_suffix", new ArrayList<>(FAKEIP_BYPASS_SUFFIXES),
+                    "action", "route", "server", "direct-dns"));
+            if (filterEnabled) {
+                // 必须在 fakeip-dns 和 clash_mode Direct/Global 之前拦截，避免广告域名被 Fake-IP 秒回或漏拦
+                dnsRules.add(buildFilterRejectRule(filter));
             }
-            if (paths.containsKey(ProxyRules.TAG_GEOSITE_CN)) {
-                dnsRules.add(map("rule_set", list(ProxyRules.TAG_GEOSITE_CN), "action", "route", "server", "direct-dns"));
+            if (unifiedSelector) {
+                dnsRules.add(map("clash_mode", "Direct", "action", "route", "server", "direct-dns"));
             }
-            if (paths.containsKey(ProxyRules.TAG_GEOSITE_GEOLOCATION_NOT_CN)) {
-                dnsRules.add(map("rule_set", list(ProxyRules.TAG_GEOSITE_GEOLOCATION_NOT_CN), "action", "route", "server", "proxy-dns"));
+            if (binaryRules) {
+                Map<String, String> paths = rules.ruleSetPaths();
+                if (paths.containsKey(ProxyRules.TAG_GEOSITE_PRIVATE)) {
+                    dnsRules.add(map("rule_set", list(ProxyRules.TAG_GEOSITE_PRIVATE), "action", "route", "server", "direct-dns"));
+                }
+                if (unifiedSelector) {
+                    dnsRules.add(map("clash_mode", "Global", "query_type", list("A", "AAAA"),
+                            "action", "route", "server", "fakeip-dns"));
+                }
+                if (paths.containsKey(ProxyRules.TAG_GEOSITE_CN)) {
+                    dnsRules.add(map("rule_set", list(ProxyRules.TAG_GEOSITE_CN), "action", "route", "server", "direct-dns"));
+                }
+            } else if (legacyRules) {
+                if (unifiedSelector) {
+                    dnsRules.add(map("clash_mode", "Global", "query_type", list("A", "AAAA"),
+                            "action", "route", "server", "fakeip-dns"));
+                }
+                addDnsRule(dnsRules, rules.proxyDomain, Collections.emptyList(), "proxy-dns");
+                addDnsRule(dnsRules, rules.directDomain, Collections.emptyList(), "direct-dns");
+                dnsRules.addAll(dnsSuffixRules);
+            } else if (!globalOnly) {
+                if (unifiedSelector) {
+                    dnsRules.add(map("clash_mode", "Global", "query_type", list("A", "AAAA"),
+                            "action", "route", "server", "fakeip-dns"));
+                }
+                dnsRules.add(map("domain_suffix", list(".cn"), "action", "route", "server", "direct-dns"));
             }
-            if (!dnsRules.isEmpty()) dns.put("rules", dnsRules);
-        } else if (legacyRules) {
+            // 所有海外/未知域名的 A/AAAA 查询直接由本地 Fake-IP 0ms 秒回，省去整轮跨国 DNS RTT；非 A/AAAA 回退 proxy-dns
+            dnsRules.add(map("query_type", list("A", "AAAA"), "action", "route", "server", "fakeip-dns"));
+            dns.put("rules", dnsRules);
+        } else if (filterEnabled) {
+            // 纯直连模式下仍支持本地 DNS 防追踪与广告拦截
             List<Object> dnsRules = new ArrayList<>();
-            addDnsRule(dnsRules, rules.proxyDomain, Collections.emptyList(), "proxy-dns");
-            addDnsRule(dnsRules, rules.directDomain, Collections.emptyList(), "direct-dns");
-            dnsRules.addAll(dnsSuffixRules);
-            if (!dnsRules.isEmpty()) dns.put("rules", dnsRules);
-        } else if (!direct && !global) {
-            dns.put("rules", list(map("domain_suffix", list(".cn"), "action", "route", "server", "direct-dns")));
+            dnsRules.add(map("domain_suffix", new ArrayList<>(FAKEIP_BYPASS_SUFFIXES),
+                    "action", "route", "server", "direct-dns"));
+            dnsRules.add(buildFilterRejectRule(filter));
+            dns.put("rules", dnsRules);
         }
 
         Map<String, Object> clashApi = new LinkedHashMap<>();
         clashApi.put("external_controller", "127.0.0.1:" + apiPort);
         clashApi.put("secret", secret == null ? "" : secret);
+        clashApi.put("default_mode", canonicalMode);
+
+        Map<String, Object> cacheFile = new LinkedHashMap<>();
+        cacheFile.put("enabled", true);
+        cacheFile.put("path", "cache.db");
+        if (!directOnly) {
+            cacheFile.put("store_fakeip", true);
+        }
+
+        Map<String, Object> experimental = new LinkedHashMap<>();
+        experimental.put("cache_file", cacheFile);
+        experimental.put("clash_api", clashApi);
 
         Map<String, Object> root = new LinkedHashMap<>();
         root.put("log", map("level", "warn", "timestamp", true));
@@ -429,7 +622,7 @@ public final class ProxyConfig {
         root.put("inbounds", list(tun, mixed));
         root.put("outbounds", outbounds);
         root.put("route", route);
-        root.put("experimental", map("clash_api", clashApi));
+        root.put("experimental", experimental);
         return json(root);
     }
 
@@ -453,7 +646,7 @@ public final class ProxyConfig {
             }
         }
         Map<String, Object> dns = new LinkedHashMap<>();
-        dns.put("servers", list(dnsServer("direct-dns", "223.5.5.5", "direct")));
+        dns.put("servers", list(map("type", "udp", "tag", "direct-dns", "server", "223.5.5.5")));
         dns.put("final", "direct-dns");
         dns.put("strategy", "prefer_ipv4");
 
@@ -514,10 +707,41 @@ public final class ProxyConfig {
         }
     }
 
+    private static Map<String, Object> buildFilterRejectRule(ProxyRules.DnsFilterOptions filter) {
+        Map<String, Object> match;
+        List<Object> suffixes = new ArrayList<>(ProxyRules.DEFAULT_TRACKER_SUFFIXES);
+        if (filter.hasRuleSet()) {
+            match = new LinkedHashMap<>();
+            match.put("type", "logical");
+            match.put("mode", "or");
+            match.put("rules", list(
+                    map("domain_suffix", suffixes),
+                    map("rule_set", list(ProxyRules.TAG_GEOSITE_ADS))));
+        } else {
+            match = map("domain_suffix", suffixes);
+        }
+        Map<String, Object> rule;
+        if (!filter.whitelist.isEmpty()) {
+            // 白名单用 logical AND + invert 跳过拦截，让放行域名无缝继续走原有规则/全局/直连分流
+            rule = new LinkedHashMap<>();
+            rule.put("type", "logical");
+            rule.put("mode", "and");
+            rule.put("rules", list(
+                    match,
+                    map("domain_suffix", new ArrayList<Object>(filter.whitelist), "invert", true)));
+        } else {
+            rule = match;
+        }
+        // no_drop: 立即返回 REFUSED/RST，防止部分 App 等待 DNS 超时卡死并反复重试耗电
+        rule.put("action", "reject");
+        rule.put("no_drop", true);
+        return rule;
+    }
+
     private static Map<String, Object> dnsServer(String tag, String address, String detour) {
         Map<String, Object> server = new LinkedHashMap<>();
-        // 代理 DNS 采用 IP 直连 DoH 加密查询（type=https），规避 DNS 污染与域名解析回环
-        server.put("type", "proxy".equals(detour) ? "https" : "udp");
+        // 直连与代理 DNS 均采用 IP 直连 DoH 加密查询（type=https），规避移动网络 UDP 丢包与 DNS 劫持
+        server.put("type", "https");
         server.put("tag", tag);
         server.put("server", address);
         // A bare direct outbound cannot be used as a DNS detour in sing-box 1.14.
@@ -811,6 +1035,7 @@ public final class ProxyConfig {
             case "vless":
                 require(s.uuid, "缺少 uuid");
                 out.put("uuid", s.uuid);
+                out.put("packet_encoding", "xudp");
                 if (s.flow != null && !s.flow.isEmpty()) {
                     if (!"xtls-rprx-vision".equals(s.flow)) throw new Reject("不支持的 VLESS flow: " + s.flow);
                     out.put("flow", s.flow);

@@ -29,7 +29,6 @@ public final class ProxyRulesSelfTest {
         hashesAndVerifiesFiles();
         writesAtomically();
         validatesRulesUrlAndSrsUrl();
-        upstreamStatus();
         suffixPriorityLegacy();
         ruleModeOrderingLegacy();
         globalAndDirectIgnoreRules();
@@ -98,11 +97,11 @@ public final class ProxyRulesSelfTest {
 
         ProxyRules.Decision baidu = ProxyRules.simulate(builtIn, "https://www.baidu.com/s?wd=1", "Rule");
         check(!baidu.proxied() && baidu.rule.contains("geosite-cn"), "baidu.com 命中 geosite-cn 直连");
-        check(baidu.dnsLabel().contains("223.5.5.5（UDP，直连）"), "直连域名 DNS 标签反映 UDP 直连");
+        check(baidu.dnsLabel().contains("223.5.5.5（DoH HTTPS，直连）"), "直连域名 DNS 标签反映 DoH HTTPS 直连");
 
         ProxyRules.Decision google = ProxyRules.simulate(builtIn, "www.google.com", "Rule");
         check(google.proxied() && google.rule.contains("geosite-geolocation-!cn"), "google.com 命中 !cn 代理");
-        check(google.dnsLabel().contains("1.1.1.1（DoH HTTPS，经代理）"), "代理域名 DNS 标签反映 DoH HTTPS");
+        check(google.dnsLabel().contains("fakeip-dns"), "代理域名 DNS 标签反映 Fake-IP 秒回");
 
         ProxyRules.Decision cnIp = ProxyRules.simulate(builtIn, "1.2.4.8", "Rule");
         check(!cnIp.proxied() && cnIp.rule.contains("geoip-cn"), "CN IPv4 1.2.4.8 命中 geoip-cn 直连");
@@ -115,7 +114,7 @@ public final class ProxyRulesSelfTest {
                 "RFC6761 保留后缀 .example 命中 geosite-private 直连");
 
         ProxyRules.Decision unknownNeedResolve = ProxyRules.simulate(builtIn, "not-in-any-list.zztest", "Rule");
-        check(unknownNeedResolve.needsResolve && unknownNeedResolve.proxied(), "未命中域名且无解析 IP 时标记待定并默认代理");
+        check(!unknownNeedResolve.needsResolve && unknownNeedResolve.proxied(), "未命中域名跳过国内 DNS 阻塞，直接 Fake-IP 代理");
 
         ProxyRules.Decision unknownWithCnIp = ProxyRules.simulate(builtIn, "not-in-any-list.zztest", "Rule", "223.5.5.5");
         check(!unknownWithCnIp.proxied() && unknownWithCnIp.rule.contains("geoip-cn"), "未知域名解析出 CN IP 后回退直连");
@@ -362,19 +361,6 @@ public final class ProxyRulesSelfTest {
         }
     }
 
-    private static void upstreamStatus() {
-        JSONObject payload = new JSONObject("{\"upstreamReleases\":{\"flclash\":{\"tag\":\"v0.9.2\"},"
-                + "\"mihomo\":{\"tag\":\"v1.19.33\"},\"singbox\":{\"tag\":\"v1.14.4\"}}}");
-        String summary = ProxyRulesStore.upstreamSummary(payload);
-        check(summary.contains("FlClash v0.9.2"), "FlClash observed version visible");
-        check(summary.contains("Mihomo v1.19.33"), "Mihomo observed version visible");
-        check(summary.contains("sing-box v1.14.4"), "sing-box observed version visible");
-        check(summary.contains("协议变更需升级 APK"), "observation never claims native hot install");
-        JSONObject bad = new JSONObject().put("upstreamReleases", new JSONObject()
-                .put("flclash", new JSONObject().put("tag", "v1\nunsafe")));
-        check(ProxyRulesStore.upstreamSummary(bad).isEmpty(), "unsafe release text rejected");
-    }
-
     /** 保留对内存兜底/旧 V1 JSON 后缀去遮蔽逻辑的回归校验。 */
     private static void suffixPriorityLegacy() throws Exception {
         String outbound = new JSONObject()
@@ -429,6 +415,7 @@ public final class ProxyRulesSelfTest {
 
         int sniff = indexOfAction(route, "sniff");
         int hijack = indexOfAction(route, "hijack-dns");
+        int quicReject = indexOfAction(route, "reject");
         int privateIp = indexOfRoute(route, "direct", "ip_is_private");
         int proxyDomains = indexOfRoute(route, "proxy", "domain");
         int exactDirect = indexOfRoute(route, "direct", "domain");
@@ -437,24 +424,24 @@ public final class ProxyRulesSelfTest {
         int cnCidr = indexOfRoute(route, "direct", "ip_cidr");
         check(sniff == 0, "sniff first, got " + sniff);
         check(hijack == 1, "dns hijack second, got " + hijack);
-        check(privateIp == 2, "private ip third, got " + privateIp);
-        check(proxyDomains == 3, "explicit proxy domains before China direct, got " + proxyDomains);
+        check(quicReject == 2, "local quic reject third, got " + quicReject);
+        check(privateIp == 3, "private ip fourth, got " + privateIp);
+        check(proxyDomains == 4, "explicit proxy domains before China direct, got " + proxyDomains);
         check(exactDirect > proxyDomains, "proxy exact precedes direct exact");
         check(proxySuffix > exactDirect, "exact direct exceptions precede broad proxy suffixes");
         check(chinaDomains > exactDirect, "suffixes follow exact domains");
         int lastSuffix = lastIndexOfField(route, "domain_suffix");
         check(cnCidr > lastSuffix, "CN cidr after all domain suffixes");
-        int resolve = indexOfAction(route, "resolve");
-        check(resolve > lastSuffix && resolve < cnCidr, "resolve only after explicit domain policy and before CN CIDR");
-        check("direct-dns".equals(route.getJSONObject(resolve).getString("server")), "CN fallback resolution uses direct DNS");
-        check("ipv4_only".equals(route.getJSONObject(resolve).getString("strategy")), "CN fallback resolution preserves IPv4 compatibility");
         check("proxy".equals(root.getJSONObject("route").getString("final")), "final is proxy");
 
         JSONArray dnsRules = root.getJSONObject("dns").getJSONArray("rules");
-        check("proxy-dns".equals(dnsRules.getJSONObject(0).getString("server")), "DNS proxy exact first");
-        check("openai.com".equals(dnsRules.getJSONObject(0).getJSONArray("domain").getString(0)),
+        check("direct-dns".equals(dnsRules.getJSONObject(0).getString("server")), "DNS Fake-IP bypass first");
+        check("proxy-dns".equals(dnsRules.getJSONObject(1).getString("server")), "DNS proxy exact second");
+        check("openai.com".equals(dnsRules.getJSONObject(1).getJSONArray("domain").getString(0)),
                 "DNS exact proxy domain preserved");
-        check("direct-dns".equals(dnsRules.getJSONObject(1).getString("server")), "DNS direct exact second");
+        check("direct-dns".equals(dnsRules.getJSONObject(2).getString("server")), "DNS direct exact third");
+        check("fakeip-dns".equals(dnsRules.getJSONObject(dnsRules.length() - 1).getString("server")),
+                "DNS ends with A/AAAA fakeip-dns");
         check("proxy-dns".equals(root.getJSONObject("dns").getString("final")), "DNS final stays proxy-dns");
     }
 
@@ -468,7 +455,9 @@ public final class ProxyRulesSelfTest {
         JSONArray globalRules = global.getJSONObject("route").getJSONArray("rules");
         check(indexOfRoute(globalRules, "proxy", "domain") < 0, "global has no proxy-domain rule");
         check(indexOfRoute(globalRules, "direct", "domain_suffix") < 0, "global has no China rule");
-        check(!global.getJSONObject("dns").has("rules"), "global has no dns rules");
+        check("fakeip-dns".equals(global.getJSONObject("dns").getJSONArray("rules")
+                .getJSONObject(global.getJSONObject("dns").getJSONArray("rules").length() - 1).getString("server")),
+                "global uses fakeip-dns for A/AAAA");
 
         JSONObject direct = new JSONObject(ProxyConfig.buildRuntimeConfig(null, "Direct", null, rules));
         check(direct.getJSONObject("route").getJSONArray("rules").length() == 2,
@@ -480,11 +469,11 @@ public final class ProxyRulesSelfTest {
                         + "\"direct\":{\"domain\":[],\"domain_suffix\":[],\"ip_cidr\":[]},"
                         + "\"proxy\":{\"domain\":[],\"domain_suffix\":[]}}}")));
         JSONArray minimalRules = minimal.getJSONObject("route").getJSONArray("rules");
-        check(minimalRules.length() == 4, "empty bundle keeps sniff+hijack+private+.cn, got " + minimalRules.length());
-        check(minimalRules.getJSONObject(2).has("ip_is_private"), "private ip rule survives");
+        check(minimalRules.length() == 5, "empty bundle keeps sniff+hijack+quic+private+.cn, got " + minimalRules.length());
+        check(minimalRules.getJSONObject(3).has("ip_is_private"), "private ip rule survives");
         JSONArray minimalDns = minimal.getJSONObject("dns").getJSONArray("rules");
-        check(minimalDns.length() == 1, "empty bundle keeps the .cn dns rule only, got " + minimalDns.length());
-        check("direct-dns".equals(minimalDns.getJSONObject(0).getString("server")), "dns direct-dns rule");
+        check(minimalDns.length() == 3, "empty bundle keeps bypass + .cn + fakeip dns rules, got " + minimalDns.length());
+        check("direct-dns".equals(minimalDns.getJSONObject(1).getString("server")), "dns direct-dns .cn rule");
     }
 
     private static void legacyThreeArgSignature() throws Exception {
@@ -496,7 +485,7 @@ public final class ProxyRulesSelfTest {
         check(indexOfRoute(rules, "direct", "domain_suffix") >= 0, "three-arg form keeps .cn direct");
         check(rules.getJSONObject(indexOfRoute(rules, "direct", "domain_suffix"))
                 .getJSONArray("domain_suffix").length() == 1, "three-arg form has only .cn");
-        check(root.getJSONObject("dns").getJSONArray("rules").length() == 1, "three-arg dns rule preserved");
+        check(root.getJSONObject("dns").getJSONArray("rules").length() == 3, "three-arg dns rules preserved");
     }
 
     private static String domainDecision(JSONArray rules, String host, String target) {

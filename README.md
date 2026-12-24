@@ -2,7 +2,31 @@
 
 个人安卓工具箱。
 
-仓库：<https://github.com/571242/PocketKit>。更新检查也在应用内「全部 → 右上角 ⋯」里，仓库地址可以改。
+仓库：<https://github.com/571242/PocketKit>。更新检查也在应用内「全部 → 右上角 ⋯」里，仓库地址可以改。长期维护与 AI 更新基准档案见 [POCKETKIT_UPDATE_ARCHIVE.md](POCKETKIT_UPDATE_ARCHIVE.md)。
+
+## 代理模块 P0 + P1 性能优化、热切换与快捷磁贴 0.14.5
+
+对代理与分流引擎进行深度延迟与稳定性优化：修复网络能力波动引发的断流循环，升级 Fake-IP + 持久化 `cache.db` + 国内直连 DoH + 0ms QUIC 拦截 + 精简 IPv4 TUN 路由；新增基于本机 Clash API 的毫秒级模式/节点热切换、`urltest`「自动选优」卡片、128 MiB 内核软内存限制、`.srs` 进程内验签指纹缓存与系统下拉「拾用代理」快捷磁贴。
+
+安装包：[0.14.5 APK](https://github.com/571242/PocketKit/releases/download/v0.14.5/PocketKit-0.14.5.apk)，校验和：[SHA256](https://github.com/571242/PocketKit/releases/download/v0.14.5/PocketKit-0.14.5.apk.sha256)（`4de2336c1b7f4e3fcbd52dee327290dc6bdb6c1e8c24f72e0dded7301b4e7458`）。签名与 0.14.4 相同，覆盖安装即可。详情见 [0.14.5 说明](docs/release-0.14.5.md)。
+
+## 独立「脚本浏览器（N05）」、内置 6 款通用脚本与无痕纯净化 0.14.4
+
+将浏览器脚本与后台挂机从「无痕浏览」彻底拆分：新增独立持久化进程的类 Via 极简「脚本浏览器（`N05`）」，Cookie/三方 Cookie/缓存/标签页长期保留并与后台挂机共享登录态，支持打开即自动恢复任务、可选开机自启与电池优化白名单快捷入口；预置 6 款通用脚本（含深度优化版「通用视频助手（倍速/抖动保护/暂停续播）」、切后台防暂停保活、解除复制限制、自动跳过/续播点击、页面变化监控与每日签到模板），并更新发给 AI 的脚本开发规范。「无痕浏览（`N02`）」回归纯净退出清除与加密冻结。
+
+安装包：[0.14.4 APK](https://github.com/571242/PocketKit/releases/download/v0.14.4/PocketKit-0.14.4.apk)，校验和：[SHA256](https://github.com/571242/PocketKit/releases/download/v0.14.4/PocketKit-0.14.4.apk.sha256)（`9efef7f9d91e10087c83bca8ca5c0657bd523e42729376fa035eb3ca41c3173f`）。签名与 0.14.3 相同，覆盖安装即可。详情见 [0.14.4 说明](docs/release-0.14.4.md)。
+
+## 浏览器脚本、后台挂机任务与浏览体验优化 0.14.3
+
+内置「无痕浏览」新增浏览器脚本与后台网页任务能力：支持直接编写、从剪贴板一键导入或复制内置规范发给其他 AI Agent 生成 `// ==UserScript==` / JSON 脚本（`页面开始时` / `页面完成` / `定时轮询`，内置 `PK.log` / `PK.notify` / `PK.get` / `PK.set` / `PK.sleep` / `PK.reload`），支持将网页以「保活轮询」或「定时刷新」模式挂入后台前台服务自动执行并查看运行日志；同时补齐地址栏清空/刷新/停止、网页查找、长按链接菜单、桌面版网页切换、起始页快捷收藏与子标签返回来源页等体验优化。
+
+安装包：[0.14.3 APK](https://github.com/571242/PocketKit/releases/download/v0.14.3/PocketKit-0.14.3.apk)，校验和：[SHA256](https://github.com/571242/PocketKit/releases/download/v0.14.3/PocketKit-0.14.3.apk.sha256)（`daeea85ff3409c7d63f49975a18b966e2bfba4ee11dcd76fd915a577a2b20f29`）。签名与 0.14.2 相同，覆盖安装即可。详情见 [0.14.3 说明](docs/release-0.14.3.md)。
+
+## 分流规则直连更新修复与界面清理 0.14.2
+
+修复 0.14.1 分流规则库依赖旧主机导致「云端暂不可达」无法更新的问题：改为直连官方 `MetaCubeX/meta-rules-dat`（`sing` 分支）并通过 jsDelivr / GitHub Raw 多镜像与物理网卡/VPN 双通道回退拉取核心 `.srs` 规则集；同步移除「分流与诊断」页的「上游观察」展示行，并在根目录新增长期维护档案 [POCKETKIT_UPDATE_ARCHIVE.md](POCKETKIT_UPDATE_ARCHIVE.md)。
+
+安装包：[0.14.2 APK](https://github.com/571242/PocketKit/releases/download/v0.14.2/PocketKit-0.14.2.apk)，校验和：[SHA256](https://github.com/571242/PocketKit/releases/download/v0.14.2/PocketKit-0.14.2.apk.sha256)（`4af2b1d45f48bc8380c8f5dba798e072d00cb5c73b3cd7a57dfbc585f8485824`）。签名与 0.14.1 相同，覆盖安装即可。详情见 [0.14.2 说明](docs/release-0.14.2.md)。
 
 ## Mihomo 二进制规则集与代理优化 0.14.1
 

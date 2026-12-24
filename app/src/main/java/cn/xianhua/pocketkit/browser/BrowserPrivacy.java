@@ -35,20 +35,7 @@ public final class BrowserPrivacy {
         Matcher match = Pattern.compile("Chrome/(\\d+)").matcher(original);
         String major = match.find() ? match.group(1) : "";
         if (major.isEmpty()) throw new IllegalStateException("无法识别系统网页内核，请更新 Android System WebView");
-        String reduced = "Mozilla/5.0 (Linux; Android 10; K; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/"
-                + major + ".0.0.0 Mobile Safari/537.36";
-        settings.setUserAgentString(reduced);
-        boolean hints = WebViewFeature.isFeatureSupported(WebViewFeature.USER_AGENT_METADATA);
-        if (hints) {
-            String version = major + ".0.0.0";
-            UserAgentMetadata metadata = new UserAgentMetadata.Builder()
-                    .setBrandVersionList(Arrays.asList(
-                            new UserAgentMetadata.BrandVersion.Builder().setBrand("Chromium").setMajorVersion(major).setFullVersion(version).build(),
-                            new UserAgentMetadata.BrandVersion.Builder().setBrand("Android WebView").setMajorVersion(major).setFullVersion(version).build()))
-                    .setFullVersion(version).setPlatform("Android").setPlatformVersion("10.0.0")
-                    .setArchitecture("arm").setModel("K").setMobile(true).setBitness(64).setWow64(false).build();
-            WebSettingsCompat.setUserAgentMetadata(settings, metadata);
-        }
+        applyUserAgent(settings, major, false);
         if (WebViewFeature.isFeatureSupported(WebViewFeature.ATTRIBUTION_REGISTRATION_BEHAVIOR))
             WebSettingsCompat.setAttributionRegistrationBehavior(settings, WebSettingsCompat.ATTRIBUTION_BEHAVIOR_DISABLED);
         if (earlyScripts()) {
@@ -58,8 +45,45 @@ public final class BrowserPrivacy {
                 WebViewCompat.addDocumentStartJavaScript(view, new String(out.toByteArray(), StandardCharsets.UTF_8), Collections.singleton("*"));
             }
         }
+        boolean hints = WebViewFeature.isFeatureSupported(WebViewFeature.USER_AGENT_METADATA);
         return "UA 收敛；" + (hints ? "Client Hints 已收敛；" : "内核不支持 Client Hints 控制；")
                 + (earlyScripts() ? "页面设备信息防护已启用" : "旧内核未启用页面设备信息防护，建议更新 WebView");
+    }
+
+    public static boolean setDesktopMode(WebView view, boolean desktop) {
+        WebSettings settings = view.getSettings();
+        Matcher match = Pattern.compile("Chrome/(\\d+)").matcher(settings.getUserAgentString());
+        if (!match.find()) return false;
+        applyUserAgent(settings, match.group(1), desktop);
+        settings.setUseWideViewPort(true);
+        settings.setLoadWithOverviewMode(true);
+        return true;
+    }
+
+    private static void applyUserAgent(WebSettings settings, String major, boolean desktop) {
+        String ua = desktop
+                ? "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/"
+                        + major + ".0.0.0 Safari/537.36"
+                : "Mozilla/5.0 (Linux; Android 10; K; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/"
+                        + major + ".0.0.0 Mobile Safari/537.36";
+        settings.setUserAgentString(ua);
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.USER_AGENT_METADATA)) {
+            String version = major + ".0.0.0";
+            UserAgentMetadata metadata = new UserAgentMetadata.Builder()
+                    .setBrandVersionList(Arrays.asList(
+                            new UserAgentMetadata.BrandVersion.Builder().setBrand("Chromium").setMajorVersion(major).setFullVersion(version).build(),
+                            new UserAgentMetadata.BrandVersion.Builder().setBrand(desktop ? "Google Chrome" : "Android WebView").setMajorVersion(major).setFullVersion(version).build()))
+                    .setFullVersion(version)
+                    .setPlatform(desktop ? "Linux" : "Android")
+                    .setPlatformVersion(desktop ? "6.0.0" : "10.0.0")
+                    .setArchitecture(desktop ? "x86" : "arm")
+                    .setModel(desktop ? "" : "K")
+                    .setMobile(!desktop)
+                    .setBitness(64)
+                    .setWow64(false)
+                    .build();
+            WebSettingsCompat.setUserAgentMetadata(settings, metadata);
+        }
     }
 
     public static ScriptHandler restoreSession(WebView view, JSONObject info) throws Exception {

@@ -26,6 +26,7 @@ final class ProxyPlatform implements PlatformInterface {
     private String lastIfName = "";
     private int lastIfIndex = -1;
     private boolean lastMetered;
+    private boolean lastValidated;
     private volatile long dnsCacheClearedAtMs;
 
     ProxyPlatform(PocketVpnService service) {
@@ -56,7 +57,14 @@ final class ProxyPlatform implements PlatformInterface {
             callback = new ConnectivityManager.NetworkCallback() {
                 public void onAvailable(Network network) { scheduleRefreshDefault(); }
                 public void onLost(Network network) { scheduleRefreshDefault(); }
-                public void onCapabilitiesChanged(Network network, NetworkCapabilities caps) { scheduleRefreshDefault(); }
+                public void onCapabilitiesChanged(Network network, NetworkCapabilities caps) {
+                    if (caps != null && sameNetwork(network, underlying) && hasReportedDefault) {
+                        boolean metered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED);
+                        boolean validated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED);
+                        if (metered == lastMetered && validated == lastValidated) return;
+                    }
+                    scheduleRefreshDefault();
+                }
                 public void onLinkPropertiesChanged(Network network, LinkProperties links) { scheduleRefreshDefault(); }
             };
             connectivity.registerNetworkCallback(new NetworkRequest.Builder()
@@ -85,6 +93,7 @@ final class ProxyPlatform implements PlatformInterface {
                 lastIfName = "";
                 lastIfIndex = -1;
                 lastMetered = false;
+                lastValidated = false;
                 service.setUnderlyingNetworks(null);
                 update.updateDefaultInterface("", -1, false, false);
             }
@@ -99,11 +108,13 @@ final class ProxyPlatform implements PlatformInterface {
             String ifName = net.getName();
             int ifIndex = net.getIndex();
             boolean metered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED);
+            boolean validated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED);
             long netHandle = chosen.getNetworkHandle();
             boolean sameSignature = hasReportedDefault
                     && lastNetHandle == netHandle
                     && lastIfIndex == ifIndex
                     && lastMetered == metered
+                    && lastValidated == validated
                     && ifName.equals(lastIfName);
             if (sameSignature) return;
 
@@ -114,6 +125,7 @@ final class ProxyPlatform implements PlatformInterface {
             lastIfName = ifName;
             lastIfIndex = ifIndex;
             lastMetered = metered;
+            lastValidated = validated;
             service.setUnderlyingNetworks(new Network[]{chosen});
             update.updateDefaultInterface(ifName, ifIndex, metered, false);
             // 物理默认网络发生真实切换时，主动重置内核旧连接并刷新出口 IP 探测
@@ -173,6 +185,7 @@ final class ProxyPlatform implements PlatformInterface {
         lastIfName = "";
         lastIfIndex = -1;
         lastMetered = false;
+        lastValidated = false;
     }
     void close() { closeDefaultInterfaceMonitor(null); }
 
@@ -227,15 +240,11 @@ final class ProxyPlatform implements PlatformInterface {
     public LocalDNSTransport localDNSTransport() { return null; }
     /**
      * 平台层 DNS 缓存清理回调：libbox 在清缓存或重置网络时回调至此。
-     * 注意不能在此反向调用 core.resetNetwork() 以免产生递归，仅重置平台侧状态并清理已失效缓存标记。
+     * 仅记录清理时间戳，绝不清空 lastNetHandle / lastIfName / lastIfIndex，
+     * 否则下一次信号强度波动触发 onCapabilitiesChanged 时会被误判为物理切网，引发无限 resetNetwork 断流循环。
      */
     public void clearDNSCache() {
         dnsCacheClearedAtMs = System.currentTimeMillis();
-        synchronized (this) {
-            lastNetHandle = -1L;
-            lastIfName = "";
-            lastIfIndex = -1;
-        }
     }
 
     long getDnsCacheClearedAtMs() {

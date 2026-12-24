@@ -46,7 +46,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 public final class ProxyNodeTester {
     public static final String MODE_HTTP204 = "http204";
     public static final String MODE_TCP = "tcp";
-    private static final String TEST_URL = "https://www.gstatic.com/generate_204";
+    /** 对齐 Clash Verge / FlClash 默认测速口径，避免目标站点额外 TLS 握手拉高 1~2 个跨国 RTT。 */
+    private static final String TEST_URL = "http://www.gstatic.com/generate_204";
     private static final int TIMEOUT_MS = 3500;
     private static final int CONCURRENCY = 8;
     private static final AtomicInteger GLOBAL_ACTIVE_COUNT = new AtomicInteger(0);
@@ -205,10 +206,11 @@ public final class ProxyNodeTester {
             long[] lastUiMs = {0L};
             List<Future<?>> futures = new ArrayList<>(nodes.size());
 
+            final boolean measureJitter = nodes.size() == 1;
             for (ProxyProfileManager.Node node : nodes) {
                 futures.add(pool.submit(() -> {
                     if (gen != runGeneration.get() || Thread.currentThread().isInterrupted()) return;
-                    int[] metric = probeSingle(gen, node, session, physicalNet);
+                    int[] metric = probeSingle(gen, node, session, physicalNet, measureJitter);
                     if (gen != runGeneration.get()) return;
                     results.put(node.uniqueKey(), metric);
                     if (metric[0] > 0) reachable.incrementAndGet();
@@ -266,7 +268,8 @@ public final class ProxyNodeTester {
     private int[] probeSingle(int gen,
                               ProxyProfileManager.Node node,
                               PocketVpnService.ProbeSession session,
-                              Network physicalNet) {
+                              Network physicalNet,
+                              boolean measureJitter) {
         if (gen != runGeneration.get()) return new int[]{-2, -1};
         if (session != null) {
             String tag = session.tagFor(node);
@@ -275,7 +278,10 @@ public final class ProxyNodeTester {
                 if (first <= 0 || gen != runGeneration.get()) {
                     return new int[]{-2, -1};
                 }
-                // 第二次采样获取抖动（Jitter），反映真实线路稳定性
+                if (!measureJitter) {
+                    return new int[]{first, -1};
+                }
+                // 单节点详测时追加第二次采样获取抖动（Jitter），批量并发测速单次采样提速 2 倍
                 int second = queryClashDelay(gen, session.port, session.secret, tag);
                 if (second > 0) {
                     int avg = Math.max(1, (first + second) / 2);
@@ -289,6 +295,9 @@ public final class ProxyNodeTester {
         int s1 = probePhysicalTcp(gen, node.server, node.port, physicalNet);
         if (s1 <= 0 || gen != runGeneration.get()) {
             return new int[]{-2, -1};
+        }
+        if (!measureJitter) {
+            return new int[]{s1, -1};
         }
         int s2 = probePhysicalTcp(gen, node.server, node.port, physicalNet);
         if (s2 > 0) {

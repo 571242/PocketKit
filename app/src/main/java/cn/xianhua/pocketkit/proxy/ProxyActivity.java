@@ -24,6 +24,7 @@ import android.widget.EditText;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
+import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 import cn.xianhua.pocketkit.BaseToolActivity;
@@ -129,6 +130,9 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
 
     // Tab 2：分流与诊断
     private TextView tvRulesDiagStatus, btnRulesUpdate, btnRulesReset;
+    private Switch swDnsFilter, swTrafficAlert;
+    private TextView tvDnsFilterStatus, btnDnsFilterUpdate, btnDnsFilterWhitelist, btnDnsFilterClear;
+    private TextView tvTrafficAlertStatus, tvTrafficAlertHistory;
     private EditText etRuleTarget;
     private TextView tvRuleSimResult;
     private TextView tvDirectExitIp, tvDirectExitMeta, tvProxyExitIp, tvProxyExitMeta;
@@ -312,7 +316,11 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
         tabSpeedPanel.setVisibility(idx == 1 ? View.VISIBLE : View.GONE);
         tabDiagPanel.setVisibility(idx == 2 ? View.VISIBLE : View.GONE);
         if (idx == 1) refreshSpeedRouteHint();
-        else if (idx == 2) renderRulesStatus();
+        else if (idx == 2) {
+            renderRulesStatus();
+            renderDnsFilterCard();
+            renderTrafficAlertCard();
+        }
     }
 
     // ---------------------------------------------------------------- 2. Tab 0：节点与订阅
@@ -723,11 +731,15 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
 
     private void renderNodes() {
         List<ProxyProfileManager.Node> nodes = filteredNodes();
-        ProxyProfileManager.Node activeNode = profileManager.resolveSelectedNode(ProxyState.get().getSelectedProxy());
+        String currentProxyName = ProxyState.get().getSelectedProxy();
+        boolean autoSelected = ProxyConfig.AUTO_SELECT_NAME.equals(currentProxyName);
+        ProxyProfileManager.Node activeNode = autoSelected ? null : profileManager.resolveSelectedNode(currentProxyName);
         String selectedKey = activeNode != null ? activeNode.uniqueKey() : "";
 
         int okCount = 0;
+        int usableCount = 0;
         for (ProxyProfileManager.Node n : nodes) {
+            if (n.usable()) usableCount++;
             if (effectiveDelay(n) > 0) okCount++;
         }
         tvNodePoolHeader.setText(okCount > 0
@@ -751,22 +763,31 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
             return;
         }
 
+        boolean showAutoCard = usableCount >= 2 && searchQuery.isEmpty();
+        int expectedChildCount = nodes.size() + (showAutoCard ? 1 : 0);
+
         // 若渲染列表顺序与现有子视图完全一致，直接走零重建增量原地刷新，彻底避免测速 120ms 回调掉帧卡顿
-        boolean canPatchInPlace = nodesContainer.getChildCount() == nodes.size()
-                && renderedOrderKeys.size() == nodes.size();
+        boolean canPatchInPlace = nodesContainer.getChildCount() == expectedChildCount
+                && renderedOrderKeys.size() == expectedChildCount
+                && (!showAutoCard || ProxyConfig.AUTO_SELECT_TAG.equals(renderedOrderKeys.get(0)));
         if (canPatchInPlace) {
+            int offset = showAutoCard ? 1 : 0;
             for (int i = 0; i < nodes.size(); i++) {
-                if (!renderedOrderKeys.get(i).equals(nodes.get(i).uniqueKey())) {
+                if (!renderedOrderKeys.get(i + offset).equals(nodes.get(i).uniqueKey())) {
                     canPatchInPlace = false;
                     break;
                 }
             }
         }
         if (canPatchInPlace) {
+            if (showAutoCard) {
+                NodeRowHolder autoHolder = nodeRowHolders.get(ProxyConfig.AUTO_SELECT_TAG);
+                if (autoHolder != null) bindAutoSelectRow(autoHolder, autoSelected, usableCount);
+            }
             for (ProxyProfileManager.Node node : nodes) {
                 NodeRowHolder holder = nodeRowHolders.get(node.uniqueKey());
                 if (holder != null) {
-                    bindNodeRow(holder, node, node.uniqueKey().equals(selectedKey));
+                    bindNodeRow(holder, node, !autoSelected && node.uniqueKey().equals(selectedKey));
                 }
             }
             return;
@@ -776,9 +797,43 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
         nodeRowHolders.clear();
         renderedOrderKeys.clear();
 
+        if (showAutoCard) {
+            LinearLayout autoItem = new LinearLayout(this);
+            autoItem.setOrientation(LinearLayout.HORIZONTAL);
+            autoItem.setGravity(Gravity.CENTER_VERTICAL);
+            autoItem.setPadding(dp(14), dp(11), dp(14), dp(11));
+
+            LinearLayout autoInfo = new LinearLayout(this);
+            autoInfo.setOrientation(LinearLayout.VERTICAL);
+            TextView autoName = text("", ink, 14, false);
+            autoName.setSingleLine(true);
+            autoInfo.addView(autoName);
+            TextView autoDesc = text("", muted, 11, false);
+            autoDesc.setSingleLine(true);
+            autoInfo.addView(autoDesc);
+            autoItem.addView(autoInfo, new LinearLayout.LayoutParams(0, -2, 1));
+
+            TextView autoBadge = new TextView(this);
+            autoBadge.setTextSize(11.5f);
+            autoBadge.setTypeface(null, Typeface.BOLD);
+            autoBadge.setPadding(dp(8), dp(3), dp(8), dp(3));
+            TextView autoSub = text("", muted, 10, false);
+            autoSub.setVisibility(View.GONE);
+            autoItem.addView(autoBadge);
+
+            NodeRowHolder autoHolder = new NodeRowHolder(autoItem, autoName, autoDesc, autoBadge, autoSub);
+            bindAutoSelectRow(autoHolder, autoSelected, usableCount);
+            nodeRowHolders.put(ProxyConfig.AUTO_SELECT_TAG, autoHolder);
+            renderedOrderKeys.add(ProxyConfig.AUTO_SELECT_TAG);
+
+            LinearLayout.LayoutParams autoLp = new LinearLayout.LayoutParams(-1, -2);
+            autoLp.setMargins(0, 0, 0, dp(7));
+            nodesContainer.addView(autoItem, autoLp);
+        }
+
         for (ProxyProfileManager.Node node : nodes) {
             String key = node.uniqueKey();
-            boolean isSelected = key.equals(selectedKey);
+            boolean isSelected = !autoSelected && key.equals(selectedKey);
 
             LinearLayout item = new LinearLayout(this);
             item.setOrientation(LinearLayout.HORIZONTAL);
@@ -824,6 +879,26 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
             lp.setMargins(0, 0, 0, dp(7));
             nodesContainer.addView(item, lp);
         }
+    }
+
+    /** 渲染「自动选优」卡片：由 sing-box 原生 urltest 每 5 分钟自动择优与故障切换。 */
+    private void bindAutoSelectRow(NodeRowHolder holder, boolean isSelected, int usableCount) {
+        holder.item.setBackground(ToolUi.ripple(this, isSelected ? tint(accent) : surface, dp(15),
+                isSelected ? accent : Color.TRANSPARENT, isSelected ? dp(1) : 0));
+        holder.nameTv.setText((isSelected ? "● " : "") + ProxyConfig.AUTO_SELECT_NAME);
+        holder.nameTv.setTextColor(isSelected ? accent : ink);
+        holder.nameTv.setTypeface(null, isSelected ? Typeface.BOLD : Typeface.NORMAL);
+        holder.protoTv.setText("内核自动择优 · 覆盖 " + usableCount + " 个可用节点 · 故障自动切换");
+        holder.badge.setText("URLTest");
+        holder.badge.setTextColor(isSelected ? accent : COLOR_GREEN);
+        holder.badge.setBackground(ToolUi.fill(tint(isSelected ? accent : COLOR_GREEN, 0.14f), dp(10), Color.TRANSPARENT, 0));
+        holder.item.setOnClickListener(v -> {
+            profileManager.rememberSelectedNode(null);
+            invalidateHeroProtoCache();
+            ProxyState.get().setSelectedNode(ProxyConfig.AUTO_SELECT_NAME, null, this);
+            renderNodes();
+            refreshHeroHeader();
+        });
     }
 
     /** 绑定或增量刷新单行节点视图，避免全量销毁重建引起的布局抖动。 */
@@ -883,13 +958,8 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
             }
             profileManager.rememberSelectedNode(node);
             invalidateHeroProtoCache();
-            if (node.name.equals(ProxyState.get().getSelectedProxy())) {
-                // 即使同名跨订阅切换了节点实例，仍主动触发一次重连刷新与列表高亮
-                PocketVpnService.reload(this);
-                renderNodes();
-            } else {
-                ProxyState.get().setSelectedProxy(node.name, this);
-            }
+            ProxyState.get().setSelectedNode(node.name, node, this);
+            renderNodes();
             refreshHeroHeader();
         });
         holder.item.setOnLongClickListener(v -> {
@@ -1027,9 +1097,7 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
         }
         profileManager.rememberSelectedNode(best);
         invalidateHeroProtoCache();
-        boolean sameName = best.name.equals(ProxyState.get().getSelectedProxy());
-        ProxyState.get().setSelectedProxy(best.name, this);
-        if (sameName) PocketVpnService.reload(this);
+        ProxyState.get().setSelectedNode(best.name, best, this);
         sortByDelay = true;
         updateSortButtonStyle();
         renderNodes();
@@ -1324,6 +1392,109 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
         parent.addView(rulesCard, rulesCardLp);
         renderRulesStatus();
 
+        // 卡片 0.5：本地 DNS 过滤与防追踪（寄生于现有 VPN 内核，零新增常驻服务/线程）
+        LinearLayout filterCard = new LinearLayout(this);
+        filterCard.setOrientation(LinearLayout.VERTICAL);
+        filterCard.setPadding(dp(16), dp(14), dp(16), dp(14));
+        filterCard.setBackground(ToolUi.fill(surface, dp(18), Color.TRANSPARENT, 0));
+        LinearLayout.LayoutParams fcLp = new LinearLayout.LayoutParams(-1, -2);
+        fcLp.setMargins(0, 0, 0, dp(12));
+
+        LinearLayout filterHeader = new LinearLayout(this);
+        filterHeader.setOrientation(LinearLayout.HORIZONTAL);
+        filterHeader.setGravity(Gravity.CENTER_VERTICAL);
+        filterHeader.addView(text("本地 DNS 过滤与防追踪", ink, 15.5f, true), new LinearLayout.LayoutParams(0, -2, 1));
+        swDnsFilter = new Switch(this);
+        ProxyRulesStore initStore = new ProxyRulesStore(this);
+        swDnsFilter.setChecked(initStore.isDnsFilterEnabled());
+        swDnsFilter.setOnCheckedChangeListener((btn, checked) -> {
+            new ProxyRulesStore(this).setDnsFilterEnabled(checked);
+            renderDnsFilterCard();
+            if (ProxyState.get().getStatus() == ProxyState.Status.CONNECTED) {
+                PocketVpnService.reload(this);
+                Toast.makeText(this, checked ? "已开启 DNS 过滤，正在热重载规则" : "已关闭 DNS 过滤，正在热重载规则",
+                        Toast.LENGTH_SHORT).show();
+            }
+        });
+        filterHeader.addView(swDnsFilter);
+        filterCard.addView(filterHeader);
+
+        tvDnsFilterStatus = text("正在读取过滤状态…", muted, 12, false);
+        tvDnsFilterStatus.setPadding(0, dp(6), 0, dp(10));
+        filterCard.addView(tvDnsFilterStatus);
+
+        LinearLayout filterBtns = new LinearLayout(this);
+        filterBtns.setOrientation(LinearLayout.HORIZONTAL);
+        btnDnsFilterUpdate = chipAction("拉取增强包", accent, v -> triggerAdsRuleSetUpdate());
+        LinearLayout.LayoutParams dfuLp = new LinearLayout.LayoutParams(-2, -2);
+        dfuLp.setMargins(0, 0, dp(6), 0);
+        filterBtns.addView(btnDnsFilterUpdate, dfuLp);
+
+        btnDnsFilterWhitelist = chipAction("放行白名单", COLOR_PURPLE, v -> showDnsWhitelistDialog());
+        LinearLayout.LayoutParams dfwLp = new LinearLayout.LayoutParams(-2, -2);
+        dfwLp.setMargins(0, 0, dp(6), 0);
+        filterBtns.addView(btnDnsFilterWhitelist, dfwLp);
+
+        btnDnsFilterClear = chipAction("清除增强包", COLOR_AMBER, v -> confirmClearAdsRuleSet());
+        filterBtns.addView(btnDnsFilterClear);
+        filterCard.addView(filterBtns);
+
+        TextView filterNote = text("仅在 VPN 开启时由内核 0ms 拒绝广告/追踪域；代理关闭时零后台占用。增强包按需拉取，不后台静默更新。", muted, 11, false);
+        filterNote.setPadding(0, dp(8), 0, 0);
+        filterCard.addView(filterNote);
+        parent.addView(filterCard, fcLp);
+        renderDnsFilterCard();
+
+        // 卡片 0.8：轻量流量异常告警（复用既有 1 秒状态回调，零新增订阅/线程）
+        LinearLayout alertCard = new LinearLayout(this);
+        alertCard.setOrientation(LinearLayout.VERTICAL);
+        alertCard.setPadding(dp(16), dp(14), dp(16), dp(14));
+        alertCard.setBackground(ToolUi.fill(surface, dp(18), Color.TRANSPARENT, 0));
+        LinearLayout.LayoutParams acLp = new LinearLayout.LayoutParams(-1, -2);
+        acLp.setMargins(0, 0, 0, dp(12));
+
+        LinearLayout alertHeader = new LinearLayout(this);
+        alertHeader.setOrientation(LinearLayout.HORIZONTAL);
+        alertHeader.setGravity(Gravity.CENTER_VERTICAL);
+        alertHeader.addView(text("流量异常告警", ink, 15.5f, true), new LinearLayout.LayoutParams(0, -2, 1));
+        swTrafficAlert = new Switch(this);
+        swTrafficAlert.setChecked(TrafficAlertMonitor.isEnabled(this));
+        swTrafficAlert.setOnCheckedChangeListener((btn, checked) -> {
+            TrafficAlertMonitor.setEnabled(this, checked);
+            renderTrafficAlertCard();
+            Toast.makeText(this, checked ? "已开启流量异常告警（即时生效）" : "已关闭流量异常告警",
+                    Toast.LENGTH_SHORT).show();
+        });
+        alertHeader.addView(swTrafficAlert);
+        alertCard.addView(alertHeader);
+
+        tvTrafficAlertStatus = text("正在读取告警阈值…", muted, 12, false);
+        tvTrafficAlertStatus.setPadding(0, dp(6), 0, dp(10));
+        alertCard.addView(tvTrafficAlertStatus);
+
+        LinearLayout alertBtns = new LinearLayout(this);
+        alertBtns.setOrientation(LinearLayout.HORIZONTAL);
+        TextView btnAlertConfig = chipAction("设置阈值", accent, v -> showTrafficAlertConfigDialog());
+        LinearLayout.LayoutParams abcLp = new LinearLayout.LayoutParams(-2, -2);
+        abcLp.setMargins(0, 0, dp(6), 0);
+        alertBtns.addView(btnAlertConfig, abcLp);
+
+        TextView btnAlertClear = chipAction("清空记录", COLOR_AMBER, v -> {
+            TrafficAlertMonitor.clearAlerts();
+            renderTrafficAlertCard();
+        });
+        alertBtns.addView(btnAlertClear);
+        alertCard.addView(alertBtns);
+
+        tvTrafficAlertHistory = text("暂无告警记录。", muted, 11.5f, false);
+        tvTrafficAlertHistory.setPadding(dp(10), dp(8), dp(10), dp(8));
+        tvTrafficAlertHistory.setBackground(ToolUi.fill(Color.argb(14, 128, 128, 128), dp(10), Color.TRANSPARENT, 0));
+        LinearLayout.LayoutParams ahLp = new LinearLayout.LayoutParams(-1, -2);
+        ahLp.setMargins(0, dp(8), 0, 0);
+        alertCard.addView(tvTrafficAlertHistory, ahLp);
+        parent.addView(alertCard, acLp);
+        renderTrafficAlertCard();
+
         // 卡片 1：分流规则命中模拟器
         LinearLayout simCard = new LinearLayout(this);
         simCard.setOrientation(LinearLayout.VERTICAL);
@@ -1450,6 +1621,150 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
         siteMatrixContainer.addView(text("点击右上角按钮手动并发探测 6 个国内外代表站点（绝不后台静默发包）。", muted, 12, false));
         matrixCard.addView(siteMatrixContainer);
         parent.addView(matrixCard, mcLp);
+    }
+
+    private void renderDnsFilterCard() {
+        if (tvDnsFilterStatus == null) return;
+        ProxyRulesStore store = new ProxyRulesStore(this);
+        tvDnsFilterStatus.setText(store.dnsFilterStatusSummary());
+        if (btnDnsFilterClear != null) {
+            btnDnsFilterClear.setVisibility(store.hasAdsRuleSet() ? View.VISIBLE : View.GONE);
+        }
+    }
+
+    private void triggerAdsRuleSetUpdate() {
+        if (btnDnsFilterUpdate == null) return;
+        btnDnsFilterUpdate.setEnabled(false);
+        btnDnsFilterUpdate.setText("拉取中…");
+        workers.execute(() -> {
+            ProxyRulesStore store = new ProxyRulesStore(this);
+            try {
+                int entries = store.downloadAdsRuleSet();
+                handler.post(() -> {
+                    btnDnsFilterUpdate.setEnabled(true);
+                    btnDnsFilterUpdate.setText("拉取增强包");
+                    renderDnsFilterCard();
+                    Toast.makeText(this, "已更新增强规则包（" + entries + " 条）", Toast.LENGTH_SHORT).show();
+                    if (store.isDnsFilterEnabled() && ProxyState.get().getStatus() == ProxyState.Status.CONNECTED) {
+                        PocketVpnService.reload(this);
+                    }
+                });
+            } catch (IOException error) {
+                String msg = error.getMessage() == null ? "网络不可达" : error.getMessage();
+                handler.post(() -> {
+                    btnDnsFilterUpdate.setEnabled(true);
+                    btnDnsFilterUpdate.setText("拉取增强包");
+                    Toast.makeText(this, "拉取失败：" + msg, Toast.LENGTH_LONG).show();
+                });
+            }
+        });
+    }
+
+    private void confirmClearAdsRuleSet() {
+        new AlertDialog.Builder(this)
+                .setTitle("清除增强规则包")
+                .setMessage("清除后将仅保留内置保守追踪域列表（不会影响核心分流规则库）。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("清除", (d, w) -> {
+                    ProxyRulesStore store = new ProxyRulesStore(this);
+                    store.clearAdsRuleSet();
+                    renderDnsFilterCard();
+                    if (store.isDnsFilterEnabled() && ProxyState.get().getStatus() == ProxyState.Status.CONNECTED) {
+                        PocketVpnService.reload(this);
+                    }
+                    Toast.makeText(this, "已清除增强规则包", Toast.LENGTH_SHORT).show();
+                })
+                .show();
+    }
+
+    private void showDnsWhitelistDialog() {
+        ProxyRulesStore store = new ProxyRulesStore(this);
+        EditText input = new EditText(this);
+        input.setHint("每行一个域名，如 example.com");
+        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        input.setMinLines(4);
+        input.setGravity(Gravity.TOP | Gravity.START);
+        input.setText(store.getDnsFilterWhitelistRaw());
+        input.setPadding(dp(16), dp(12), dp(16), dp(12));
+        new AlertDialog.Builder(this)
+                .setTitle("DNS 过滤放行白名单")
+                .setMessage("命中白名单的域名会跳过拦截，继续按正常规则/全局/直连分流。")
+                .setView(input)
+                .setNegativeButton("取消", null)
+                .setPositiveButton("保存", (d, w) -> {
+                    store.setDnsFilterWhitelistRaw(input.getText().toString());
+                    renderDnsFilterCard();
+                    if (store.isDnsFilterEnabled() && ProxyState.get().getStatus() == ProxyState.Status.CONNECTED) {
+                        PocketVpnService.reload(this);
+                    }
+                    Toast.makeText(this, "已保存白名单", Toast.LENGTH_SHORT).show();
+                })
+                .show();
+    }
+
+    private void renderTrafficAlertCard() {
+        if (tvTrafficAlertStatus == null || tvTrafficAlertHistory == null) return;
+        tvTrafficAlertStatus.setText(TrafficAlertMonitor.summaryLine(this));
+        List<TrafficAlertMonitor.AlertRecord> alerts = TrafficAlertMonitor.getRecentAlerts();
+        if (alerts.isEmpty()) {
+            tvTrafficAlertHistory.setText("暂无告警记录（同类速率告警冷却 15 分钟）。");
+        } else {
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < alerts.size(); i++) {
+                if (i > 0) sb.append('\n');
+                sb.append("• ").append(alerts.get(i).formatLine());
+            }
+            tvTrafficAlertHistory.setText(sb.toString());
+        }
+    }
+
+    private void showTrafficAlertConfigDialog() {
+        TrafficAlertMonitor.Settings cur = TrafficAlertMonitor.loadSettings(this);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(8), dp(20), dp(4));
+
+        EditText etUp = addNumericField(box, "持续上行阈值（MB/s，0 关闭）", cur.upThresholdMbPerSec);
+        EditText etDown = addNumericField(box, "持续下行阈值（MB/s，0 关闭）", cur.downThresholdMbPerSec);
+        EditText etSession = addNumericField(box, "单次连接累计上限（MB，0 关闭）", cur.sessionLimitMb);
+        EditText etSustain = addNumericField(box, "超限持续秒数（2~60 秒）", cur.sustainSeconds);
+
+        new AlertDialog.Builder(this)
+                .setTitle("流量异常告警阈值")
+                .setView(box)
+                .setNegativeButton("取消", null)
+                .setPositiveButton("保存", (d, w) -> {
+                    TrafficAlertMonitor.Settings next = new TrafficAlertMonitor.Settings(
+                            TrafficAlertMonitor.isEnabled(this),
+                            parseNonNegInt(etUp.getText().toString(), cur.upThresholdMbPerSec),
+                            parseNonNegInt(etDown.getText().toString(), cur.downThresholdMbPerSec),
+                            parseNonNegInt(etSession.getText().toString(), cur.sessionLimitMb),
+                            parseNonNegInt(etSustain.getText().toString(), cur.sustainSeconds));
+                    TrafficAlertMonitor.saveSettings(this, next);
+                    renderTrafficAlertCard();
+                    Toast.makeText(this, "已更新阈值，即时生效", Toast.LENGTH_SHORT).show();
+                })
+                .show();
+    }
+
+    private EditText addNumericField(LinearLayout parent, String label, int value) {
+        TextView tv = text(label, muted, 12, false);
+        tv.setPadding(0, dp(8), 0, dp(2));
+        parent.addView(tv);
+        EditText et = new EditText(this);
+        et.setInputType(InputType.TYPE_CLASS_NUMBER);
+        et.setSingleLine(true);
+        et.setText(String.valueOf(value));
+        parent.addView(et);
+        return et;
+    }
+
+    private static int parseNonNegInt(String raw, int fallback) {
+        try {
+            return Math.max(0, Integer.parseInt(raw.trim()));
+        } catch (RuntimeException ignored) {
+            return fallback;
+        }
     }
 
     private LinearLayout createExitCol(String title, int color) {
@@ -1989,9 +2304,7 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
         profileManager.rememberSelectedNode(replacement);
         invalidateHeroProtoCache();
         if (state.getMode() != ProxyState.Mode.DIRECT && activeTunnel) {
-            boolean sameName = replacement.name.equals(state.getSelectedProxy());
-            state.setSelectedProxy(replacement.name, this);
-            if (sameName) PocketVpnService.reload(this);
+            state.setSelectedNode(replacement.name, replacement, this);
             Toast.makeText(this, "原节点已移除，已自动切换至「" + replacement.name + "」", Toast.LENGTH_SHORT).show();
         } else {
             state.restoreSelection(state.getMode(), replacement.name, this);
@@ -2093,6 +2406,11 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
             return;
         }
         String selected = st.getSelectedProxy();
+        if (ProxyConfig.AUTO_SELECT_NAME.equals(selected)) {
+            tvProtocolBadge.setText("URLTest · 自动择优与故障切换");
+            tvProtocolBadge.setVisibility(View.VISIBLE);
+            return;
+        }
         String cacheKey = selected + "|" + profileManager.getRememberedNodeKey();
         if (!heroProtoCacheValid || !cacheKey.equals(cachedHeroNodeKey)) {
             ProxyProfileManager.Node node = profileManager.resolveSelectedNode(selected);
@@ -2186,6 +2504,7 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
             long peakDown = ProxyState.get().getPeakDownloadBps();
             tvTrafficTotal.setText("本次累计: " + ProxyState.formatBytes(totalUpload + totalDownload)
                     + " · 峰值 ↓ " + ProxyState.formatSpeed(peakDown));
+            if (currentTab == 2) renderTrafficAlertCard();
         });
     }
 

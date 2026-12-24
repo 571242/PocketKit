@@ -31,6 +31,7 @@ public final class ProxyConfigSelfTest {
         subscriptionCompatibilityEnhancements();
         runtimeConfigModes();
         runtimeConfigBinarySrs();
+        runtimeConfigUnifiedHotSwitch();
         runtimeConfigPoolAndCustomPort();
         runtimeConfigDirect();
         runtimeConfigReverseMapping();
@@ -140,6 +141,7 @@ public final class ProxyConfigSelfTest {
         check("香港 01".equals(e.name), "vless uri: decoded name, got " + e.name);
         JSONObject out = new JSONObject(e.outboundJson);
         check("xtls-rprx-vision".equals(out.getString("flow")), "reality flow");
+        check("xudp".equals(out.getString("packet_encoding")), "vless default xudp packet_encoding");
         JSONObject reality = out.getJSONObject("tls").getJSONObject("reality");
         check(reality.getBoolean("enabled"), "reality enabled");
         check("abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJ".equals(reality.getString("public_key")), "pbk");
@@ -270,6 +272,16 @@ public final class ProxyConfigSelfTest {
         List<ProxyConfig.Entry> aliasEntries = ProxyConfig.parse(anchored.toString());
         check(aliasEntries.size() == 65 && aliasEntries.get(64).usable(),
                 "yaml with >50 aliases parsed completely, got " + aliasEntries.size());
+
+        // 4. 原生 sing-box VLESS+Vision 自动剥离冲突 multiplex 并补齐 xudp
+        String nativeVisionMux = "{\"outbounds\":[{\"tag\":\"v-mux\",\"type\":\"vless\",\"server\":\"1.2.3.4\","
+                + "\"server_port\":443,\"uuid\":\"11111111-2222-3333-4444-555555555555\","
+                + "\"flow\":\"xtls-rprx-vision\",\"multiplex\":{\"enabled\":true,\"protocol\":\"smux\"}}]}";
+        List<ProxyConfig.Entry> nativeEntries = ProxyConfig.parse(nativeVisionMux);
+        check(nativeEntries.size() == 1 && nativeEntries.get(0).usable(), "native vision vless parsed");
+        JSONObject nativeOut = new JSONObject(nativeEntries.get(0).outboundJson);
+        check(!nativeOut.has("multiplex"), "vision vless strips conflicting multiplex");
+        check("xudp".equals(nativeOut.getString("packet_encoding")), "native vless defaults packet_encoding=xudp");
     }
 
     private static void runtimeConfigModes() throws Exception {
@@ -284,28 +296,35 @@ public final class ProxyConfigSelfTest {
             JSONObject tun = root.getJSONArray("inbounds").getJSONObject(0);
             check("tun".equals(tun.getString("type")), mode + ": tun inbound");
             JSONArray address = tun.getJSONArray("address");
-            check(address.length() == 2, mode + ": two tun addresses");
+            check(address.length() == 1, mode + ": ipv4-only tun address");
             check("172.19.0.1/30".equals(address.getString(0)), mode + ": tun ipv4");
-            check("fdfe:dcba:9876::1/126".equals(address.getString(1)), mode + ": tun ipv6");
-            check(1500 == tun.getInt("mtu"), mode + ": mtu");
+            check(9000 == tun.getInt("mtu"), mode + ": mtu 9000");
             check("mixed".equals(tun.getString("stack")), mode + ": stack mixed");
             check(tun.getBoolean("auto_route"), mode + ": auto_route");
+            check(tun.getJSONArray("route_exclude_address").length() >= 5, mode + ": route_exclude_address");
 
             JSONObject mixed = root.getJSONArray("inbounds").getJSONObject(1);
             check("127.0.0.1".equals(mixed.getString("listen")), mode + ": mixed listen");
             check(2080 == mixed.getInt("listen_port"), mode + ": mixed port");
 
-            JSONObject clashApi = root.getJSONObject("experimental").getJSONObject("clash_api");
+            JSONObject exp = root.getJSONObject("experimental");
+            JSONObject clashApi = exp.getJSONObject("clash_api");
             check("127.0.0.1:9090".equals(clashApi.getString("external_controller")), mode + ": clash api");
             check("s3cret".equals(clashApi.getString("secret")), mode + ": clash secret");
+            check(mode.equals(clashApi.getString("default_mode")), mode + ": clash default_mode");
+            JSONObject cacheFile = exp.getJSONObject("cache_file");
+            check(cacheFile.getBoolean("enabled") && cacheFile.getBoolean("store_fakeip"), mode + ": cache_file + store_fakeip");
+            check(!cacheFile.has("store_rdrc"), mode + ": deprecated store_rdrc omitted for sing-box 1.14");
 
             JSONObject dns = root.getJSONObject("dns");
             check(!dns.has("independent_cache"), mode + ": deprecated independent_cache omitted for sing-box 1.14");
             check("ipv4_only".equals(dns.getString("strategy")),
                     mode + ": do not give apps unreachable proxy IPv6 destinations");
             JSONArray servers = dns.getJSONArray("servers");
+            check(servers.length() == 3, mode + ": proxy-dns + direct-dns + fakeip-dns");
             check("https".equals(servers.getJSONObject(0).getString("type")), mode + ": proxy DNS uses DoH HTTPS");
-            check("udp".equals(servers.getJSONObject(1).getString("type")), mode + ": local DNS stays direct UDP");
+            check("https".equals(servers.getJSONObject(1).getString("type")), mode + ": direct DNS uses DoH HTTPS");
+            check("fakeip".equals(servers.getJSONObject(2).getString("type")), mode + ": fakeip server present");
             check("1.1.1.1".equals(servers.getJSONObject(0).getString("server")), mode + ": proxy dns address");
             check("proxy".equals(servers.getJSONObject(0).getString("detour")), mode + ": proxy dns detour");
             check("223.5.5.5".equals(servers.getJSONObject(1).getString("server")), mode + ": direct dns address");
@@ -323,6 +342,7 @@ public final class ProxyConfigSelfTest {
             JSONArray rules = route.getJSONArray("rules");
             check(hasAction(rules, "hijack-dns"), mode + ": hijack-dns rule");
             check(hasAction(rules, "sniff"), mode + ": sniff rule");
+            check(hasAction(rules, "reject"), mode + ": local quic reject rule");
             check(hasRoute(rules, "direct", "ip_is_private"), mode + ": private ip direct");
             boolean hasCn = hasRoute(rules, "direct", "domain_suffix");
             check(hasCn == "Rule".equals(mode), mode + ": .cn direct only in RULE mode");
@@ -357,36 +377,66 @@ public final class ProxyConfigSelfTest {
         JSONArray rules = route.getJSONArray("rules");
         check("sniff".equals(rules.getJSONObject(0).getString("action")), "srs route[0]=sniff");
         check("hijack-dns".equals(rules.getJSONObject(1).getString("action")), "srs route[1]=hijack-dns");
-        check(rules.getJSONObject(2).optBoolean("ip_is_private", false), "srs route[2]=ip_is_private");
-        check(containsTag(rules.getJSONObject(3).getJSONArray("rule_set"), ProxyRules.TAG_GEOSITE_PRIVATE)
-                && containsTag(rules.getJSONObject(3).getJSONArray("rule_set"), ProxyRules.TAG_GEOIP_PRIVATE),
-                "srs route[3]=private direct");
-        check(containsTag(rules.getJSONObject(4).getJSONArray("rule_set"), ProxyRules.TAG_GEOSITE_CN)
-                && "direct".equals(rules.getJSONObject(4).getString("outbound")),
-                "srs route[4]=geosite-cn direct");
-        check(containsTag(rules.getJSONObject(5).getJSONArray("rule_set"), ProxyRules.TAG_GEOSITE_GEOLOCATION_NOT_CN)
-                && "proxy".equals(rules.getJSONObject(5).getString("outbound")),
-                "srs route[5]=geosite-geolocation-!cn proxy");
-        check("resolve".equals(rules.getJSONObject(6).getString("action"))
-                && "direct-dns".equals(rules.getJSONObject(6).getString("server")),
-                "srs route[6]=resolve via direct-dns");
+        check("quic".equals(rules.getJSONObject(2).optString("protocol"))
+                && "reject".equals(rules.getJSONObject(2).getString("action")), "srs route[2]=quic reject");
+        check(rules.getJSONObject(3).optBoolean("ip_is_private", false), "srs route[3]=ip_is_private");
+        check(containsTag(rules.getJSONObject(4).getJSONArray("rule_set"), ProxyRules.TAG_GEOSITE_PRIVATE)
+                && containsTag(rules.getJSONObject(4).getJSONArray("rule_set"), ProxyRules.TAG_GEOIP_PRIVATE),
+                "srs route[4]=private direct");
+        check(containsTag(rules.getJSONObject(5).getJSONArray("rule_set"), ProxyRules.TAG_GEOSITE_CN)
+                && "direct".equals(rules.getJSONObject(5).getString("outbound")),
+                "srs route[5]=geosite-cn direct");
+        check(containsTag(rules.getJSONObject(6).getJSONArray("rule_set"), ProxyRules.TAG_GEOSITE_GEOLOCATION_NOT_CN)
+                && "proxy".equals(rules.getJSONObject(6).getString("outbound")),
+                "srs route[6]=geosite-geolocation-!cn proxy");
         check(containsTag(rules.getJSONObject(7).getJSONArray("rule_set"), ProxyRules.TAG_GEOIP_CN)
                 && "direct".equals(rules.getJSONObject(7).getString("outbound")),
-                "srs route[7]=geoip-cn direct");
+                "srs route[7]=geoip-cn direct without blocking direct-dns resolve");
 
         JSONArray dnsRules = cfg.getJSONObject("dns").getJSONArray("rules");
-        check(dnsRules.length() == 3, "srs dns.rules has 3 geosite rules");
+        check(dnsRules.length() >= 4, "srs dns.rules has bypass + private + cn + fakeip rules");
+        check("fakeip-dns".equals(dnsRules.getJSONObject(dnsRules.length() - 1).getString("server")),
+                "srs dns.rules ends with A/AAAA fakeip-dns");
         for (int i = 0; i < dnsRules.length(); i++) {
-            JSONArray rs = dnsRules.getJSONObject(i).getJSONArray("rule_set");
+            JSONArray rs = dnsRules.getJSONObject(i).optJSONArray("rule_set");
+            if (rs == null) continue;
             for (int j = 0; j < rs.length(); j++) {
                 check(!rs.getString(j).startsWith("geoip-"), "dns.rules never references geoip-*");
             }
         }
 
-        // Global 模式绝不挂载任何 rule_set
+        // Global 模式绝不挂载任何 rule_set，但仍保留 Fake-IP 加速 DNS
         JSONObject globalCfg = new JSONObject(ProxyConfig.buildRuntimeConfig(outbound, "Global", "sec", srsRules));
         check(!globalCfg.getJSONObject("route").has("rule_set"), "global ignores rule_set");
-        check(!globalCfg.getJSONObject("dns").has("rules"), "global ignores dns rules");
+        check("fakeip-dns".equals(globalCfg.getJSONObject("dns").getJSONArray("rules")
+                .getJSONObject(globalCfg.getJSONObject("dns").getJSONArray("rules").length() - 1).getString("server")),
+                "global keeps fakeip DNS rule");
+    }
+
+    /** 验证统一热切换配置：selector("proxy") + urltest("auto") + clash_mode 路由与 DNS 分流。 */
+    private static void runtimeConfigUnifiedHotSwitch() throws Exception {
+        Map<String, String> pool = new LinkedHashMap<>();
+        pool.put("node_0", new JSONObject().put("type", "trojan").put("server", "a.example.com")
+                .put("server_port", 443).put("password", "p0").toString());
+        pool.put("node_1", new JSONObject().put("type", "trojan").put("server", "b.example.com")
+                .put("server_port", 443).put("password", "p1").toString());
+        JSONObject unified = new JSONObject(ProxyConfig.buildUnifiedRuntimeConfig(
+                pool, ProxyConfig.AUTO_SELECT_TAG, "Rule", "sec", null, 19092));
+        JSONArray outs = unified.getJSONArray("outbounds");
+        check("direct".equals(outs.getJSONObject(0).getString("tag")), "unified[0]=direct");
+        check("selector".equals(outs.getJSONObject(1).getString("type"))
+                && "proxy".equals(outs.getJSONObject(1).getString("tag"))
+                && ProxyConfig.AUTO_SELECT_TAG.equals(outs.getJSONObject(1).getString("default")),
+                "unified[1]=selector proxy defaulting to auto");
+        check("urltest".equals(outs.getJSONObject(2).getString("type"))
+                && ProxyConfig.AUTO_SELECT_TAG.equals(outs.getJSONObject(2).getString("tag"))
+                && "http://www.gstatic.com/generate_204".equals(outs.getJSONObject(2).getString("url")),
+                "unified[2]=urltest auto using http 204");
+        check("127.0.0.1:19092".equals(unified.getJSONObject("experimental")
+                .getJSONObject("clash_api").getString("external_controller")), "unified port 19092");
+        JSONArray routeRules = unified.getJSONObject("route").getJSONArray("rules");
+        check(hasRoute(routeRules, "direct", "clash_mode"), "unified route has clash_mode Direct");
+        check(hasRoute(routeRules, "proxy", "clash_mode"), "unified route has clash_mode Global");
     }
 
     /** 验证六参 buildRuntimeConfigWithPool：自定义 Clash API 端口、端口回退与坏候选节点容错。 */

@@ -52,6 +52,18 @@ public final class ProxyRulesStore {
     private static final String KEY_V2_ENTRIES = "rules_v2_entries";
     private static final String KEY_V2_SOURCE = "rules_v2_source";
     private static final String KEY_V2_PACKAGES = "rules_v2_packages";
+    private static final String KEY_V2_COMMIT = "rules_v2_commit";
+
+    // 本地 DNS 过滤与防追踪（可选扩展，默认关闭，不影响核心分流规则包）
+    private static final String KEY_DNS_FILTER_ENABLED = "dns_filter_enabled";
+    private static final String KEY_DNS_FILTER_WHITELIST = "dns_filter_whitelist";
+    private static final String KEY_DNS_ADS_SHA = "dns_filter_ads_sha";
+    private static final String KEY_DNS_ADS_ENTRIES = "dns_filter_ads_entries";
+    private static final String KEY_DNS_ADS_UPDATED_AT = "dns_filter_ads_updated_at";
+    private static final String KEY_DNS_ADS_BYTES = "dns_filter_ads_bytes";
+    private static final SrsSpec ADS_SRS_SPEC =
+            new SrsSpec(ProxyRules.TAG_GEOSITE_ADS, "geo/geosite/category-ads-all.srs", 500);
+    private static final int MAX_ADS_SRS_BYTES = 4 * 1024 * 1024;
 
     private static final int MAX_REDIRECTS = 5;
     private static final int CONNECT_TIMEOUT_MS = 10000;
@@ -61,9 +73,40 @@ public final class ProxyRulesStore {
 
     private static final String BUILTIN_ASSET_DIR = "rules";
     private static final String BUILTIN_MANIFEST = "manifest.json";
+    private static final java.util.regex.Pattern GIT_SING_REF_PATTERN =
+            java.util.regex.Pattern.compile("([0-9a-f]{40})\\s+refs/heads/sing");
+
+    private static final class SrsSpec {
+        final String tag;
+        final String relPath;
+        final int minEntries;
+
+        SrsSpec(String tag, String relPath, int minEntries) {
+            this.tag = tag;
+            this.relPath = relPath;
+            this.minEntries = minEntries;
+        }
+    }
+
+    private static final SrsSpec[] META_SRS_SPECS = {
+            new SrsSpec(ProxyRules.TAG_GEOSITE_PRIVATE, "geo/geosite/private.srs", 10),
+            new SrsSpec(ProxyRules.TAG_GEOSITE_CN, "geo/geosite/cn.srs", 10_000),
+            new SrsSpec(ProxyRules.TAG_GEOSITE_GEOLOCATION_NOT_CN, "geo/geosite/geolocation-!cn.srs", 5_000),
+            new SrsSpec(ProxyRules.TAG_GEOIP_PRIVATE, "geo/geoip/private.srs", 5),
+            new SrsSpec(ProxyRules.TAG_GEOIP_CN, "geo/geoip/cn.srs", 500),
+    };
+
+    private static final class NonRetriableIOException extends IOException {
+        NonRetriableIOException(String message) {
+            super(message);
+        }
+    }
     private static volatile ProxyRules BUILT_IN;
     private static volatile int BUILT_IN_ENTRIES = -1;
     private static volatile int BUILT_IN_PACKAGES = 5;
+    /** 缓存进程内已通过 SHA-256 + 结构校验的不可变 .srs 文件指纹（path -> sha:size:mtime），避免每次启停重解析 14 万条规则。 */
+    private static final java.util.concurrent.ConcurrentHashMap<String, String> VERIFIED_SRS_CACHE =
+            new java.util.concurrent.ConcurrentHashMap<>();
 
     /** 旧版 V1 候选结构（兼容既有测试）。 */
     public static final class Pending {
@@ -201,6 +244,8 @@ public final class ProxyRulesStore {
                 .remove(KEY_V2_ENTRIES)
                 .remove(KEY_V2_SOURCE)
                 .remove(KEY_V2_PACKAGES)
+                .remove(KEY_V2_COMMIT)
+                .remove(KEY_UPSTREAM)
                 .remove(KEY_SHA)
                 .remove(KEY_UPDATED_AT)
                 .remove(KEY_ENTRIES)
@@ -227,12 +272,29 @@ public final class ProxyRulesStore {
             String sha = tagMap.get(tag);
             if (!ProxyRules.isSha256Hex(sha)) return null;
             File f = srsArtifact(sha);
-            if (!ProxyRules.verifySrsFile(f, sha)) return null;
+            if (!isVerifiedSrsFast(f, sha)) return null;
             files.put(tag, f);
         }
         int entries = prefs().getInt(KEY_V2_ENTRIES, -1);
         String source = prefs().getString(KEY_V2_SOURCE, "MetaCubeX/meta-rules-dat@sing");
         return ProxyRules.fromSrsFiles(files, version, false, source, entries);
+    }
+
+    private static boolean isVerifiedSrsFast(File file, String expectedSha) {
+        if (file == null || !file.isFile() || !ProxyRules.isSha256Hex(expectedSha)) return false;
+        long len = file.length();
+        if (len < 4 || len > ProxyRules.MAX_BYTES) return false;
+        String key = file.getPath();
+        String sig = expectedSha + ":" + len + ":" + file.lastModified();
+        if (sig.equals(VERIFIED_SRS_CACHE.get(key))) {
+            return true;
+        }
+        if (!ProxyRules.verifySrsFile(file, expectedSha)) {
+            VERIFIED_SRS_CACHE.remove(key);
+            return false;
+        }
+        VERIFIED_SRS_CACHE.put(key, sig);
+        return true;
     }
 
     private Map<String, String> readV2TagMap() {
@@ -426,15 +488,15 @@ public final class ProxyRulesStore {
         URL hub = parseUrl(hubUrl, "更新接口地址");
         URL target = parseUrl(targetUrl, "规则地址");
         if (!"https".equals(hub.getProtocol()) || !"https".equals(target.getProtocol())) {
-            throw new IOException("规则地址必须使用 HTTPS");
+            throw new NonRetriableIOException("规则地址必须使用 HTTPS");
         }
         if (hub.getUserInfo() != null || target.getUserInfo() != null) {
-            throw new IOException("地址不能包含账户信息");
+            throw new NonRetriableIOException("地址不能包含账户信息");
         }
-        if (!sameOrigin(hub, target)) throw new IOException("规则地址必须与更新源同源");
+        if (!sameOrigin(hub, target)) throw new NonRetriableIOException("规则地址必须与更新源同源");
         if (!target.getPath().matches(pathRegex)
                 || target.getQuery() != null || target.getRef() != null) {
-            throw new IOException("规则地址路径不合法");
+            throw new NonRetriableIOException("规则地址路径不合法");
         }
         return target.toString();
     }
@@ -449,11 +511,11 @@ public final class ProxyRulesStore {
     }
 
     private static URL parseUrl(String raw, String label) throws IOException {
-        if (raw == null || raw.trim().isEmpty()) throw new IOException(label + "为空");
+        if (raw == null || raw.trim().isEmpty()) throw new NonRetriableIOException(label + "为空");
         try {
             return new URL(raw.trim());
         } catch (Exception error) {
-            throw new IOException(label + "不是合法 URL");
+            throw new NonRetriableIOException(label + "不是合法 URL");
         }
     }
 
@@ -581,7 +643,7 @@ public final class ProxyRulesStore {
     public JSONObject fetchManifest(String hubUrl) throws IOException {
         URL hub = parseUrl(hubUrl, "更新接口地址");
         if (!"https".equals(hub.getProtocol()) || hub.getUserInfo() != null) {
-            throw new IOException("更新接口必须使用无凭据的 HTTPS 地址");
+            throw new NonRetriableIOException("更新接口必须使用无凭据的 HTTPS 地址");
         }
         byte[] bytes = fetchWithFallback(hubUrl, hub, null);
         try {
@@ -591,10 +653,248 @@ public final class ProxyRulesStore {
         }
     }
 
+    /**
+     * 直接从官方上游 {@code MetaCubeX/meta-rules-dat}（{@code sing} 分支）检测并拉取 5 个核心
+     * {@code .srs} 二进制规则集，内置 jsDelivr / GitHub Raw 多镜像回退与物理网卡/VPN 双通道回退。
+     *
+     * @return 若存在新版本则返回待提交包组；若本地规则与云端完全一致则返回 {@code null}
+     */
+    public PendingSrsBundle downloadDirectMetaBundle() throws IOException {
+        String latestCommit = resolveLatestMetaSingCommit();
+        boolean cloudReady = isActiveCloudV2Ready();
+        String activeCommit = cloudReady
+                ? prefs().getString(KEY_V2_COMMIT, "")
+                : readBuiltInManifestCommit();
+
+        if (!latestCommit.isEmpty() && latestCommit.equals(activeCommit)
+                && (cloudReady || builtIn().hasBinaryRuleSets())) {
+            recordFailure("");
+            return null;
+        }
+
+        Map<String, String> tagToSha = new LinkedHashMap<>();
+        Map<String, File> stagedFiles = new LinkedHashMap<>();
+        long sumBytes = 0;
+        int sumEntries = 0;
+
+        for (SrsSpec spec : META_SRS_SPECS) {
+            byte[] data = fetchSrsFromMirrors(spec, latestCommit);
+            SrsRuleSet parsed = SrsRuleSet.parse(data);
+            if (parsed.isEmpty() || parsed.entryCount() < spec.minEntries) {
+                throw new IOException("云端规则分包条目异常: " + spec.tag);
+            }
+            sumBytes += data.length;
+            if (sumBytes > ProxyRules.MAX_BYTES) {
+                throw new IOException("规则总体积超过上限");
+            }
+            sumEntries += parsed.entryCount();
+            if (sumEntries > ProxyRules.MAX_ENTRIES) {
+                throw new IOException("规则总条目超过上限");
+            }
+
+            String sha = ProxyRules.sha256Hex(data);
+            File target = srsArtifact(sha);
+            if (!ProxyRules.verifySrsFile(target, sha) || target.length() != data.length) {
+                if (!ProxyRules.writeAtomic(target, data)) {
+                    throw new IOException("规则文件写入磁盘失败");
+                }
+            }
+            tagToSha.put(spec.tag, sha);
+            stagedFiles.put(spec.tag, target);
+        }
+
+        Map<String, String> activeTagShas = cloudReady ? readV2TagMap() : readBuiltInTagShas();
+        if (allTagsMatch(tagToSha, activeTagShas)) {
+            if (cloudReady && !latestCommit.isEmpty()) {
+                prefs().edit().putString(KEY_V2_COMMIT, latestCommit).remove(KEY_UPSTREAM).apply();
+            }
+            recordFailure("");
+            return null;
+        }
+
+        String version = computeV2Version(tagToSha);
+        String summary = "MetaCubeX/meta-rules-dat@sing"
+                + (latestCommit.length() >= 7 ? " (" + latestCommit.substring(0, 7) + ")" : "");
+        ProxyRules rules = ProxyRules.fromSrsFiles(stagedFiles, version, false, summary, sumEntries);
+        return new PendingSrsBundle(version, latestCommit, summary, tagToSha, stagedFiles,
+                sumEntries, sumBytes, rules);
+    }
+
+    private String resolveLatestMetaSingCommit() {
+        try {
+            byte[] adv = fetchTrustedMeta(
+                    "https://github.com/MetaCubeX/meta-rules-dat.git/info/refs?service=git-upload-pack");
+            java.util.regex.Matcher matcher = GIT_SING_REF_PATTERN.matcher(
+                    new String(adv, StandardCharsets.UTF_8));
+            if (matcher.find()) {
+                return matcher.group(1);
+            }
+        } catch (IOException ignored) {
+        }
+        try {
+            byte[] jsonBytes = fetchTrustedMeta(
+                    "https://api.github.com/repos/MetaCubeX/meta-rules-dat/git/ref/heads/sing");
+            JSONObject obj = new JSONObject(new String(jsonBytes, StandardCharsets.UTF_8));
+            JSONObject refObj = obj.optJSONObject("object");
+            String sha = refObj == null ? "" : refObj.optString("sha", "").trim();
+            if (sha.matches("[0-9a-f]{40}")) {
+                return sha;
+            }
+        } catch (Exception ignored) {
+        }
+        return "";
+    }
+
+    private byte[] fetchSrsFromMirrors(SrsSpec spec, String commit) throws IOException {
+        String[] candidates = commit.isEmpty()
+                ? new String[]{
+                        "https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@sing/" + spec.relPath,
+                        "https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@sing/" + spec.relPath
+                }
+                : new String[]{
+                        "https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@" + commit + "/" + spec.relPath,
+                        "https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@" + commit + "/" + spec.relPath,
+                        "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/" + commit + "/" + spec.relPath
+                };
+        IOException lastError = null;
+        for (String url : candidates) {
+            try {
+                byte[] data = fetchTrustedMeta(url);
+                SrsRuleSet parsed = SrsRuleSet.parse(data);
+                if (!parsed.isEmpty() && parsed.entryCount() >= spec.minEntries) {
+                    return data;
+                }
+                lastError = new IOException("规则分包内容不完整");
+            } catch (IOException error) {
+                lastError = error;
+            }
+        }
+        throw lastError != null ? lastError : new IOException("云端暂不可达，继续使用原规则");
+    }
+
+    private static boolean allTagsMatch(Map<String, String> a, Map<String, String> b) {
+        if (a == null || b == null || a.size() < ProxyRules.CORE_TAGS.size()
+                || b.size() < ProxyRules.CORE_TAGS.size()) {
+            return false;
+        }
+        for (String tag : ProxyRules.CORE_TAGS) {
+            String shaA = a.get(tag);
+            String shaB = b.get(tag);
+            if (!ProxyRules.isSha256Hex(shaA) || !shaA.equals(shaB)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static String computeV2Version(Map<String, String> tagToSha) {
+        StringBuilder sb = new StringBuilder();
+        for (String tag : ProxyRules.CORE_TAGS) {
+            sb.append(tag).append('=').append(tagToSha.get(tag)).append('\n');
+        }
+        return ProxyRules.sha256Hex(sb.toString().getBytes(StandardCharsets.UTF_8));
+    }
+
+    private String readBuiltInManifestCommit() {
+        try {
+            byte[] bytes = readAssetBytes(BUILTIN_ASSET_DIR + "/" + BUILTIN_MANIFEST);
+            JSONObject manifest = new JSONObject(new String(bytes, StandardCharsets.UTF_8));
+            return manifest.optString("commit", "").trim();
+        } catch (Exception ignored) {
+            return "";
+        }
+    }
+
+    private Map<String, String> readBuiltInTagShas() {
+        Map<String, String> out = new LinkedHashMap<>();
+        try {
+            byte[] bytes = readAssetBytes(BUILTIN_ASSET_DIR + "/" + BUILTIN_MANIFEST);
+            JSONObject manifest = new JSONObject(new String(bytes, StandardCharsets.UTF_8));
+            JSONArray files = manifest.optJSONArray("files");
+            if (files == null) return out;
+            for (int i = 0; i < files.length(); i++) {
+                JSONObject item = files.optJSONObject(i);
+                if (item == null) continue;
+                String tag = item.optString("tag", "").trim();
+                String sha = item.optString("sha256", "").trim();
+                if (!tag.isEmpty() && ProxyRules.isSha256Hex(sha)) {
+                    out.put(tag, sha);
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return out;
+    }
+
+    private static boolean isTrustedMetaHost(String host) {
+        if (host == null) return false;
+        String lower = host.toLowerCase(Locale.ROOT);
+        return "github.com".equals(lower)
+                || "api.github.com".equals(lower)
+                || "raw.githubusercontent.com".equals(lower)
+                || "objects.githubusercontent.com".equals(lower)
+                || "cdn.jsdelivr.net".equals(lower)
+                || "fastly.jsdelivr.net".equals(lower);
+    }
+
+    private byte[] fetchTrustedMeta(String targetUrl) throws IOException {
+        URL parsed = parseUrl(targetUrl, "规则源地址");
+        if (!"https".equals(parsed.getProtocol()) || parsed.getUserInfo() != null
+                || !isTrustedMetaHost(parsed.getHost())) {
+            throw new NonRetriableIOException("不受信任的规则源地址");
+        }
+        try {
+            return fetchTrusted(targetUrl, true);
+        } catch (NonRetriableIOException fatal) {
+            throw fatal;
+        } catch (IOException transientFailure) {
+            return fetchTrusted(targetUrl, false);
+        }
+    }
+
+    private byte[] fetchTrusted(String start, boolean physicalFirst) throws IOException {
+        String current = start;
+        for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
+            HttpURLConnection conn = null;
+            try {
+                conn = openConnection(new URL(current), physicalFirst);
+                conn.setInstanceFollowRedirects(false);
+                conn.setRequestProperty("User-Agent", "PocketKit-Rules/2");
+                conn.setRequestProperty("Accept", "*/*");
+                conn.setRequestProperty("Accept-Encoding", "identity");
+                conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
+                conn.setReadTimeout(READ_TIMEOUT_MS);
+                int status = conn.getResponseCode();
+                if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
+                    String location = conn.getHeaderField("Location");
+                    if (location == null || location.trim().isEmpty()) {
+                        throw new NonRetriableIOException("跳转缺少目标");
+                    }
+                    URL next = new URL(new URL(current), location.trim());
+                    if (!"https".equals(next.getProtocol()) || next.getUserInfo() != null
+                            || !isTrustedMetaHost(next.getHost())) {
+                        throw new NonRetriableIOException("拒绝跳转至非白名单规则源");
+                    }
+                    current = next.toString();
+                    continue;
+                }
+                if (status < 200 || status >= 300) {
+                    throw new IOException("HTTP " + status);
+                }
+                return readBounded(conn);
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+        }
+        throw new NonRetriableIOException("跳转次数超过 " + MAX_REDIRECTS);
+    }
+
     private byte[] fetchWithFallback(String start, URL hub, String pathRegex) throws IOException {
         try {
             return fetch(start, hub, pathRegex, true);
-        } catch (java.net.SocketException | java.net.SocketTimeoutException | javax.net.ssl.SSLException transientFailure) {
+        } catch (NonRetriableIOException fatal) {
+            throw fatal;
+        } catch (IOException transientFailure) {
             return fetch(start, hub, pathRegex, false);
         }
     }
@@ -635,18 +935,22 @@ public final class ProxyRulesStore {
                 int status = conn.getResponseCode();
                 if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
                     String location = conn.getHeaderField("Location");
-                    if (location == null || location.trim().isEmpty()) throw new IOException("跳转缺少目标");
+                    if (location == null || location.trim().isEmpty()) {
+                        throw new NonRetriableIOException("跳转缺少目标");
+                    }
                     URL next = new URL(new URL(current), location.trim());
                     if (!"https".equals(next.getProtocol()) || next.getUserInfo() != null
                             || !sameOrigin(hub, next)) {
-                        throw new IOException("拒绝跨源跳转");
+                        throw new NonRetriableIOException("拒绝跨源跳转");
                     }
                     if (pathRegex != null) {
                         current = sameOriginTypedUrl(hub.toString(), next.toString(), pathRegex);
                     } else {
                         current = next.toString();
                     }
-                    if (!new URL(start).getPath().equals(next.getPath())) throw new IOException("跳转规则版本不一致");
+                    if (!new URL(start).getPath().equals(next.getPath())) {
+                        throw new NonRetriableIOException("跳转规则版本不一致");
+                    }
                     continue;
                 }
                 if (status < 200 || status >= 300) throw new IOException("HTTP " + status);
@@ -655,7 +959,7 @@ public final class ProxyRulesStore {
                 if (conn != null) conn.disconnect();
             }
         }
-        throw new IOException("跳转次数超过 " + MAX_REDIRECTS);
+        throw new NonRetriableIOException("跳转次数超过 " + MAX_REDIRECTS);
     }
 
     private static byte[] readBounded(HttpURLConnection conn) throws IOException {
@@ -665,7 +969,9 @@ public final class ProxyRulesStore {
             byte[] buffer = new byte[16384];
             int read;
             while ((read = in.read(buffer)) != -1) {
-                if (out.size() + read > ProxyRules.MAX_BYTES) throw new IOException("规则体积超过上限");
+                if (out.size() + read > ProxyRules.MAX_BYTES) {
+                    throw new NonRetriableIOException("规则体积超过上限");
+                }
                 out.write(buffer, 0, read);
             }
             return out.toByteArray();
@@ -733,6 +1039,8 @@ public final class ProxyRulesStore {
                 .putInt(KEY_V2_ENTRIES, pending.totalEntries)
                 .putString(KEY_V2_SOURCE, pending.sourceSummary)
                 .putInt(KEY_V2_PACKAGES, pending.files.size())
+                .putString(KEY_V2_COMMIT, pending.sourceCommit == null ? "" : pending.sourceCommit)
+                .remove(KEY_UPSTREAM)
                 .remove(KEY_SHA)
                 .remove(KEY_UPDATED_AT)
                 .remove(KEY_ENTRIES)
@@ -770,6 +1078,8 @@ public final class ProxyRulesStore {
         Set<String> keep = new HashSet<>();
         if (active != null) keep.addAll(active.values());
         if (previous != null) keep.addAll(previous.values());
+        String adsSha = prefs().getString(KEY_DNS_ADS_SHA, "");
+        if (ProxyRules.isSha256Hex(adsSha)) keep.add(adsSha);
         File[] files = srsStoreDir().listFiles();
         if (files == null) return;
         for (File f : files) {
@@ -782,27 +1092,122 @@ public final class ProxyRulesStore {
         }
     }
 
-    public void recordUpstreams(JSONObject payload) {
-        String summary = upstreamSummary(payload);
-        if (!summary.isEmpty()) prefs().edit().putString(KEY_UPSTREAM, summary).apply();
+    // ---------------------------------------------------------------- 本地 DNS 过滤与防追踪
+
+    public boolean isDnsFilterEnabled() {
+        return prefs().getBoolean(KEY_DNS_FILTER_ENABLED, false);
     }
 
-    static String upstreamSummary(JSONObject payload) {
-        JSONObject releases = payload.optJSONObject("upstreamReleases");
-        if (releases == null) return "";
-        StringBuilder summary = new StringBuilder();
-        for (String[] watch : new String[][]{{"flclash", "FlClash"}, {"mihomo", "Mihomo"}, {"singbox", "sing-box"}}) {
-            JSONObject release = releases.optJSONObject(watch[0]);
-            String tag = release == null ? "" : release.optString("tag", "");
-            if (!tag.matches("[A-Za-z0-9._+-]{1,64}")) continue;
-            if (summary.length() > 0) summary.append(" · ");
-            summary.append(watch[1]).append(' ').append(tag);
+    public void setDnsFilterEnabled(boolean enabled) {
+        prefs().edit().putBoolean(KEY_DNS_FILTER_ENABLED, enabled).commit();
+    }
+
+    public String getDnsFilterWhitelistRaw() {
+        return prefs().getString(KEY_DNS_FILTER_WHITELIST, "");
+    }
+
+    public void setDnsFilterWhitelistRaw(String raw) {
+        java.util.List<String> normalized = ProxyRules.normalizeWhitelist(raw);
+        String joined = String.join("\n", normalized);
+        prefs().edit().putString(KEY_DNS_FILTER_WHITELIST, joined).commit();
+    }
+
+    public ProxyRules.DnsFilterOptions loadDnsFilterOptions() {
+        boolean enabled = isDnsFilterEnabled();
+        java.util.List<String> whitelist = ProxyRules.normalizeWhitelist(getDnsFilterWhitelistRaw());
+        String adsPath = "";
+        if (enabled) {
+            String sha = prefs().getString(KEY_DNS_ADS_SHA, "");
+            if (ProxyRules.isSha256Hex(sha)) {
+                File f = srsArtifact(sha);
+                if (isVerifiedSrsFast(f, sha)) {
+                    adsPath = f.getAbsolutePath();
+                }
+            }
         }
-        return summary.length() == 0 ? "" : "上游观察：" + summary + "（协议变更需升级 APK）";
+        return new ProxyRules.DnsFilterOptions(enabled, whitelist, adsPath);
+    }
+
+    public boolean hasAdsRuleSet() {
+        String sha = prefs().getString(KEY_DNS_ADS_SHA, "");
+        return ProxyRules.isSha256Hex(sha) && srsArtifact(sha).isFile();
+    }
+
+    /** 按需从已信任的 MetaCubeX/meta-rules-dat@sing 镜像拉取并验签广告/追踪 .srs 增强包。 */
+    public int downloadAdsRuleSet() throws IOException {
+        String commit = resolveLatestMetaSingCommit();
+        byte[] data = fetchSrsFromMirrors(ADS_SRS_SPEC, commit);
+        if (data.length > MAX_ADS_SRS_BYTES) {
+            throw new IOException("增强规则包体积超过 4 MiB 上限，已跳过");
+        }
+        SrsRuleSet parsed = SrsRuleSet.parse(data);
+        if (parsed.isEmpty() || parsed.entryCount() < ADS_SRS_SPEC.minEntries) {
+            throw new IOException("增强规则包条目异常");
+        }
+        String sha = ProxyRules.sha256Hex(data);
+        File target = srsArtifact(sha);
+        if (!ProxyRules.verifySrsFile(target, sha) || target.length() != data.length) {
+            if (!ProxyRules.writeAtomic(target, data)) {
+                throw new IOException("增强规则文件写入失败");
+            }
+        }
+        String prevSha = prefs().getString(KEY_DNS_ADS_SHA, "");
+        boolean saved = prefs().edit()
+                .putString(KEY_DNS_ADS_SHA, sha)
+                .putInt(KEY_DNS_ADS_ENTRIES, parsed.entryCount())
+                .putLong(KEY_DNS_ADS_UPDATED_AT, System.currentTimeMillis())
+                .putLong(KEY_DNS_ADS_BYTES, data.length)
+                .commit();
+        if (!saved) throw new IOException("增强规则状态保存失败");
+        if (ProxyRules.isSha256Hex(prevSha) && !prevSha.equals(sha)) {
+            pruneSrsArtifacts(readV2TagMap(), Collections.emptyMap());
+        }
+        return parsed.entryCount();
+    }
+
+    public void clearAdsRuleSet() {
+        String prevSha = prefs().getString(KEY_DNS_ADS_SHA, "");
+        prefs().edit()
+                .remove(KEY_DNS_ADS_SHA)
+                .remove(KEY_DNS_ADS_ENTRIES)
+                .remove(KEY_DNS_ADS_UPDATED_AT)
+                .remove(KEY_DNS_ADS_BYTES)
+                .commit();
+        if (ProxyRules.isSha256Hex(prevSha)) {
+            pruneSrsArtifacts(readV2TagMap(), Collections.emptyMap());
+        }
+    }
+
+    /** 主线程安全的 DNS 过滤状态摘要。 */
+    public String dnsFilterStatusSummary() {
+        boolean on = isDnsFilterEnabled();
+        int whitelistCount = ProxyRules.normalizeWhitelist(getDnsFilterWhitelistRaw()).size();
+        StringBuilder sb = new StringBuilder();
+        sb.append(on ? "已开启" : "已关闭");
+        sb.append(" · 内置 ").append(ProxyRules.DEFAULT_TRACKER_SUFFIXES.size()).append(" 条追踪域");
+        if (hasAdsRuleSet()) {
+            int entries = prefs().getInt(KEY_DNS_ADS_ENTRIES, 0);
+            long kb = Math.max(1L, prefs().getLong(KEY_DNS_ADS_BYTES, 0L) / 1024L);
+            long updatedAt = prefs().getLong(KEY_DNS_ADS_UPDATED_AT, 0L);
+            String date = updatedAt > 0
+                    ? new SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(new Date(updatedAt))
+                    : "";
+            sb.append(" + 增强 .srs");
+            if (entries > 0) sb.append(" ").append(entries).append(" 条");
+            sb.append(" (").append(kb).append(" KB");
+            if (!date.isEmpty()) sb.append(" · ").append(date);
+            sb.append(")");
+        } else {
+            sb.append("（未下载增强 .srs，可按需拉取）");
+        }
+        if (whitelistCount > 0) {
+            sb.append(" · 白名单 ").append(whitelistCount).append(" 项");
+        }
+        return sb.toString();
     }
 
     public void recordFailure(String reason) {
-        prefs().edit().putString(KEY_ERROR, reason == null ? "" : reason).apply();
+        prefs().edit().putString(KEY_ERROR, reason == null ? "" : reason).remove(KEY_UPSTREAM).apply();
     }
 
     private boolean isActiveCloudV2Ready() {
@@ -835,9 +1240,7 @@ public final class ProxyRulesStore {
      */
     public String statusLine() {
         String error = getLastError();
-        String upstream = prefs().getString(KEY_UPSTREAM, "");
-        String suffix = (error.isEmpty() ? "" : " · 最近失败：" + error)
-                + (upstream.isEmpty() ? "" : "\n" + upstream);
+        String suffix = error.isEmpty() ? "" : " · 最近失败：" + error;
 
         if (isActiveCloudV2Ready()) {
             String v2 = getActiveV2Version();

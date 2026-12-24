@@ -23,9 +23,15 @@ def collect_flat_props(schema, node):
     return props
 
 
-def load_props(schema, name, action):
-    """合并 Rule/DNSRule 普通分支中对应 action 的合法字段集合。"""
-    template = schema["$defs"][name]["oneOf"][0]
+def load_props(schema, name, action, logical=False):
+    """合并 Rule/DNSRule 普通或 logical 分支中对应 action 的合法字段集合。"""
+    branches = schema["$defs"][name]["oneOf"]
+    template = branches[0]
+    if logical:
+        for b in branches:
+            if "logical" in str(b):
+                template = b
+                break
     props = {}
     for part in template.get("allOf", []):
         ref = part.get("$ref")
@@ -59,23 +65,11 @@ def check_typed_fields(obj, props, where):
     return errors
 
 
-def check_rule(schema, rule, kind, defined_rule_sets, where):
-    """校验单条路由规则或 DNS 规则。"""
+def check_rule_set_refs(rule, kind, defined_rule_sets, where):
+    """递归校验 rule_set 引用（含 logical 嵌套子规则）。"""
     errors = []
-    action = rule.get("action")
-    name = "Rule" if kind == "route" else "DNSRule"
-    if action is None:
-        return [f"{where}: 缺少 action"]
-    props = load_props(schema, name, action)
-    if "action" not in props:
-        return [f"{where}: action '{action}' 对 {name} 非法"]
-    errors += check_typed_fields(rule, props, where)
-    if action == "route" and kind == "route" and "outbound" not in rule:
-        errors.append(f"{where}: route 动作缺少 outbound")
-    if action == "route" and kind == "dns" and "server" not in rule:
-        errors.append(f"{where}: dns route 动作缺少 server")
-
-    # 校验引用的 rule_set 是否已在 route.rule_set 声明，并阻止普通 dns.rules 引用 geoip-*
+    if not isinstance(rule, dict):
+        return errors
     rule_sets = rule.get("rule_set")
     if isinstance(rule_sets, list):
         for tag in rule_sets:
@@ -85,6 +79,29 @@ def check_rule(schema, rule, kind, defined_rule_sets, where):
                 errors.append(f"{where}: 引用了未声明的 rule_set '{tag}'")
             elif kind == "dns" and not rule.get("match_response") and tag.startswith("geoip-"):
                 errors.append(f"{where}: 非 match_response 的 dns.rules 禁止引用纯 IP 规则集 '{tag}'")
+    if rule.get("type") == "logical" and isinstance(rule.get("rules"), list):
+        for idx, sub in enumerate(rule["rules"]):
+            errors += check_rule_set_refs(sub, kind, defined_rule_sets, f"{where}.rules[{idx}]")
+    return errors
+
+
+def check_rule(schema, rule, kind, defined_rule_sets, where):
+    """校验单条路由规则或 DNS 规则。"""
+    errors = []
+    action = rule.get("action")
+    name = "Rule" if kind == "route" else "DNSRule"
+    if action is None:
+        return [f"{where}: 缺少 action"]
+    is_logical = rule.get("type") == "logical"
+    props = load_props(schema, name, action, logical=is_logical)
+    if "action" not in props:
+        return [f"{where}: action '{action}' 对 {name} 非法"]
+    errors += check_typed_fields(rule, props, where)
+    if action == "route" and kind == "route" and "outbound" not in rule:
+        errors.append(f"{where}: route 动作缺少 outbound")
+    if action == "route" and kind == "dns" and "server" not in rule:
+        errors.append(f"{where}: dns route 动作缺少 server")
+    errors += check_rule_set_refs(rule, kind, defined_rule_sets, where)
     return errors
 
 

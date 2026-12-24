@@ -111,15 +111,22 @@ public final class ProxyState {
         connectionVersion.incrementAndGet();
         if (context != null) save(context);
         emit(l -> l.onModeChanged(value));
-        if (context != null) PocketVpnService.reload(context);
+        if (context != null) PocketVpnService.switchModeOrReload(context, value);
     }
     public void setSelectedProxy(String value, Context context) {
-        if (value == null || value.equals(selectedProxy)) return;
+        setSelectedNode(value, null, context);
+    }
+    /** 切换选中节点（支持按跨订阅唯一对象热切换，或切换至「自动选优」）。 */
+    public void setSelectedNode(String value, ProxyProfileManager.Node node, Context context) {
+        if (value == null) return;
+        boolean sameName = value.equals(selectedProxy);
         selectedProxy = value;
         connectionVersion.incrementAndGet();
         if (context != null) save(context);
-        emit(l -> l.onSelectedProxyChanged(value));
-        if (context != null) PocketVpnService.reload(context);
+        if (!sameName) emit(l -> l.onSelectedProxyChanged(value));
+        if (context != null) {
+            PocketVpnService.switchNodeOrReload(context, node, ProxyConfig.AUTO_SELECT_NAME.equals(value));
+        }
     }
     /** Restore a rejected selection without scheduling another reload. */
     void restoreSelection(Mode value, String proxy, Context context) {

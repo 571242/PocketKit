@@ -12,6 +12,9 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
@@ -85,6 +88,26 @@
             android:launchMode="singleTask" android:taskAffinity="cn.xianhua.pocketkit.private_browser"
             android:excludeFromRecents="true" android:configChanges="orientation|screenSize|keyboardHidden|uiMode"
             android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".ScriptBrowserActivity" android:label="拾用·脚本浏览器"
+            android:exported="false" android:process=":script_browser"
+            android:launchMode="singleTop"
+            android:configChanges="orientation|screenSize|keyboardHidden|uiMode"
+            android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".BrowserScriptsActivity" android:label="拾用·脚本与后台挂机"
+            android:exported="false" android:process=":script_browser"
+            android:windowSoftInputMode="adjustResize" />
+        <service android:name=".browser.BrowserTaskService"
+            android:exported="false" android:process=":script_browser"
+            android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="User-started persistent script browser background tasks; keeps a visible ongoing notification with status and stop controls." />
+        </service>
+        <receiver android:name=".browser.ScriptBootReceiver"
+            android:exported="true" android:process=":script_browser">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
         <activity android:name=".LinkExtractActivity" android:label="拾用·全能提取" android:exported="true"
             android:windowSoftInputMode="adjustResize" android:configChanges="orientation|screenSize|keyboardHidden">
             <intent-filter>
@@ -136,6 +159,15 @@
                 <action android:name="android.net.VpnService" />
             </intent-filter>
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="User-started local rule proxy and VPN service; stopped explicitly by the user from notification or UI." />
+        </service>
+        <service android:name=".proxy.ProxyTileService"
+            android:icon="@drawable/ic_stat_pocketkit"
+            android:label="拾用代理"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
         </service>
         <!-- The manager itself is not a viewer: this activity only receives shares, so it never
              claims file types it cannot display. Locating a file from another app's "open with"
