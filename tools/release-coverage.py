@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import argparse, json, pathlib, subprocess, tempfile, zipfile
+import argparse, json, os, pathlib, subprocess, tempfile, zipfile
 
 PROBE = r'''import java.nio.file.*;
 import java.lang.reflect.*;
@@ -31,8 +31,8 @@ def main():
     ap.add_argument('--out', type=pathlib.Path, required=True)
     a = ap.parse_args()
     root = pathlib.Path(__file__).resolve().parents[1]
-    jdk = pathlib.Path('F:/mlbuild/tools/jdk-17.0.20.1+1')
-    android = pathlib.Path('F:/mlbuild/sdk/platforms/android-36/android.jar')
+    jdk = pathlib.Path(os.environ.get('JAVA_HOME') or 'D:/Dev/SDKs/jdk-17')
+    android = pathlib.Path(os.environ.get('ANDROID_HOME') or 'D:/Dev/SDKs/android-sdk') / 'platforms/android-36/android.jar'
     for path in (a.classes, a.catalog):
         if not path.exists(): raise SystemExit(f'FAIL missing: {path}')
     scratch = root / '.scratch'; scratch.mkdir(exist_ok=True)

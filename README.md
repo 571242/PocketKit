@@ -4,6 +4,12 @@
 
 仓库：<https://github.com/571242/PocketKit>。更新检查也在应用内「全部 → 右上角 ⋯」里，仓库地址可以改。长期维护与 AI 更新基准档案见 [POCKETKIT_UPDATE_ARCHIVE.md](POCKETKIT_UPDATE_ARCHIVE.md)。
 
+## 代理规则断网修复与「分享秒回」 0.14.6
+
+修复规则模式下偶发微信及其他软件断网的问题（`direct-dns` 改为稳定 UDP `223.5.5.5`、将 `protocol: quic -> reject` 下移至直连规则之后并在统一配置下保留 `Global` 拦 QUIC、微信/腾讯核心域加入 `FAKEIP_BYPASS_SUFFIXES`）；新增复用现有单实例无障碍服务的「分享秒回（防跳出）」能力，含下拉控制中心磁贴、单次/连发模式、两种回弹策略、可选 ROM「允许打开」弹窗自动取消及默认禁用的系统分享替身入口。
+
+安装包：[0.14.6 APK](https://github.com/571242/PocketKit/releases/download/v0.14.6/PocketKit-0.14.6.apk)，校验和：[SHA256](https://github.com/571242/PocketKit/releases/download/v0.14.6/PocketKit-0.14.6.apk.sha256)（`1333ac2c9e45869c07e3459db84c70fc225e63c3a3e6b64521d272a79f724943`）。签名与 0.14.5 相同，覆盖安装即可。详情见 [0.14.6 说明](docs/release-0.14.6.md)。
+
 ## 代理模块 P0 + P1 性能优化、热切换与快捷磁贴 0.14.5
 
 对代理与分流引擎进行深度延迟与稳定性优化：修复网络能力波动引发的断流循环，升级 Fake-IP + 持久化 `cache.db` + 国内直连 DoH + 0ms QUIC 拦截 + 精简 IPv4 TUN 路由；新增基于本机 Clash API 的毫秒级模式/节点热切换、`urltest`「自动选优」卡片、128 MiB 内核软内存限制、`.srs` 进程内验签指纹缓存与系统下拉「拾用代理」快捷磁贴。

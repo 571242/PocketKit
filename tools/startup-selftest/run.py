@@ -1,6 +1,6 @@
-import pathlib,tempfile,subprocess
+import os,pathlib,tempfile,subprocess
 root=pathlib.Path(__file__).resolve().parents[2]
-jdk=pathlib.Path('F:/mlbuild/tools/jdk-17.0.20.1+1/bin')
+jdk=pathlib.Path(os.environ.get('JAVA_HOME') or 'D:/Dev/SDKs/jdk-17')/'bin'
 stubs={
 'android/content/Context.java':'package android.content; public class Context { public android.content.res.AssetManager getAssets(){throw new UnsupportedOperationException();} }',
 'android/content/res/AssetManager.java':'package android.content.res; public class AssetManager { public java.io.InputStream open(String name)throws java.io.IOException {throw new UnsupportedOperationException();} }',

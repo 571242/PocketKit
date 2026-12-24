@@ -609,7 +609,7 @@ public final class ProxyRules {
             }
             return "proxy-dns".equals(dns)
                     ? "proxy-dns · 1.1.1.1（DoH HTTPS，经代理）"
-                    : "direct-dns · 223.5.5.5（DoH HTTPS，直连）";
+                    : "direct-dns · 223.5.5.5（UDP，直连）";
         }
     }
 
@@ -745,7 +745,7 @@ public final class ProxyRules {
         }
 
         String dns = isIp ? "" : ("direct".equals(domainSide) ? "direct-dns" : "fakeip-dns");
-        steps.add("① 嗅探协议，劫持 DNS（" + (isIp ? "目标为 IP，无需解析" : "DNS 走 " + dns) + "），本地拦截 QUIC");
+        steps.add("① 嗅探协议，劫持 DNS（" + (isIp ? "目标为 IP，无需解析" : "DNS 走 " + dns) + "），直连规则后拦截剩余 QUIC");
 
         if (resolved != null) {
             boolean sysPriv = isPrivate(resolved);

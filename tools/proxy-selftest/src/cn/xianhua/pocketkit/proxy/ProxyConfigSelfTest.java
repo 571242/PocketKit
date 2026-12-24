@@ -323,7 +323,7 @@ public final class ProxyConfigSelfTest {
             JSONArray servers = dns.getJSONArray("servers");
             check(servers.length() == 3, mode + ": proxy-dns + direct-dns + fakeip-dns");
             check("https".equals(servers.getJSONObject(0).getString("type")), mode + ": proxy DNS uses DoH HTTPS");
-            check("https".equals(servers.getJSONObject(1).getString("type")), mode + ": direct DNS uses DoH HTTPS");
+            check("udp".equals(servers.getJSONObject(1).getString("type")), mode + ": direct DNS uses UDP");
             check("fakeip".equals(servers.getJSONObject(2).getString("type")), mode + ": fakeip server present");
             check("1.1.1.1".equals(servers.getJSONObject(0).getString("server")), mode + ": proxy dns address");
             check("proxy".equals(servers.getJSONObject(0).getString("detour")), mode + ": proxy dns detour");
@@ -377,15 +377,16 @@ public final class ProxyConfigSelfTest {
         JSONArray rules = route.getJSONArray("rules");
         check("sniff".equals(rules.getJSONObject(0).getString("action")), "srs route[0]=sniff");
         check("hijack-dns".equals(rules.getJSONObject(1).getString("action")), "srs route[1]=hijack-dns");
-        check("quic".equals(rules.getJSONObject(2).optString("protocol"))
-                && "reject".equals(rules.getJSONObject(2).getString("action")), "srs route[2]=quic reject");
-        check(rules.getJSONObject(3).optBoolean("ip_is_private", false), "srs route[3]=ip_is_private");
-        check(containsTag(rules.getJSONObject(4).getJSONArray("rule_set"), ProxyRules.TAG_GEOSITE_PRIVATE)
-                && containsTag(rules.getJSONObject(4).getJSONArray("rule_set"), ProxyRules.TAG_GEOIP_PRIVATE),
-                "srs route[4]=private direct");
-        check(containsTag(rules.getJSONObject(5).getJSONArray("rule_set"), ProxyRules.TAG_GEOSITE_CN)
-                && "direct".equals(rules.getJSONObject(5).getString("outbound")),
-                "srs route[5]=geosite-cn direct");
+        check(rules.getJSONObject(2).optBoolean("ip_is_private", false), "srs route[2]=ip_is_private");
+        check(containsTag(rules.getJSONObject(3).getJSONArray("rule_set"), ProxyRules.TAG_GEOSITE_PRIVATE)
+                && containsTag(rules.getJSONObject(3).getJSONArray("rule_set"), ProxyRules.TAG_GEOIP_PRIVATE),
+                "srs route[3]=private direct");
+        check(containsTag(rules.getJSONObject(4).getJSONArray("rule_set"), ProxyRules.TAG_GEOSITE_CN)
+                && "direct".equals(rules.getJSONObject(4).getString("outbound")),
+                "srs route[4]=geosite-cn direct");
+        check("quic".equals(rules.getJSONObject(5).optString("protocol"))
+                && "reject".equals(rules.getJSONObject(5).getString("action")),
+                "srs route[5]=quic reject after direct rules");
         check(containsTag(rules.getJSONObject(6).getJSONArray("rule_set"), ProxyRules.TAG_GEOSITE_GEOLOCATION_NOT_CN)
                 && "proxy".equals(rules.getJSONObject(6).getString("outbound")),
                 "srs route[6]=geosite-geolocation-!cn proxy");
@@ -437,6 +438,20 @@ public final class ProxyConfigSelfTest {
         JSONArray routeRules = unified.getJSONObject("route").getJSONArray("rules");
         check(hasRoute(routeRules, "direct", "clash_mode"), "unified route has clash_mode Direct");
         check(hasRoute(routeRules, "proxy", "clash_mode"), "unified route has clash_mode Global");
+        int directIdx = -1, globalQuicRejectIdx = -1, globalIdx = -1, cnIdx = -1, ruleQuicRejectIdx = -1;
+        for (int i = 0; i < routeRules.length(); i++) {
+            JSONObject r = routeRules.getJSONObject(i);
+            if ("Direct".equals(r.optString("clash_mode")) && "direct".equals(r.optString("outbound"))) directIdx = i;
+            if ("logical".equals(r.optString("type")) && "reject".equals(r.optString("action"))
+                    && r.toString().contains("\"Global\"") && r.toString().contains("\"quic\"")) globalQuicRejectIdx = i;
+            if ("Global".equals(r.optString("clash_mode")) && "proxy".equals(r.optString("outbound"))) globalIdx = i;
+            if (r.has("domain_suffix") && "direct".equals(r.optString("outbound"))) cnIdx = i;
+            if ("quic".equals(r.optString("protocol")) && "reject".equals(r.optString("action"))) ruleQuicRejectIdx = i;
+        }
+        check(directIdx >= 0 && globalQuicRejectIdx > directIdx && globalIdx > globalQuicRejectIdx,
+                "unified keeps Direct bypassing QUIC reject and Global rejecting QUIC");
+        check(cnIdx > globalIdx && ruleQuicRejectIdx > cnIdx,
+                "unified fallback rejects QUIC only after .cn direct rule");
     }
 
     /** 验证六参 buildRuntimeConfigWithPool：自定义 Clash API 端口、端口回退与坏候选节点容错。 */

@@ -11,7 +11,7 @@
 | --- | --- |
 | 应用名称 / 包名 | **拾用** / `cn.xianhua.pocketkit` |
 | 代码仓库 | `https://github.com/571242/PocketKit` |
-| 当前基线版本 | **0.14.5**（`versionCode = 45`） |
+| 当前基线版本 | **0.14.6**（`versionCode = 46`） |
 | SDK 规格 | `minSdk 26`（Android 8.0+）、`targetSdk 36`、`compileSdk 36`、Java 17 |
 | 构建技术栈 | 原生 Java（无 Kotlin、无 Compose），Android Framework View 手写响应式布局 |
 | 发布签名 | 固定 debug keystore（证书 SHA-256：`016b9bee48e3a935c672f352d3a8fc72c8509424ccf065121f303bb0910d8561`），**所有迭代必须沿用同一签名以保证用户直接覆盖安装并保留订阅/节点/本地数据** |
@@ -90,17 +90,17 @@
 > 详细历史实测见 [build-environment.md](docs/build-environment.md)。
 
 1. **固定工具链路径（不在系统 PATH 中）**：
-   - `JAVA_HOME`: `F:\mlbuild\tools\jdk-17.0.20.1+1`
-   - `ANDROID_HOME` / `ANDROID_SDK_ROOT`: `F:\mlbuild\sdk`（含 `platforms/android-36`、`build-tools/36.0.0`）
-   - `GRADLE_USER_HOME`: `F:\.caches\gradle`（**注意：缓存位于 `F:\.caches\gradle`，不在 `%USERPROFILE%\.gradle`**）
-   - Gradle CLI：`F:\mlbuild\tools\gradle-8.14.3\bin\gradle.bat`
-2. **标准离线构建命令（PowerShell）**：
+   - `JAVA_HOME`: `D:\Dev\SDKs\jdk-17`
+   - `ANDROID_HOME` / `ANDROID_SDK_ROOT`: `D:\Dev\SDKs\android-sdk`（含 `platforms/android-36`、`build-tools/36.0.0`、`build-tools/35.0.0`、`platform-tools`）
+   - `GRADLE_USER_HOME`: `D:\Dev\SDKs\gradle-cache`（**注意：缓存位于 `D:\Dev\SDKs\gradle-cache`，不在 `%USERPROFILE%\.gradle`**）
+   - Gradle CLI：`D:\Dev\SDKs\gradle-8.14.3\bin\gradle.bat`
+2. **标准构建命令（PowerShell）**：
    ```powershell
-   $env:JAVA_HOME = 'F:\mlbuild\tools\jdk-17.0.20.1+1'
-   $env:ANDROID_HOME = 'F:\mlbuild\sdk'
-   $env:ANDROID_SDK_ROOT = 'F:\mlbuild\sdk'
-   $env:GRADLE_USER_HOME = 'F:\.caches\gradle'
-   & 'F:\mlbuild\tools\gradle-8.14.3\bin\gradle.bat' --offline resolveToolDependencies assembleDebug
+   $env:JAVA_HOME = 'D:\Dev\SDKs\jdk-17'
+   $env:ANDROID_HOME = 'D:\Dev\SDKs\android-sdk'
+   $env:ANDROID_SDK_ROOT = 'D:\Dev\SDKs\android-sdk'
+   $env:GRADLE_USER_HOME = 'D:\Dev\SDKs\gradle-cache'
+   & 'D:\Dev\SDKs\gradle-8.14.3\bin\gradle.bat' --offline resolveToolDependencies assembleDebug
    ```
 3. **已知依赖与构建禁忌**：
    - **禁止单独引入 `bcprov` JAR**：`com.tom-roush:pdfbox-android:2.0.27.0` 已传递带来 `bcprov-jdk15to18`，再加 `bcprov-jdk18on` 会直接触发 `checkDebugDuplicateClasses` 失败。
@@ -140,8 +140,8 @@ $manifest = "app\build\intermediates\merged_manifest\debug\processDebugMainManif
 $classes = "app\build\intermediates\javac\debug\compileDebugJavaWithJavac\classes"
 $cov = ".scratch\release-<ver>-coverage.json"
 
-F:\mlbuild\sdk\build-tools\36.0.0\aapt2.exe dump badging $apk | Select-Object -First 3
-F:\mlbuild\sdk\build-tools\36.0.0\apksigner.bat verify --print-certs $apk
+D:\Dev\SDKs\android-sdk\build-tools\36.0.0\aapt2.exe dump badging $apk | Select-Object -First 3
+D:\Dev\SDKs\android-sdk\build-tools\36.0.0\apksigner.bat verify --print-certs $apk
 python tools\release-coverage.py --classes $classes --catalog app\src\main\assets\selected-tools.json --out $cov
 python tools\release-verify.py --apk $apk --manifest $manifest --catalog app\src\main\assets\selected-tools.json --coverage $cov --version-name <ver> --version-code <code>
 python tools\verify-proxy-apk.py $apk
@@ -175,6 +175,7 @@ python tools\verify-manager-release.py --apk $apk --manifest $manifest --root .
 
 | 版本 | versionCode | 核心变更摘要 |
 | --- | --- | --- |
+| **0.14.6** | 46 | 代理规则断网修复（`direct-dns` 改为 UDP `223.5.5.5`、`protocol: quic -> reject` 下移至直连规则后并在 `unifiedSelector` 下显式保留 `Global` 拦 QUIC、补微信/腾讯核心后缀到 `FAKEIP_BYPASS_SUFFIXES`）；新增复用 `TicketTapService` 的「分享秒回（防跳出）」（`JumpReturnController`、`JumpReturnTileService`、默认禁用的 `ShareBounceActivity`、`AdSkipToolsActivity` 设置卡片与 `ticket_strings.xml` 说明更新）；修正 `tools/startup-selftest/` 及 `tools/release-coverage.py` 旧机硬编码路径与编码问题。 |
 | **0.14.5 本机增量（2026-12-19，未单独发版）** | 45 | 代理「分流与诊断」页新增两张卡片：①「本地 DNS 过滤与防追踪」（`ProxyRules.DnsFilterOptions`、`ProxyRulesStore`、`ProxyConfig`、`ProxyActivity`）：可选开启，默认关闭；仅在 VPN 开启时由内核 0ms 拒绝广告/追踪域，支持内置基线域名列表 + 按需拉取的可选增强包 `geosite-category-ads-all.srs`、自定义放行白名单与增强包清除，代理关闭时零后台占用，不后台静默更新。②「流量异常告警」（`TrafficAlertMonitor`、`PocketVpnService`、`ProxyActivity`）：零新增线程/订阅，复用既有每秒 1 次状态回调，支持持续上下行速率阈值（MB/s）、单次连接累计流量阈值（MB）、持续秒数与 15 分钟冷却，告警通知 + 最近 10 条记录。配套调整 `PocketVpnService`、`ProxyConfig`、`ProxyRules`、`ProxyRulesStore` 及 `tools/proxy-selftest` 导出/schema 校验脚本。版本号保持 0.14.5 / 45 未递增，未生成 `dist/` 发布归档。 |
 | **0.14.5** | 45 | 代理模块 P0 + P1 性能优化：修复信号波动 `resetNetwork()` 断流循环，启用 `fakeip` + `cache.db` + `223.5.5.5` 直连 DoH + 0ms QUIC 拦截与精简 TUN 路由；新增 `selector("proxy")` + `urltest("auto")` 统一配置与本机 Clash API 毫秒级热切换、128 MiB OOM 软限流、`.srs` 进程内指纹缓存及系统下拉 `ProxyTileService` 快捷磁贴。 |
 | **0.14.4** | 44 | 新增独立持久化「脚本浏览器（`N05`，`:script_browser` 进程）」，与「无痕浏览（`N02`）」彻底解耦；内置 6 款通用脚本（含深度优化版通用视频助手、防切后台暂停保活、解除复制限制、自动跳过/续播点击、页面监控、每日签到），支持共享持久登录态后台挂机、打开自动恢复与可选开机自启，并更新 AI 脚本规范文档。 |

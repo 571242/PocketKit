@@ -33,11 +33,12 @@ public final class ProxyConfig {
     public static final String AUTO_SELECT_TAG = "auto";
     public static final String AUTO_SELECT_NAME = "自动选优";
 
-    /** 不适合返回 Fake-IP 的局域网、时间同步与连通性探测后缀，统一走直连真实解析。 */
+    /** 不适合返回 Fake-IP 的局域网、时间同步、连通性探测与微信/腾讯核心后缀，统一走直连真实解析。 */
     private static final List<Object> FAKEIP_BYPASS_SUFFIXES = Collections.unmodifiableList(Arrays.asList(
             ".lan", ".local", ".ntp.org",
             "time.apple.com", "time.windows.com", "time.cloudflare.com",
-            "msftconnecttest.com", "msftncsi.com", "captive.apple.com"));
+            "msftconnecttest.com", "msftncsi.com", "captive.apple.com",
+            "weixin.qq.com", "wechat.com", "qpic.cn", "servicewechat.com"));
 
     /** TUN 排除的局域网/保留段（特意保留 172.16.0.0/12 不排除，避免误绕过 172.19.0.1/30 与 172.19.0.2 TUN DNS）。 */
     private static final List<Object> TUN_ROUTE_EXCLUDE_IPV4 = Collections.unmodifiableList(Arrays.asList(
@@ -435,9 +436,10 @@ public final class ProxyConfig {
 
         List<Object> servers = new ArrayList<>();
         if (!directOnly) {
-            servers.add(dnsServer("proxy-dns", "1.1.1.1", "proxy"));
+            servers.add(dnsServer("proxy-dns", "https", "1.1.1.1", "proxy"));
         }
-        servers.add(dnsServer("direct-dns", "223.5.5.5", "direct"));
+        // 直连 DNS 使用轻量无状态的 UDP 223.5.5.5，避免弱网/NAT 超时时单点 DoH HTTP/2 TLS 半死拖垮国内与节点域名解析
+        servers.add(dnsServer("direct-dns", "udp", "223.5.5.5", "direct"));
         if (!directOnly) {
             Map<String, Object> fakeip = new LinkedHashMap<>();
             fakeip.put("type", "fakeip");
@@ -468,14 +470,18 @@ public final class ProxyConfig {
             routeRules.add(buildFilterRejectRule(filter));
         }
         if (!directOnly) {
-            // 客户端本地 0ms 拦截 QUIC，促使 Chrome / Google Play / YouTube 瞬间回退 TCP，避免跨国 UDP 抖动与白跑 RTT
-            routeRules.add(map("protocol", "quic", "action", "reject"));
             if (unifiedSelector) {
                 routeRules.add(map("clash_mode", "Direct", "action", "route", "outbound", "direct"));
             }
             routeRules.add(map("ip_is_private", true, "action", "route", "outbound", "direct"));
             if (unifiedSelector) {
+                // 统一配置下 Global 分流先于 rule_set，必须在此显式保留 Global 模式拦截 QUIC
+                routeRules.add(map("type", "logical", "mode", "and",
+                        "rules", list(map("clash_mode", "Global"), map("protocol", "quic")),
+                        "action", "reject"));
                 routeRules.add(map("clash_mode", "Global", "action", "route", "outbound", "proxy"));
+            } else if (globalOnly) {
+                routeRules.add(map("protocol", "quic", "action", "reject"));
             }
             if (binaryRules) {
                 Map<String, String> paths = rules.ruleSetPaths();
@@ -495,6 +501,8 @@ public final class ProxyConfig {
                 if (paths.containsKey(ProxyRules.TAG_GEOSITE_CN)) {
                     routeRules.add(map("rule_set", list(ProxyRules.TAG_GEOSITE_CN), "action", "route", "outbound", "direct"));
                 }
+                // 直连域名放行后再拦截剩余 QUIC，避免误杀国内与微信 UDP 443，同时促使海外站点快速回退 TCP
+                routeRules.add(map("protocol", "quic", "action", "reject"));
                 if (paths.containsKey(ProxyRules.TAG_GEOSITE_GEOLOCATION_NOT_CN)) {
                     routeRules.add(map("rule_set", list(ProxyRules.TAG_GEOSITE_GEOLOCATION_NOT_CN), "action", "route", "outbound", "proxy"));
                 }
@@ -508,6 +516,7 @@ public final class ProxyConfig {
                 addDomainRule(routeRules, rules.proxyDomain, Collections.emptyList(), "proxy");
                 addDomainRule(routeRules, rules.directDomain, Collections.emptyList(), "direct");
                 routeRules.addAll(routeSuffixRules);
+                routeRules.add(map("protocol", "quic", "action", "reject"));
                 if (!rules.directCidr.isEmpty()) {
                     routeRules.add(map("ip_cidr", new ArrayList<Object>(rules.directCidr),
                             "action", "route", "outbound", "direct"));
@@ -515,6 +524,7 @@ public final class ProxyConfig {
             } else if (!globalOnly) {
                 // No cloud rules yet: keep the original .cn-only split.
                 routeRules.add(map("domain_suffix", list(".cn"), "action", "route", "outbound", "direct"));
+                routeRules.add(map("protocol", "quic", "action", "reject"));
             }
         }
 
@@ -738,10 +748,10 @@ public final class ProxyConfig {
         return rule;
     }
 
-    private static Map<String, Object> dnsServer(String tag, String address, String detour) {
+    private static Map<String, Object> dnsServer(String tag, String type, String address, String detour) {
         Map<String, Object> server = new LinkedHashMap<>();
-        // 直连与代理 DNS 均采用 IP 直连 DoH 加密查询（type=https），规避移动网络 UDP 丢包与 DNS 劫持
-        server.put("type", "https");
+        // proxy-dns 经代理走 DoH 加密查询；direct-dns 走直连 UDP，规避弱网下 HTTP/2 TLS 半死断流
+        server.put("type", type);
         server.put("tag", tag);
         server.put("server", address);
         // A bare direct outbound cannot be used as a DNS detour in sing-box 1.14.
