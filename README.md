@@ -4,11 +4,11 @@
 
 仓库：<https://github.com/571242/PocketKit>。更新检查也在应用内「全部 → 右上角 ⋯」里，仓库地址可以改。长期维护与 AI 更新基准档案见 [POCKETKIT_UPDATE_ARCHIVE.md](POCKETKIT_UPDATE_ARCHIVE.md)。
 
-## 代理规则断网修复与「分享秒回」 0.14.6
+## 代理规则断网修复与「透明抠章与盖章」 0.14.6
 
-修复规则模式下偶发微信及其他软件断网的问题（`direct-dns` 改为稳定 UDP `223.5.5.5`、将 `protocol: quic -> reject` 下移至直连规则之后并在统一配置下保留 `Global` 拦 QUIC、微信/腾讯核心域加入 `FAKEIP_BYPASS_SUFFIXES`）；新增复用现有单实例无障碍服务的「分享秒回（防跳出）」能力，含下拉控制中心磁贴、单次/连发模式、两种回弹策略、可选 ROM「允许打开」弹窗自动取消及默认禁用的系统分享替身入口。
+修复规则模式下偶发微信及其他软件断网的问题（`direct-dns` 改为稳定 UDP `223.5.5.5`、将 `protocol: quic -> reject` 下移至直连规则之后并在统一配置下保留 `Global` 拦 QUIC、微信/腾讯核心域加入 `FAKEIP_BYPASS_SUFFIXES`）；移除原「分享秒回」，并在「图片编辑」分类新增独立工具 **「透明抠章与盖章（`I03`）」**：支持红章分离、黑字阴影去背、指定色提取、纯色边缘去背与浅字反抠 5 种通用透明抠图模式（含裁剪、吸管、橡皮/恢复笔刷、去噪、自动裁边与墨色切换），内置手写签名板、本地图章库与多图章 PDF/图片正片叠底盖章导出。
 
-安装包：[0.14.6 APK](https://github.com/571242/PocketKit/releases/download/v0.14.6/PocketKit-0.14.6.apk)，校验和：[SHA256](https://github.com/571242/PocketKit/releases/download/v0.14.6/PocketKit-0.14.6.apk.sha256)（`1333ac2c9e45869c07e3459db84c70fc225e63c3a3e6b64521d272a79f724943`）。签名与 0.14.5 相同，覆盖安装即可。详情见 [0.14.6 说明](docs/release-0.14.6.md)。
+安装包：[0.14.6 APK](https://github.com/571242/PocketKit/releases/download/v0.14.6/PocketKit-0.14.6.apk)，校验和：[SHA256](https://github.com/571242/PocketKit/releases/download/v0.14.6/PocketKit-0.14.6.apk.sha256)（`9fa5d5822ffa018561e3f575ade12aee5f6131c482f9666428da126bdfdb5d61`）。签名与 0.14.5 相同，直接覆盖安装即可。详情见 [0.14.6 说明](docs/release-0.14.6.md)。
 
 ## 代理模块 P0 + P1 性能优化、热切换与快捷磁贴 0.14.5
 

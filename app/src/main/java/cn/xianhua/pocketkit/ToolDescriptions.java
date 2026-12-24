@@ -10,6 +10,7 @@ public final class ToolDescriptions {
         COPY.put("R01", "打开 Markdown、电子书与常见文档");
         COPY.put("I01", "把截图贴在屏幕上，对照查看和填写");
         COPY.put("I02", "取样背景或文字，贴到图片里修字");
+        COPY.put("I03", "万能透明抠章与手写签名，支持给 PDF 和图片正片叠底盖章");
         COPY.put("N01", "同一局域网，浏览器互传文件与文字");
         COPY.put("N02", "无痕浏览，退出即清除，可冻结会话下次接着看");
         COPY.put("N03", "从分享链接提取视频、音频和网页文字");

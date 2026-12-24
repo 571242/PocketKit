@@ -9,7 +9,6 @@ import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityWindowInfo;
 import cn.xianhua.pocketkit.automation.AdSkipController;
 import cn.xianhua.pocketkit.automation.AutomationRuntime;
-import cn.xianhua.pocketkit.automation.JumpReturnController;
 import cn.xianhua.pocketkit.automation.TicketScriptFactory;
 import java.util.ArrayDeque;
 
@@ -19,7 +18,6 @@ public final class TicketTapService extends AccessibilityService {
     private static volatile String lastStatus = "尚未预约自动操作";
     private final Handler handler = new Handler(Looper.getMainLooper());
     private AdSkipController adSkip;
-    private JumpReturnController jumpReturn;
 
     public static boolean isEnabled() { return instance != null; }
     public static boolean isActive() { return AutomationRuntime.isActive(); }
@@ -105,19 +103,14 @@ public final class TicketTapService extends AccessibilityService {
         android.accessibilityservice.AccessibilityServiceInfo info=getServiceInfo();
         if(info!=null){info.flags|=android.accessibilityservice.AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS|android.accessibilityservice.AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS;info.eventTypes|=AccessibilityEvent.TYPE_WINDOWS_CHANGED|AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED|AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED;setServiceInfo(info);}
         adSkip = new AdSkipController(this);
-        jumpReturn = new JumpReturnController(this);
         AutomationRuntime.attach(this);
         lastStatus = "自动化服务已连接";
     }
 
     @Override public void onAccessibilityEvent(AccessibilityEvent event) {
-        if (AutomationRuntime.isActive()) {
-            if (adSkip != null) adSkip.suspend();
-            if (jumpReturn != null) jumpReturn.suspend();
-            return;
-        }
-        if (adSkip != null) adSkip.onAccessibilityEvent(event);
-        if (jumpReturn != null) jumpReturn.onAccessibilityEvent(event);
+        if (adSkip == null) return;
+        if (AutomationRuntime.isActive()) adSkip.suspend();
+        else adSkip.onAccessibilityEvent(event);
     }
 
     private boolean volumeStopConsumed;
@@ -137,7 +130,6 @@ public final class TicketTapService extends AccessibilityService {
 
     @Override public void onInterrupt() {
         if(adSkip!=null)adSkip.suspend();
-        if(jumpReturn!=null)jumpReturn.suspend();
         AutomationRuntime.stop("无障碍服务中断，自动操作已停止");
         lastStatus = "无障碍服务中断，自动操作已停止";
     }
@@ -146,9 +138,7 @@ public final class TicketTapService extends AccessibilityService {
         AutomationRuntime.stop("无障碍服务已关闭");
         AutomationRuntime.detach(this);
         if (adSkip != null) adSkip.suspend();
-        if (jumpReturn != null) jumpReturn.close();
         adSkip = null;
-        jumpReturn = null;
         if (instance == this) instance = null;
         handler.removeCallbacksAndMessages(null);
         super.onDestroy();

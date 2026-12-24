@@ -850,5 +850,14 @@
     "enhancements": [
       "高强度随机口令与信息熵评估、UUID v4/v7、随机密钥、跨平台分享链接追踪参数一键净化"
     ]
+  },
+  {
+    "id": "I03",
+    "name": "透明抠章与盖章",
+    "category": "图片编辑",
+    "module": "StampStudioActivity",
+    "enhancements": [
+      "红章/黑字去阴影/指定色/边缘泛洪去背通用透明抠图、手写签名板、本地图章库与 PDF/图片正片叠底盖章"
+    ]
   }
 ]

@@ -13,7 +13,7 @@ public final class ToolCatalog {
             "生活查询", "文件管理", "网络工具", "设备测量", "自动化"));
     private static final Map<String, String> GROUPS = new LinkedHashMap<>();
     static {
-        group("图片编辑", "002 003 004 005 007 008 010 011 012 013 014 015 018 019 022 023 024 025 026 027 029 030 032 033 I01 I02");
+        group("图片编辑", "002 003 004 005 007 008 010 011 012 013 014 015 018 019 022 023 024 025 026 027 029 030 032 033 I01 I02 I03");
         group("文档扫描", "020 031 034 A01 A02 A03 A04 R01");
         group("影音变声", "048 080 A08 V01 V02 V03");
         group("文字处理", "035 036 038 039 040 042 043 044 046 094 096 104 D02 D03");
@@ -77,6 +77,7 @@ public final class ToolCatalog {
             case "R01": return "阅读 Markdown MD TXT HTML EPUB PDF DOCX XLSX PPTX 文档 电子书 代码 预览";
             case "I01": return "截图 贴屏 悬浮图 参考图 钉图 对照";
             case "I02": return "图片修字 修图 去字 消字 补字 复制 取样 修补";
+            case "I03": return "透明抠章 抠图 抠章 盖章 印章 公章 签名 电子签名 手写签名 去背景 去白底 透明底 PDF 签名 合同 盖章 seal stamp sign cutout";
             case "N01": return "局域网 WiFi 热点 浏览器 电脑 文件 文字 无线 互传 LAN share";
             case "N02": return "浏览器 无痕 隐私 网页 网址 搜索 收藏 书签 保存窗口 阅读位置 browser";
             case "N05": return "脚本 浏览器 油猴 UserScript 挂机 后台 自动启动 登录态 视频倍速 续播 保活 签到 via script browser";

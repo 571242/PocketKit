@@ -2,22 +2,14 @@ package cn.xianhua.pocketkit;
 
 import android.app.AlertDialog;
 import android.content.Intent;
-import android.graphics.Color;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
-import android.view.View;
-import android.widget.AdapterView;
-import android.widget.ArrayAdapter;
-import android.widget.Button;
 import android.widget.EditText;
-import android.widget.LinearLayout;
-import android.widget.Spinner;
 import android.widget.Switch;
 import android.widget.TextView;
 import cn.xianhua.pocketkit.automation.AdSkipController;
-import cn.xianhua.pocketkit.automation.JumpReturnController;
 import cn.xianhua.pocketkit.device.AppInfoTool;
 import cn.xianhua.pocketkit.device.TicketTapService;
 import java.util.ArrayList;
@@ -29,9 +21,6 @@ public final class AdSkipToolsActivity extends BaseToolActivity {
     private Switch enabled;
     private TextView serviceState, resultState, diagnostic;
     private EditText exclusions;
-    private TextView jrState, jrLogs;
-    private Button jrArmBtn;
-    private Switch jrRomDialog, jrShareBounce;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable update = new Runnable() {
         public void run() {
@@ -81,138 +70,7 @@ public final class AdSkipToolsActivity extends BaseToolActivity {
                 .addCategory(Intent.CATEGORY_OPENABLE)
                 .setType("text/plain")
                 .putExtra(Intent.EXTRA_TITLE, "PocketKit-adskip-diagnostic.txt"), 7401));
-        buildJumpReturnCard();
         refresh();
-    }
-
-    private void buildJumpReturnCard() {
-        int outline = Color.parseColor(dark ? "#40516C" : "#D7E0ED");
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(dp(14), dp(14), dp(14), dp(14));
-        card.setBackground(ToolUi.fill(surface, dp(16), outline, dp(1)));
-        LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(-1, -2);
-        cardLp.topMargin = dp(18);
-        body.addView(card, cardLp);
-
-        TextView title = new TextView(this);
-        title.setText("分享秒回（防跳出）");
-        ToolUi.text(title, ink, 17);
-        title.setTypeface(null, android.graphics.Typeface.BOLD);
-        card.addView(title);
-
-        TextView desc = new TextView(this);
-        desc.setText("复用同一个无障碍服务，平时未武装时零节点遍历。建议在下拉控制中心添加「分享秒回」磁贴，就在当前 App 点一下直接锁定源应用；从这里武装会等你切到目标 App 后再锁定。");
-        ToolUi.text(desc, muted, 13);
-        desc.setPadding(0, dp(6), 0, dp(6));
-        card.addView(desc);
-
-        jrState = new TextView(this);
-        ToolUi.text(jrState, accent, 14);
-        jrState.setPadding(0, dp(2), 0, dp(8));
-        card.addView(jrState);
-
-        jrArmBtn = new Button(this);
-        jrArmBtn.setAllCaps(false);
-        ToolUi.text(jrArmBtn, surface, 15);
-        jrArmBtn.setMinHeight(dp(48));
-        jrArmBtn.setStateListAnimator(null);
-        jrArmBtn.setBackground(ToolUi.ripple(this, accent, dp(14), Color.TRANSPARENT, 0));
-        jrArmBtn.setOnClickListener(v -> {
-            if (!TicketTapService.isEnabled()) {
-                show("请先打开系统无障碍服务");
-                startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
-                return;
-            }
-            JumpReturnController.toggle(this, false);
-            refresh();
-        });
-        card.addView(jrArmBtn, new LinearLayout.LayoutParams(-1, -2));
-
-        String[] modes = {"单次（60 秒，回弹一次即关）", "限时连发（3 分钟）"};
-        Spinner modeSpinner = cardSpinner(card, "武装模式", modes, outline);
-        modeSpinner.setSelection(JumpReturnController.MODE_BURST.equals(JumpReturnController.getMode(this)) ? 1 : 0);
-        modeSpinner.setOnItemSelectedListener(simpleSelected(pos ->
-                JumpReturnController.setMode(this, pos == 1 ? JumpReturnController.MODE_BURST : JumpReturnController.MODE_SINGLE)));
-
-        String[] strategies = {"返回键优先（保原页，800ms 后兜底拉回）", "压桌面再拉回（防闪屏/凑离场时长）"};
-        Spinner stratSpinner = cardSpinner(card, "回弹策略", strategies, outline);
-        stratSpinner.setSelection(JumpReturnController.STRATEGY_HOME_THEN_LAUNCH.equals(JumpReturnController.getStrategy(this)) ? 1 : 0);
-        stratSpinner.setOnItemSelectedListener(simpleSelected(pos ->
-                JumpReturnController.setStrategy(this, pos == 1
-                        ? JumpReturnController.STRATEGY_HOME_THEN_LAUNCH
-                        : JumpReturnController.STRATEGY_BACK_THEN_LAUNCH)));
-
-        int[] delayValues = {JumpReturnController.DELAY_FAST_MS, JumpReturnController.DELAY_SAFE_MS, JumpReturnController.DELAY_CONSERVATIVE_MS};
-        String[] delayLabels = {"极速 0.3s", "稳妥 1.0s（默认）", "保守 2.5s"};
-        Spinner delaySpinner = cardSpinner(card, "离场延迟", delayLabels, outline);
-        int curDelay = JumpReturnController.getDelayMs(this);
-        delaySpinner.setSelection(curDelay == delayValues[0] ? 0 : (curDelay == delayValues[2] ? 2 : 1));
-        delaySpinner.setOnItemSelectedListener(simpleSelected(pos ->
-                JumpReturnController.setDelayMs(this, delayValues[Math.max(0, Math.min(2, pos))])));
-
-        jrRomDialog = new Switch(this);
-        jrRomDialog.setText("ROM「允许打开」弹窗自动点取消（默认关）");
-        jrRomDialog.setTextColor(ink);
-        jrRomDialog.setMinHeight(dp(48));
-        jrRomDialog.setChecked(JumpReturnController.isAutoCancelRomDialog(this));
-        jrRomDialog.setOnCheckedChangeListener((b, checked) -> JumpReturnController.setAutoCancelRomDialog(this, checked));
-        card.addView(jrRomDialog);
-
-        jrShareBounce = new Switch(this);
-        jrShareBounce.setText("启用系统分享替身入口「拾用·分享秒回」（默认关）");
-        jrShareBounce.setTextColor(ink);
-        jrShareBounce.setMinHeight(dp(48));
-        jrShareBounce.setChecked(JumpReturnController.isShareBounceEnabled(this));
-        jrShareBounce.setOnCheckedChangeListener((b, checked) -> {
-            JumpReturnController.setShareBounceEnabled(this, checked);
-            show(checked ? "已启用系统分享替身入口" : "已隐藏系统分享替身入口");
-        });
-        card.addView(jrShareBounce);
-
-        TextView logHeader = new TextView(this);
-        logHeader.setText("最近 5 条回弹记录");
-        ToolUi.text(logHeader, muted, 13);
-        logHeader.setPadding(0, dp(8), 0, dp(2));
-        card.addView(logHeader);
-
-        jrLogs = new TextView(this);
-        ToolUi.text(jrLogs, ink, 13);
-        jrLogs.setTextIsSelectable(true);
-        card.addView(jrLogs);
-    }
-
-    private Spinner cardSpinner(LinearLayout card, String label, String[] items, int outline) {
-        TextView tv = new TextView(this);
-        tv.setText(label);
-        ToolUi.text(tv, muted, 13);
-        tv.setPadding(0, dp(10), 0, dp(4));
-        card.addView(tv);
-        Spinner spinner = new Spinner(this);
-        ArrayAdapter<String> adapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, items) {
-            @Override public View getView(int p, View convert, android.view.ViewGroup parent) {
-                TextView view = (TextView) super.getView(p, convert, parent);
-                ToolUi.text(view, ink, 14);
-                return view;
-            }
-        };
-        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-        spinner.setAdapter(adapter);
-        spinner.setBackground(ToolUi.ripple(this, surface, dp(12), outline, dp(1)));
-        spinner.setPadding(dp(10), 0, dp(10), 0);
-        card.addView(spinner, new LinearLayout.LayoutParams(-1, dp(46)));
-        return spinner;
-    }
-
-    private interface IntConsumer { void accept(int index); }
-
-    private static AdapterView.OnItemSelectedListener simpleSelected(IntConsumer onPick) {
-        return new AdapterView.OnItemSelectedListener() {
-            @Override public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
-                onPick.accept(position);
-            }
-            @Override public void onNothingSelected(AdapterView<?> parent) { }
-        };
     }
 
     private void pickExcludedApps() {
@@ -270,8 +128,6 @@ public final class AdSkipToolsActivity extends BaseToolActivity {
     @Override protected void onResume() {
         super.onResume();
         if (enabled != null) enabled.setChecked(AdSkipController.isEnabled(this));
-        if (jrRomDialog != null) jrRomDialog.setChecked(JumpReturnController.isAutoCancelRomDialog(this));
-        if (jrShareBounce != null) jrShareBounce.setChecked(JumpReturnController.isShareBounceEnabled(this));
         main.removeCallbacks(update);
         main.post(update);
     }
@@ -291,15 +147,6 @@ public final class AdSkipToolsActivity extends BaseToolActivity {
         serviceState.setText("系统无障碍服务：" + (TicketTapService.isEnabled() ? "已连接" : "未连接"));
         resultState.setText(AdSkipController.status());
         if (diagnostic != null) diagnostic.setText(AdSkipController.diagnostics(this));
-        if (jrState != null) {
-            boolean armed = JumpReturnController.isArmed();
-            String svc = TicketTapService.isEnabled() ? "无障碍已连接" : "无障碍未连接";
-            String detail = JumpReturnController.status();
-            if (armed) detail += "（剩余 " + JumpReturnController.remainingSeconds() + "s）";
-            jrState.setText(svc + " · " + detail);
-            if (jrArmBtn != null) jrArmBtn.setText(armed ? "取消武装" : "立即武装（切到目标 App 后生效）");
-        }
-        if (jrLogs != null) jrLogs.setText(JumpReturnController.recentLogsText(this));
     }
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
