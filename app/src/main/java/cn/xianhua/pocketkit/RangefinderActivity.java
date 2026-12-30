@@ -149,18 +149,11 @@ public final class RangefinderActivity extends Activity implements SensorEventLi
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Color.BLACK);
         root.setOnApplyWindowInsetsListener((v, insets) -> {
-            int top, bottom, left, right;
-            if (android.os.Build.VERSION.SDK_INT >= 30) {
-                android.graphics.Insets bars = insets.getInsets(WindowInsets.Type.systemBars());
-                left = bars.left; top = bars.top; right = bars.right; bottom = bars.bottom;
-            } else {
-                left = insets.getSystemWindowInsetLeft(); top = insets.getSystemWindowInsetTop();
-                right = insets.getSystemWindowInsetRight(); bottom = insets.getSystemWindowInsetBottom();
-            }
-            v.setPadding(0, top, 0, 0);
-            int padH = dp(12) + Math.max(left, right);
+            WindowInsetsHelper.EdgeInsets edge = WindowInsetsHelper.edgeInsets(insets, false);
+            v.setPadding(0, edge.top, 0, 0);
+            int padH = dp(12) + Math.max(edge.left, edge.right);
             if (panel != null) {
-                panel.setPadding(padH, dp(10), padH, dp(10) + bottom);
+                panel.setPadding(padH, dp(10), padH, dp(10) + edge.bottom);
             }
             if (statusView != null) {
                 FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) statusView.getLayoutParams();
@@ -227,6 +220,7 @@ public final class RangefinderActivity extends Activity implements SensorEventLi
         setContentView(root);
         if (android.os.Build.VERSION.SDK_INT >= 30) {
             getWindow().setDecorFitsSystemWindows(false);
+            WindowInsetsHelper.applySystemBarAppearance(getWindow().getInsetsController(), false);
         }
         root.requestApplyInsets();
     }
