@@ -9,11 +9,18 @@ import android.view.View;
 /** Small bundled line icons: stable across Android fonts and emoji versions. */
 public final class ToolIconView extends View {
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final String kind;
-    private final int color;
+    private String kind;
+    private int color;
     public ToolIconView(Context context, String kind, int color) {
-        super(context); this.kind = kind; this.color = color;
+        super(context); this.kind = kind == null ? "" : kind; this.color = color;
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+    }
+    public void setIcon(String kind, int color) {
+        String nextKind = kind == null ? "" : kind;
+        if (nextKind.equals(this.kind) && this.color == color) return;
+        this.kind = nextKind;
+        this.color = color;
+        invalidate();
     }
     @Override protected void onDraw(Canvas c) {
         super.onDraw(c);

@@ -48,6 +48,8 @@ public final class FileToolsCoreTest {
         runIsPerItem();
         runStopsOnCancel();
         renameOnDisk(work);
+        siblingCacheCollisionsAndCaseOnly();
+        batchRenameBenchmark1000Files(work);
         describeCounts();
 
         DuplicateScan.Item guarded = new DuplicateScan.Item("guarded", "guarded", 4, 1);
@@ -417,6 +419,229 @@ public final class FileToolsCoreTest {
         assert !Files.exists(dir.resolve("照片 1.jpg")) : "旧名必须真的没了";
         assert plan.entries.get(0).newId != null;
         checks += 4;
+    }
+
+    /** 批次兄弟缓存：大小写仅变更放行、大小写不敏感重名拦下、失败不污染缓存、不可列目录绝不缓存空集合。 */
+    private static void siblingCacheCollisionsAndCaseOnly() throws Exception {
+        RenameRules.SiblingCache cache = new RenameRules.SiblingCache();
+        final int[] listCalls = {0};
+        Map<String, Set<String>> dirs = new LinkedHashMap<>();
+        dirs.put("d1", new HashSet<>(Arrays.asList("A.txt", "B.txt", "c.txt", "e.txt")));
+        dirs.put("d2", new HashSet<>(Arrays.asList("x.txt", "y.txt")));
+        dirs.put("d3", new HashSet<>(Arrays.asList("z.txt")));
+
+        RenameRules.Siblings loader = dir -> {
+            listCalls[0]++;
+            Set<String> names = dirs.get(dir);
+            if (names == null) {
+                throw new IOException("提供器不允许列出这个文件所在的目录");
+            }
+            return new HashSet<>(names);
+        };
+
+        // 1. 仅改大小写（A.txt → a.txt）必须放行，且原地更新缓存
+        cache.checkCollision("d1", "A.txt", "a.txt", loader);
+        cache.recordRename("d1", "A.txt", "a.txt");
+        assert listCalls[0] == 1 : "d1 应只列一次目录，实际 " + listCalls[0];
+
+        // 2. 与同目录其它文件大小写不敏感重名必须拦下（B.txt → A.TXT 撞到刚才改成的 a.txt）
+        boolean blockedOther = false;
+        try {
+            cache.checkCollision("d1", "B.txt", "A.TXT", loader);
+        } catch (IOException expected) {
+            blockedOther = expected.getMessage() != null
+                    && expected.getMessage().contains("目标名字已存在，未覆盖：A.TXT");
+        }
+        assert blockedOther : "与已改名兄弟项大小写不敏感冲突必须拦下";
+
+        // 3. 本批次更早改出的新名（c.txt → d.txt）会被后续项（e.txt → D.TXT）拦下
+        cache.checkCollision("d1", "c.txt", "d.txt", loader);
+        cache.recordRename("d1", "c.txt", "d.txt");
+        boolean blockedEarlierBatch = false;
+        try {
+            cache.checkCollision("d1", "e.txt", "D.TXT", loader);
+        } catch (IOException expected) {
+            blockedEarlierBatch = expected.getMessage() != null
+                    && expected.getMessage().contains("目标名字已存在，未覆盖：D.TXT");
+        }
+        assert blockedEarlierBatch : "后续项与本批次前序改名结果冲突必须拦下";
+
+        // 4. 若底层改名失败未调用 recordRename，旧名仍留在缓存里、目标名不写入缓存
+        cache.checkCollision("d1", "e.txt", "temp.txt", loader);
+        // 模拟失败：不调用 recordRename；另一文件 B.txt 改名为 temp.txt 仍应放行，改名为 E.TXT 仍被拦
+        cache.checkCollision("d1", "B.txt", "temp.txt", loader);
+        boolean oldNameStillProtected = false;
+        try {
+            cache.checkCollision("d1", "B.txt", "E.TXT", loader);
+        } catch (IOException expected) {
+            oldNameStillProtected = true;
+        }
+        assert oldNameStillProtected : "失败项的旧名不应从缓存移除";
+
+        // 5. 多目录批次：d2、d3 各列一次，总计 D = 3 次
+        cache.checkCollision("d2", "x.txt", "x1.txt", loader);
+        cache.recordRename("d2", "x.txt", "x1.txt");
+        cache.checkCollision("d2", "y.txt", "y1.txt", loader);
+        cache.recordRename("d2", "y.txt", "y1.txt");
+        cache.checkCollision("d3", "z.txt", "z1.txt", loader);
+        cache.recordRename("d3", "z.txt", "z1.txt");
+        assert listCalls[0] == 3 : "3 个目录应总共只列 3 次，实际 " + listCalls[0];
+
+        // 6. 单文档 SAF 不可列父目录：每次都必须如实报错，绝不缓存空集合
+        boolean firstUnavailable = false;
+        try {
+            cache.checkCollision("saf-single", "solo.txt", "solo2.txt", loader);
+        } catch (IOException expected) {
+            firstUnavailable = expected.getMessage() != null
+                    && expected.getMessage().contains("提供器不允许列出这个文件所在的目录");
+        }
+        boolean secondUnavailable = false;
+        try {
+            cache.checkCollision("saf-single", "solo.txt", "solo2.txt", loader);
+        } catch (IOException expected) {
+            secondUnavailable = expected.getMessage() != null
+                    && expected.getMessage().contains("提供器不允许列出这个文件所在的目录");
+        }
+        assert firstUnavailable && secondUnavailable : "不可列父目录绝不能缓存空集合";
+        checks += 6;
+    }
+
+    /**
+     * 1,000 文件临时目录改名回归测试与基准对比：
+     * 对比改前（每文件 2 次列目录 = 2N）与改后（每唯一目录 1 次列目录 = D），
+     * 并验证多目录场景下列目录次数严格等于唯一目录数 D。
+     */
+    private static void batchRenameBenchmark1000Files(Path work) throws Exception {
+        final int fileCount = 1000;
+        Path beforeDir = recreateDir(work.resolve("bench-before-1000"));
+        Path afterDir = recreateDir(work.resolve("bench-after-1000"));
+        List<RenameRules.Entry> beforeEntries = new ArrayList<>(fileCount);
+        List<RenameRules.Entry> afterEntries = new ArrayList<>(fileCount);
+        for (int i = 0; i < fileCount; i++) {
+            String name = String.format(java.util.Locale.ROOT, "item_%04d.txt", i);
+            Files.write(beforeDir.resolve(name), new byte[0]);
+            Files.write(afterDir.resolve(name), new byte[0]);
+            beforeEntries.add(new RenameRules.Entry(name, name, beforeDir.toString()));
+            afterEntries.add(new RenameRules.Entry(name, name, afterDir.toString()));
+        }
+
+        RenameRules.Rule rule = new RenameRules.Rule();
+        rule.prefix = "renamed_";
+
+        // 改前基线：模拟 FileSession.rename() + ManagerStore.rename() 每文件各列 1 次目录（共 2N 次）
+        RenameRules.Plan beforePlan = RenameRules.plan(beforeEntries, rule, d -> listNames(beforeDir));
+        assert beforePlan.executable() && beforePlan.changeCount() == fileCount;
+        final int[] beforeListings = {0};
+        long beforeStart = System.nanoTime();
+        RenameRules.run(beforePlan, entry -> {
+            beforeListings[0]++;
+            Set<String> siblings = listNames(beforeDir);
+            for (String existing : siblings) {
+                if (!existing.equals(entry.name) && existing.equalsIgnoreCase(entry.newName)) {
+                    throw new IOException("目标名字已存在，未覆盖：" + entry.newName);
+                }
+            }
+            beforeListings[0]++;
+            Set<String> storeSiblings = listNames(beforeDir);
+            if (storeSiblings.contains(entry.newName)) {
+                throw new IOException("同名项目已存在：" + entry.newName);
+            }
+            Path to = beforeDir.resolve(entry.newName);
+            Files.move(beforeDir.resolve(entry.name), to);
+            return to.toString();
+        }, null, null);
+        long beforeElapsedMs = (System.nanoTime() - beforeStart) / 1_000_000L;
+
+        // 改后生产路径：RenameRules.SiblingCache（每目录只列 1 次 = D，底层不再重复列目录）
+        RenameRules.Plan afterPlan = RenameRules.plan(afterEntries, rule, d -> listNames(afterDir));
+        assert afterPlan.executable() && afterPlan.changeCount() == fileCount;
+        final int[] afterListings = {0};
+        RenameRules.SiblingCache cache = new RenameRules.SiblingCache();
+        long afterStart = System.nanoTime();
+        RenameRules.run(afterPlan, entry -> {
+            cache.checkCollision(entry.directory, entry.name, entry.newName, d -> {
+                afterListings[0]++;
+                return listNames(afterDir);
+            });
+            Path to = afterDir.resolve(entry.newName);
+            Files.move(afterDir.resolve(entry.name), to);
+            cache.recordRename(entry.directory, entry.name, entry.newName);
+            return to.toString();
+        }, null, null);
+        long afterElapsedMs = (System.nanoTime() - afterStart) / 1_000_000L;
+
+        assert beforeListings[0] == fileCount * 2 : "改前应为 2N=" + (fileCount * 2) + " 次列目录，实际 " + beforeListings[0];
+        assert afterListings[0] == 1 : "改后单目录应仅列 1 次（D=1），实际 " + afterListings[0];
+        for (int i = 0; i < fileCount; i++) {
+            String oldName = String.format(java.util.Locale.ROOT, "item_%04d.txt", i);
+            String newName = "renamed_" + oldName;
+            assert !Files.exists(afterDir.resolve(oldName)) : "旧文件应已改名：" + oldName;
+            assert Files.exists(afterDir.resolve(newName)) : "新文件应存在：" + newName;
+        }
+
+        // 多目录验证：D = 4 个目录共 1,000 文件，列目录次数必须严格等于 D = 4
+        final int dirCount = 4;
+        final int perDir = fileCount / dirCount;
+        Path multiRoot = recreateDir(work.resolve("bench-multi-dir"));
+        Map<String, Path> dirByKey = new LinkedHashMap<>();
+        List<RenameRules.Entry> multiEntries = new ArrayList<>(fileCount);
+        for (int d = 0; d < dirCount; d++) {
+            Path sub = Files.createDirectories(multiRoot.resolve("dir_" + d));
+            String key = sub.toString();
+            dirByKey.put(key, sub);
+            for (int i = 0; i < perDir; i++) {
+                String name = String.format(java.util.Locale.ROOT, "d%d_%04d.txt", d, i);
+                Files.write(sub.resolve(name), new byte[0]);
+                multiEntries.add(new RenameRules.Entry(key + "/" + name, name, key));
+            }
+        }
+        RenameRules.Plan multiPlan = RenameRules.plan(multiEntries, rule, key -> listNames(dirByKey.get(key)));
+        assert multiPlan.executable() && multiPlan.changeCount() == fileCount;
+        final int[] multiListings = {0};
+        RenameRules.SiblingCache multiCache = new RenameRules.SiblingCache();
+        RenameRules.run(multiPlan, entry -> {
+            Path dir = dirByKey.get(entry.directory);
+            multiCache.checkCollision(entry.directory, entry.name, entry.newName, key -> {
+                multiListings[0]++;
+                return listNames(dirByKey.get(key));
+            });
+            Path to = dir.resolve(entry.newName);
+            Files.move(dir.resolve(entry.name), to);
+            multiCache.recordRename(entry.directory, entry.name, entry.newName);
+            return to.toString();
+        }, null, null);
+        assert multiListings[0] == dirCount : "多目录列目录次数应等于 D=" + dirCount + "，实际 " + multiListings[0];
+
+        System.out.println("Benchmark (1000 files, D=1): before=" + beforeElapsedMs + "ms ("
+                + beforeListings[0] + " listings) -> after=" + afterElapsedMs + "ms ("
+                + afterListings[0] + " listing); multi-dir (1000 files, D=" + dirCount + ")="
+                + multiListings[0] + " listings");
+        checks += 6;
+    }
+
+    private static Path recreateDir(Path dir) throws IOException {
+        if (Files.exists(dir)) {
+            try (java.util.stream.Stream<Path> walk = Files.walk(dir)) {
+                List<Path> paths = new ArrayList<>();
+                for (Path p : (Iterable<Path>) walk::iterator) {
+                    paths.add(p);
+                }
+                for (int i = paths.size() - 1; i >= 0; i--) {
+                    Files.deleteIfExists(paths.get(i));
+                }
+            }
+        }
+        return Files.createDirectories(dir);
+    }
+
+    private static Set<String> listNames(Path dir) throws IOException {
+        Set<String> names = new HashSet<>();
+        try (java.util.stream.Stream<Path> stream = Files.list(dir)) {
+            for (Path path : (Iterable<Path>) stream::iterator) {
+                names.add(path.getFileName().toString());
+            }
+        }
+        return names;
     }
 
     private static void describeCounts() {

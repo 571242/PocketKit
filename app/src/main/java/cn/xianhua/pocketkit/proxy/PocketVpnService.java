@@ -160,6 +160,8 @@ public final class PocketVpnService extends VpnService {
     private final TrafficAlertMonitor trafficAlerts = new TrafficAlertMonitor();
     private ProxyState.Mode activeMode;
     private String activeProxy;
+    private volatile String activeRulesVersion = "";
+    private volatile String activeAdsSrsSha = "";
     private volatile boolean destroyed, stopping;
     /** 关停期间收到新启动请求时暂存动作，彻底释放内核后再补发，避免固定延时丢启动。 */
     private volatile String pendingRestartAction;
@@ -181,9 +183,33 @@ public final class PocketVpnService extends VpnService {
         }
     }
 
+    static boolean shouldReloadForRuleMode(
+            ProxyState.Mode targetMode,
+            String loadedRulesVersion,
+            String loadedAdsSha,
+            String currentRulesVersion,
+            String currentAdsSha) {
+        if (targetMode != ProxyState.Mode.RULE) return false;
+        String lv = loadedRulesVersion == null ? "" : loadedRulesVersion;
+        String la = loadedAdsSha == null ? "" : loadedAdsSha;
+        String cv = currentRulesVersion == null ? "" : currentRulesVersion;
+        String ca = currentAdsSha == null ? "" : currentAdsSha;
+        return !lv.equals(cv) || !la.equals(ca);
+    }
+
+    private boolean isRuleFingerprintStale(Context appCtx) {
+        ProxyRulesStore store = new ProxyRulesStore(appCtx);
+        return shouldReloadForRuleMode(
+                ProxyState.Mode.RULE,
+                activeRulesVersion,
+                activeAdsSrsSha,
+                store.getActiveRuleVersionFingerprint(),
+                store.getActiveAdsSha256());
+    }
+
     /**
      * 优先通过本机 Clash API 毫秒级热切运行模式（规则/全局/直连），不拆 TUN、不断流；
-     * 若当前内核尚未就绪或处于无节点直连模式，则平滑回退至 {@link #reload(Context)}。
+     * 若当前内核尚未就绪、处于无节点直连模式，或切回规则模式时磁盘规则指纹已变更，则平滑回退至 {@link #reload(Context)}。
      */
     public static void switchModeOrReload(Context context, ProxyState.Mode targetMode) {
         if (context == null || targetMode == null) return;
@@ -204,6 +230,10 @@ public final class PocketVpnService extends VpnService {
             owner.worker.execute(() -> {
                 boolean ok = false;
                 if (owner.running && owner.unifiedCoreReady && !owner.stopping && !owner.destroyed) {
+                    if (targetMode == ProxyState.Mode.RULE && owner.isRuleFingerprintStale(appCtx)) {
+                        reload(appCtx);
+                        return;
+                    }
                     try {
                         String body = new JSONObject().put("mode", targetMode.coreValue).toString();
                         ok = clashApiRequest(session.port, session.secret, "PATCH", "/configs", body);
@@ -428,16 +458,26 @@ public final class PocketVpnService extends VpnService {
         }
     }
 
-    /** 在 RULE 模式下通过 sing-box 内核完整校验候选规则（含磁盘上的二进制 .srs 规则集）。 */
+    /** 在 RULE 模式下通过 sing-box 内核完整校验候选规则（自动结合当前生效的 DNS 过滤选项）。 */
     public static boolean candidateAccepted(Context context, ProxyRules rules) {
-        if (rules == null) return false;
+        if (context == null || rules == null) return false;
+        ProxyRules.DnsFilterOptions dnsFilter = new ProxyRulesStore(context).loadDnsFilterOptions();
+        return candidateAccepted(context, rules, dnsFilter);
+    }
+
+    /** 在 RULE 模式下通过 sing-box 内核完整校验候选核心规则与可选 DNS 过滤增强包（含磁盘二进制 .srs 规则集）。 */
+    public static boolean candidateAccepted(
+            Context context, ProxyRules rules, ProxyRules.DnsFilterOptions dnsFilter) {
+        if (context == null || rules == null) return false;
+        ProxyRules.DnsFilterOptions effectiveFilter = dnsFilter == null
+                ? ProxyRules.DnsFilterOptions.DISABLED : dnsFilter;
         synchronized (CORE_LOCK) {
             try {
                 initializeCore(context.getApplicationContext());
                 // 使用本地占位出站触发规则与 DNS 语法/规则集文件校验，不建立真实外网连接。
-                String config = ProxyConfig.buildRuntimeConfig(
+                String config = ProxyConfig.buildRuntimeConfigWithPool(
                         "{\"type\":\"trojan\",\"server\":\"127.0.0.1\",\"server_port\":443,\"password\":\"check\"}",
-                        "Rule", null, rules);
+                        null, "Rule", null, rules, 9090, effectiveFilter);
                 Libbox.checkConfig(config);
                 return true;
             } catch (Exception | LinkageError error) {
@@ -530,11 +570,15 @@ public final class PocketVpnService extends VpnService {
         Map<String, String> keyToTag = new LinkedHashMap<>();
         String config;
         boolean useUnified = false;
+        String loadedRulesVersion = "";
+        String loadedAdsSha = "";
         try {
             ProxyProfileManager profiles = new ProxyProfileManager(this);
             ProxyRulesStore rulesStore = new ProxyRulesStore(this);
             ProxyRules rules = rulesStore.load();
             ProxyRules.DnsFilterOptions dnsFilter = rulesStore.loadDnsFilterOptions();
+            loadedRulesVersion = ProxyRulesStore.ruleVersionFingerprint(rules);
+            loadedAdsSha = rulesStore.getActiveAdsSha256();
             initializeCore(this);
 
             boolean wantAuto = ProxyConfig.AUTO_SELECT_NAME.equals(requestedProxy);
@@ -665,6 +709,8 @@ public final class PocketVpnService extends VpnService {
             if (token != generation.get()) { closeCore(); return; }
             activeMode = requestedMode;
             activeProxy = requestedProxy;
+            activeRulesVersion = loadedRulesVersion;
+            activeAdsSrsSha = loadedAdsSha;
             activeProbeSession = keyToTag.isEmpty() && nameToTag.isEmpty()
                     ? null : new ProbeSession(clashPort, clashSecret, nameToTag, keyToTag);
             unifiedCoreReady = useUnified;
@@ -773,6 +819,7 @@ public final class PocketVpnService extends VpnService {
             vpnInterface = established;
         }
         if (stopping || destroyed) { closeTun(); throw new java.io.IOException("VPN start cancelled"); }
+        platform.onTunEstablished();
         return established.getFd();
     }
 
@@ -838,6 +885,8 @@ public final class PocketVpnService extends VpnService {
     private void closeCore() {
         running = false;
         unifiedCoreReady = false;
+        activeRulesVersion = "";
+        activeAdsSrsSha = "";
         activeProbeSession = null;
         trafficAlerts.resetSession();
         lastNotificationText = "";
@@ -943,15 +992,20 @@ public final class PocketVpnService extends VpnService {
     /** 底层物理默认网络发生真实切换且隧道运行中时，异步重置内核连接状态并重检出口 IP。 */
     void onUnderlyingNetworkChanged() {
         if (!running || stopping || destroyed) return;
+        final int token = generation.get();
         main.post(() -> {
-            if (running && !stopping && !destroyed) {
+            if (token == generation.get() && running && !stopping && !destroyed) {
                 OutboundIpDetector.refresh();
             }
         });
         try {
             worker.execute(() -> {
-                CommandServer current = core;
-                if (running && !stopping && !destroyed && current != null) {
+                synchronized (CORE_LOCK) {
+                    CommandServer current = core;
+                    if (token != generation.get() || !running || stopping || destroyed
+                            || current == null || coreOwner != PocketVpnService.this) {
+                        return;
+                    }
                     try {
                         current.resetNetwork();
                     } catch (Throwable ignored) { }

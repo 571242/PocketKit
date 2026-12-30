@@ -18,15 +18,11 @@ final class ProxyPlatform implements PlatformInterface {
     private final ConnectivityManager connectivity;
     private final Handler debounceHandler = new Handler(Looper.getMainLooper());
     private final Runnable debouncedRefresh = this::refreshDefault;
+    private final NetworkHandoffCoordinator coordinator = new NetworkHandoffCoordinator();
+    private final Map<Long, Network> trackedNetworks = new LinkedHashMap<>();
     private volatile InterfaceUpdateListener listener;
     private ConnectivityManager.NetworkCallback callback;
     private volatile Network underlying;
-    private boolean hasReportedDefault;
-    private long lastNetHandle = -1L;
-    private String lastIfName = "";
-    private int lastIfIndex = -1;
-    private boolean lastMetered;
-    private boolean lastValidated;
     private volatile long dnsCacheClearedAtMs;
 
     ProxyPlatform(PocketVpnService service) {
@@ -55,23 +51,81 @@ final class ProxyPlatform implements PlatformInterface {
         listener = update;
         if (callback == null) {
             callback = new ConnectivityManager.NetworkCallback() {
-                public void onAvailable(Network network) { scheduleRefreshDefault(); }
-                public void onLost(Network network) { scheduleRefreshDefault(); }
+                public void onAvailable(Network network) { handleNetworkAvailable(network); }
+                public void onLost(Network network) { handleNetworkLost(network); }
                 public void onCapabilitiesChanged(Network network, NetworkCapabilities caps) {
-                    if (caps != null && sameNetwork(network, underlying) && hasReportedDefault) {
-                        boolean metered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED);
-                        boolean validated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED);
-                        if (metered == lastMetered && validated == lastValidated) return;
-                    }
-                    scheduleRefreshDefault();
+                    handleCapabilitiesChanged(network, caps);
                 }
-                public void onLinkPropertiesChanged(Network network, LinkProperties links) { scheduleRefreshDefault(); }
+                public void onLinkPropertiesChanged(Network network, LinkProperties links) {
+                    handleLinkPropertiesChanged(network);
+                }
             };
             connectivity.registerNetworkCallback(new NetworkRequest.Builder()
                     .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
                     .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build(), callback);
         }
         refreshDefault();
+    }
+
+    private synchronized void handleNetworkAvailable(Network network) {
+        if (network == null || connectivity == null) return;
+        NetworkCapabilities caps = connectivity.getNetworkCapabilities(network);
+        if (caps != null && !isUsableCaps(caps)) return;
+        long handle = network.getNetworkHandle();
+        boolean metered = caps == null || !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED);
+        boolean validated = caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED);
+        trackedNetworks.put(handle, network);
+        coordinator.onAvailable(handle, metered, validated);
+        scheduleRefreshDefault();
+    }
+
+    private synchronized void handleNetworkLost(Network network) {
+        if (network == null) return;
+        long handle = network.getNetworkHandle();
+        trackedNetworks.remove(handle);
+        if (coordinator.onLost(handle)) {
+            scheduleRefreshDefault();
+        }
+    }
+
+    private synchronized void handleCapabilitiesChanged(Network network, NetworkCapabilities caps) {
+        if (network == null) return;
+        long handle = network.getNetworkHandle();
+        if (caps == null) {
+            scheduleRefreshDefault();
+            return;
+        }
+        if (!isUsableCaps(caps)) {
+            trackedNetworks.remove(handle);
+            if (coordinator.removeCandidate(handle)) {
+                scheduleRefreshDefault();
+            }
+            return;
+        }
+        boolean metered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED);
+        boolean validated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED);
+        trackedNetworks.put(handle, network);
+        if (coordinator.onCapabilitiesChanged(handle, metered, validated)) {
+            scheduleRefreshDefault();
+        }
+    }
+
+    private synchronized void handleLinkPropertiesChanged(Network network) {
+        if (network == null) return;
+        if (coordinator.onLinkPropertiesChanged(network.getNetworkHandle())) {
+            scheduleRefreshDefault();
+        }
+    }
+
+    /** Re-applies the committed physical network immediately after VpnService.Builder.establish(). */
+    synchronized void onTunEstablished() {
+        long rebindHandle = coordinator.onTunEstablished();
+        if (rebindHandle == NetworkHandoffCoordinator.NO_NETWORK) return;
+        Network target = (underlying != null && underlying.getNetworkHandle() == rebindHandle)
+                ? underlying : trackedNetworks.get(rebindHandle);
+        if (target != null) {
+            service.setUnderlyingNetworks(new Network[]{target});
+        }
     }
 
     /** 对系统高频网络状态回调做 250ms 防抖合并，避免切网瞬间反复冲击内核默认路由。 */
@@ -84,16 +138,10 @@ final class ProxyPlatform implements PlatformInterface {
         InterfaceUpdateListener update = listener;
         if (update == null || connectivity == null) return;
         Network chosen = selectBestPhysicalNetwork();
-        boolean netChanged = !sameNetwork(chosen, underlying);
-        underlying = chosen;
         if (chosen == null) {
-            if (!hasReportedDefault || lastNetHandle != -1L || !lastIfName.isEmpty() || lastIfIndex != -1) {
-                hasReportedDefault = true;
-                lastNetHandle = -1L;
-                lastIfName = "";
-                lastIfIndex = -1;
-                lastMetered = false;
-                lastValidated = false;
+            NetworkHandoffCoordinator.CommitResult result = coordinator.commitNoNetwork();
+            if (result.applied) {
+                underlying = null;
                 service.setUnderlyingNetworks(null);
                 update.updateDefaultInterface("", -1, false, false);
             }
@@ -101,7 +149,7 @@ final class ProxyPlatform implements PlatformInterface {
         }
         LinkProperties links = connectivity.getLinkProperties(chosen);
         NetworkCapabilities caps = connectivity.getNetworkCapabilities(chosen);
-        if (links == null || links.getInterfaceName() == null || caps == null) return;
+        if (links == null || links.getInterfaceName() == null || caps == null || !isUsableCaps(caps)) return;
         try {
             java.net.NetworkInterface net = java.net.NetworkInterface.getByName(links.getInterfaceName());
             if (net == null) return;
@@ -110,65 +158,73 @@ final class ProxyPlatform implements PlatformInterface {
             boolean metered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED);
             boolean validated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED);
             long netHandle = chosen.getNetworkHandle();
-            boolean sameSignature = hasReportedDefault
-                    && lastNetHandle == netHandle
-                    && lastIfIndex == ifIndex
-                    && lastMetered == metered
-                    && lastValidated == validated
-                    && ifName.equals(lastIfName);
-            if (sameSignature) return;
 
-            boolean realTopologySwitch = hasReportedDefault
-                    && (netChanged || lastNetHandle != netHandle || !ifName.equals(lastIfName) || lastIfIndex != ifIndex);
-            hasReportedDefault = true;
-            lastNetHandle = netHandle;
-            lastIfName = ifName;
-            lastIfIndex = ifIndex;
-            lastMetered = metered;
-            lastValidated = validated;
+            NetworkHandoffCoordinator.CommitResult result =
+                    coordinator.commitReady(netHandle, ifName, ifIndex, metered, validated);
+            if (!result.applied) return;
+
+            underlying = chosen;
+            trackedNetworks.put(netHandle, chosen);
             service.setUnderlyingNetworks(new Network[]{chosen});
             update.updateDefaultInterface(ifName, ifIndex, metered, false);
             // 物理默认网络发生真实切换时，主动重置内核旧连接并刷新出口 IP 探测
-            if (realTopologySwitch) {
+            if (result.triggerReset) {
                 service.onUnderlyingNetworkChanged();
             }
         } catch (java.net.SocketException ignored) { }
     }
 
-    /** 优先挑选已通过系统连通性验证（VALIDATED）的物理网卡；无已验证网络时再优雅降级。 */
+    /** 基于回调维护的物理网络候选集确定性择优：已验证优先 > 非计费优先 > 当前活跃网络粘滞。 */
     private Network selectBestPhysicalNetwork() {
         Network active = connectivity.getActiveNetwork();
-        if (usable(active, true)) return active;
-        for (Network network : connectivity.getAllNetworks()) {
-            if (usable(network, true)) return network;
+        if (active != null) {
+            NetworkCapabilities activeCaps = connectivity.getNetworkCapabilities(active);
+            if (isUsableCaps(activeCaps)) {
+                long handle = active.getNetworkHandle();
+                trackedNetworks.put(handle, active);
+                coordinator.seedCandidate(
+                        handle,
+                        !activeCaps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED),
+                        activeCaps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED));
+            }
         }
-        if (usable(active, false)) return active;
-        if (usable(underlying, false)) return underlying;
-        for (Network network : connectivity.getAllNetworks()) {
-            if (usable(network, false)) return network;
+        List<Map.Entry<Long, Network>> snapshot = new ArrayList<>(trackedNetworks.entrySet());
+        for (Map.Entry<Long, Network> entry : snapshot) {
+            long handle = entry.getKey();
+            Network network = entry.getValue();
+            if (network == null) {
+                trackedNetworks.remove(handle);
+                coordinator.removeCandidate(handle);
+                continue;
+            }
+            NetworkCapabilities caps = connectivity.getNetworkCapabilities(network);
+            if (caps == null) {
+                continue;
+            }
+            if (!isUsableCaps(caps)) {
+                trackedNetworks.remove(handle);
+                coordinator.removeCandidate(handle);
+                continue;
+            }
+            coordinator.updateCandidateCapabilities(
+                    handle,
+                    !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED),
+                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED));
         }
-        return null;
+        long bestHandle = coordinator.selectBestCandidate();
+        if (bestHandle == NetworkHandoffCoordinator.NO_NETWORK) return null;
+        return trackedNetworks.get(bestHandle);
     }
 
-    private static boolean sameNetwork(Network a, Network b) {
-        if (a == b) return true;
-        if (a == null || b == null) return false;
-        return a.getNetworkHandle() == b.getNetworkHandle();
+    private static boolean isUsableCaps(NetworkCapabilities caps) {
+        return caps != null
+                && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
     }
 
     private boolean usable(Network network) {
-        return usable(network, false);
-    }
-
-    private boolean usable(Network network, boolean requireValidated) {
         if (network == null || connectivity == null) return false;
-        NetworkCapabilities caps = connectivity.getNetworkCapabilities(network);
-        if (caps == null
-                || !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
-                || !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
-            return false;
-        }
-        return !requireValidated || caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED);
+        return isUsableCaps(connectivity.getNetworkCapabilities(network));
     }
 
     public synchronized void closeDefaultInterfaceMonitor(InterfaceUpdateListener ignored) {
@@ -179,13 +235,9 @@ final class ProxyPlatform implements PlatformInterface {
             callback = null;
             try { connectivity.unregisterNetworkCallback(previous); } catch (RuntimeException ignoredError) { }
         }
+        trackedNetworks.clear();
+        coordinator.reset();
         underlying = null;
-        hasReportedDefault = false;
-        lastNetHandle = -1L;
-        lastIfName = "";
-        lastIfIndex = -1;
-        lastMetered = false;
-        lastValidated = false;
     }
     void close() { closeDefaultInterfaceMonitor(null); }
 
