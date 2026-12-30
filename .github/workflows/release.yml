@@ -304,8 +304,15 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add app/build.gradle
           git commit -m "chore(release): bump version to ${NEXT_NAME} [skip release]"
+          git fetch origin master
+          REMOTE_SHA="$(git rev-parse origin/master)"
+          PARENT_SHA="$(git rev-parse HEAD~1)"
+          if [ "${REMOTE_SHA}" != "${PARENT_SHA}" ]; then
+            echo "::warning::origin/master moved during release build (${PARENT_SHA} -> ${REMOTE_SHA}); aborting before push to avoid a mismatched release or orphan tag."
+            exit 1
+          fi
           git tag -a "v${NEXT_NAME}" -m "PocketKit ${NEXT_NAME}"
-          git push origin master "v${NEXT_NAME}"
+          git push --atomic origin master "v${NEXT_NAME}"
 
           gh release create "v${NEXT_NAME}" \
             "dist/PocketKit-${NEXT_NAME}.apk" \
