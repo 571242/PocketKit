@@ -1,4 +1,4 @@
-﻿# Windows PowerShell 原生代理模块离线自测入口（无需 Git Bash）。
+# Windows PowerShell 原生代理模块离线自测入口（无需 Git Bash）。
 # 用法：powershell -ExecutionPolicy Bypass -File tools\proxy-selftest\run.ps1
 $ErrorActionPreference = 'Stop'
 $env:PYTHONDONTWRITEBYTECODE = '1'
@@ -75,6 +75,22 @@ Invoke-Java (@($out, $snakeYaml, $jsonJar, $androidJar) -join $sep) @('cn.xianhu
 # 5. 云端 V1/V2 (.srs) 安全传输自测
 & $py -B (Join-Path $PSScriptRoot 'transport-selftest.py')
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+# 5b. 有界并发 .srs 拉取、单次解析验证、防篡改与基准自测
+$parallelOut = Join-Path $repairDir 'parallel-srs-selftest-classes-ps'
+$stubAndroid = Join-Path $root 'tools/proxy-selftest/stub-android'
+New-Item -ItemType Directory -Force -Path $parallelOut | Out-Null
+& $javac -encoding UTF-8 -nowarn -cp $jsonJar -d $parallelOut `
+    "$stubAndroid/android/content/SharedPreferences.java" `
+    "$stubAndroid/android/content/res/AssetManager.java" `
+    "$stubAndroid/android/content/Context.java" `
+    "$stubAndroid/android/net/Network.java" `
+    "$stubAndroid/android/net/NetworkCapabilities.java" `
+    "$stubAndroid/android/net/ConnectivityManager.java" `
+    "$proxySrc/SrsRuleSet.java" "$proxySrc/ProxyRules.java" "$proxySrc/ProxyRulesStore.java" `
+    "$testSrc/ParallelSrsSyncSelfTest.java"
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+Invoke-Java (@($parallelOut, $jsonJar) -join $sep) @('cn.xianhua.pocketkit.proxy.ParallelSrsSyncSelfTest', $root)
 
 # 6. 运行时配置导出 + schema-check + 可选真 sing-box.exe check
 & $javac -encoding UTF-8 -nowarn -cp $cp1 -d $out `
