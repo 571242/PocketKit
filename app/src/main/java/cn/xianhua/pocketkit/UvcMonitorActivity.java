@@ -441,7 +441,7 @@ public final class UvcMonitorActivity extends Activity implements UvcCaptureCont
             captureController.start();
         }
         if (audioPassthrough != null) {
-            audioPassthrough.startIfAvailable();
+            audioPassthrough.start();
         }
     }
 

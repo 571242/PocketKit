@@ -59,6 +59,7 @@ public final class BrowserScriptTest {
         check("builtin presets count", builtins.size() == 6);
         boolean hasVideoHelper = false;
         boolean allDisabledByDefault = true;
+        String videoHelperCode = "";
         for (BrowserScript b : builtins) {
             if (!b.builtin) throw new AssertionError("FAILED: builtin flag missing on " + b.id);
             if (b.enabled) allDisabledByDefault = false;
@@ -67,9 +68,19 @@ public final class BrowserScriptTest {
                     && b.code.contains("attachShadow")
                     && b.intervalSec == 3) {
                 hasVideoHelper = true;
+                videoHelperCode = b.code;
             }
         }
         check("builtin video helper optimized present", hasVideoHelper);
+        check("video helper pill is semantic button", videoHelperCode.contains("<button type=\"button\" class=\"pill\""));
+        check("video helper exposes aria-expanded", videoHelperCode.contains("aria-expanded"));
+        check("video helper exposes aria-controls", videoHelperCode.contains("aria-controls=\"panel\""));
+        check("video helper exposes aria-pressed", videoHelperCode.contains("aria-pressed"));
+        check("video helper minus button has aria-label", videoHelperCode.contains("aria-label=\"减速 0.25x\""));
+        check("video helper plus button has aria-label", videoHelperCode.contains("aria-label=\"加速 0.25x\""));
+        check("video helper buttons meet min-height target size", videoHelperCode.contains("min-height:28px"));
+        check("video helper defines focus-visible outline", videoHelperCode.contains(":focus-visible"));
+        check("video helper status uses role=status", videoHelperCode.contains("role=\"status\""));
         check("builtins disabled by default", allDisabledByDefault);
 
         BrowserTask task = new BrowserTask();

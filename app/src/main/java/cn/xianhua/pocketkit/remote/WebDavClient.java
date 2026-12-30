@@ -1,11 +1,9 @@
 package cn.xianhua.pocketkit.remote;
 
 import java.io.File;
-import java.io.FileOutputStream;
-import java.io.FilterOutputStream;
+import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.OutputStream;
 import java.net.URLEncoder;
 import java.text.ParseException;
 import java.text.SimpleDateFormat;
@@ -177,32 +175,19 @@ public final class WebDavClient implements RemoteClient {
     }
 
     /**
-     * Buffers to a temporary file, then uploads on close.
+     * Validates that {@code source} is readable and sends it directly via OkHttp {@code PUT}.
      *
-     * <p>A streaming {@code PUT} would need a request body that pulls from the caller, and a failed
-     * upload would then leave a half-written remote file. Staging locally keeps the failure before
-     * the server ever sees a partial body.
+     * <p>Validating before issuing the request prevents an unreadable or missing local file from
+     * sending an empty or partial body that overwrites an existing remote resource.
      */
-    @Override public OutputStream create(String path) throws IOException {
-        final File staged = File.createTempFile("pocketkit-upload", ".part");
-        final FileOutputStream sink = new FileOutputStream(staged);
-        final String target = urlFor(path);
-        return new FilterOutputStream(sink) {
-            @Override public void close() throws IOException {
-                IOException failure = null;
-                try {
-                    super.close();
-                } catch (IOException e) {
-                    failure = e;
-                }
-                try {
-                    if (failure == null) put(target, staged);
-                } finally {
-                    if (!staged.delete()) staged.deleteOnExit();
-                }
-                if (failure != null) throw failure;
-            }
-        };
+    @Override public void upload(String path, File source) throws IOException {
+        if (source == null || !source.isFile() || !source.canRead()) {
+            throw new IOException("无法读取本地文件");
+        }
+        try (InputStream ignored = new FileInputStream(source)) {
+            // Confirm the file can be opened before issuing the HTTP PUT.
+        }
+        put(urlFor(path), source);
     }
 
     private void put(String url, File file) throws IOException {
