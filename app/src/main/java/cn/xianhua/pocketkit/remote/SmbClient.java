@@ -170,6 +170,10 @@ public final class SmbClient implements RemoteClient {
             throw new IOException("SMB 打开写入流失败：" + e.getMessage(), e);
         }
         return new java.io.FilterOutputStream(stream) {
+            @Override public void write(byte[] b, int off, int len) throws IOException {
+                out.write(b, off, len);
+            }
+
             @Override public void close() throws IOException {
                 try {
                     super.close();

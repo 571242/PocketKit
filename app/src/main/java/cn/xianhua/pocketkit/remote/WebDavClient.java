@@ -188,6 +188,10 @@ public final class WebDavClient implements RemoteClient {
         final FileOutputStream sink = new FileOutputStream(staged);
         final String target = urlFor(path);
         return new FilterOutputStream(sink) {
+            @Override public void write(byte[] b, int off, int len) throws IOException {
+                out.write(b, off, len);
+            }
+
             @Override public void close() throws IOException {
                 IOException failure = null;
                 try {

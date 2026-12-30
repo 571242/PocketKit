@@ -132,6 +132,14 @@ public final class RemotePanelContractTest {
         check(panel.contains("if (busy) return;"), "连接与列目录有 busy 互斥");
         check(panel.contains("上一次操作还在进行"), "重复点击给出提示而不是并发");
 
+        // 13. Upload FilterOutputStream wrappers forward bulk writes instead of single-byte loops.
+        check(ftp.contains("write(byte[] b, int off, int len)") && ftp.contains("out.write(b, off, len);"),
+                "FTP 上传流覆写批量 write 并直接委托给底层流");
+        check(dav.contains("write(byte[] b, int off, int len)") && dav.contains("out.write(b, off, len);"),
+                "WebDAV 上传流覆写批量 write 并直接委托给底层流");
+        check(smb.contains("write(byte[] b, int off, int len)") && smb.contains("out.write(b, off, len);"),
+                "SMB 上传流覆写批量 write 并直接委托给底层流");
+
         System.out.println(checks + " checks, " + (failures.length() == 0 ? "all passed" : "FAILURES"));
         if (failures.length() > 0) {
             System.out.println(failures);

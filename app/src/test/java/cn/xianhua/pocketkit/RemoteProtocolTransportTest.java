@@ -3,6 +3,9 @@ package cn.xianhua.pocketkit;
 import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileOutputStream;
+import java.io.FilterOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
@@ -10,6 +13,8 @@ import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import java.util.Locale;
 
 /**
  * Exercises the FTP parser against a hand-written local server.
@@ -31,6 +36,8 @@ public final class RemoteProtocolTransportTest {
         checkReplyParsing();
         checkPassivePortMath();
         checkTransferLoop();
+        checkBulkWriteForwarding();
+        benchmarkBulkWriteForwarding();
         checkNameSanitising();
         System.out.println(checks + " checks, " + (failures.length() == 0 ? "all passed" : "FAILURES"));
         if (failures.length() > 0) {
@@ -116,6 +123,137 @@ public final class RemoteProtocolTransportTest {
         check(zeroReads > 0, "测试流确实产生了 0 字节读");
         check(out.toString("UTF-8").equals("hello remote"),
                 "0 字节读不会截断传输（得到 " + out.toString("UTF-8") + "）");
+    }
+
+    /** Bulk-forwarding FilterOutputStream must preserve bytes, offsets, zero-length writes, and dispatch once per chunk. */
+    private static void checkBulkWriteForwarding() throws Exception {
+        ByteArrayOutputStream captured = new ByteArrayOutputStream();
+        CountingOutputStream sink = new CountingOutputStream(captured);
+        try (FilterOutputStream fixed = new BulkFilterOutputStream(sink)) {
+            byte[] framed = "XXhello-world-sliceYY".getBytes(StandardCharsets.UTF_8);
+            // Non-zero slice offset and length.
+            fixed.write(framed, 2, 17);
+            // Zero-length write must be a legal no-op.
+            fixed.write(framed, 5, 0);
+            // Single-argument write(byte[]) should also route through write(byte[], int, int).
+            byte[] tail = "!tail".getBytes(StandardCharsets.UTF_8);
+            fixed.write(tail);
+            // Second chunk with non-zero offset.
+            byte[] second = new byte[128];
+            for (int i = 0; i < second.length; i++) second[i] = (byte) (i & 0x7F);
+            fixed.write(second, 16, 64);
+
+            ByteArrayOutputStream expected = new ByteArrayOutputStream();
+            expected.write(framed, 2, 17);
+            expected.write(tail);
+            expected.write(second, 16, 64);
+
+            check(Arrays.equals(expected.toByteArray(), captured.toByteArray()),
+                    "批量写入转发后的字节内容与源数据完全一致");
+            check(sink.singleByteWrites == 0,
+                    "批量写入不会退化为单字节 write(int)（单字节次数=" + sink.singleByteWrites + "）");
+            check(sink.bulkWrites == 4,
+                    "每次块写只触发一次底层批量 write(byte[], int, int)（次数=" + sink.bulkWrites + "）");
+            check(sink.bytesWritten == expected.size(),
+                    "底层流记录的总写入字节数准确（" + sink.bytesWritten + "）");
+        }
+    }
+
+    /** Benchmarks 4 MiB copied in 64 KiB chunks through baseline vs bulk-forwarding FilterOutputStream wrappers. */
+    private static void benchmarkBulkWriteForwarding() throws Exception {
+        final int chunkSize = 64 * 1024;
+        final int chunks = 64; // 4 MiB total
+        final long totalBytes = (long) chunkSize * chunks;
+        byte[] chunk = new byte[chunkSize];
+        for (int i = 0; i < chunk.length; i++) chunk[i] = (byte) (i * 31);
+
+        // 1. Counting stream benchmark
+        CountingOutputStream baselineCountingSink = new CountingOutputStream(null);
+        long t0 = System.nanoTime();
+        try (FilterOutputStream baseline = new FilterOutputStream(baselineCountingSink) {}) {
+            for (int i = 0; i < chunks; i++) baseline.write(chunk, 0, chunk.length);
+        }
+        double baselineCountingMs = (System.nanoTime() - t0) / 1_000_000.0;
+
+        CountingOutputStream fixedCountingSink = new CountingOutputStream(null);
+        long t1 = System.nanoTime();
+        try (FilterOutputStream fixed = new BulkFilterOutputStream(fixedCountingSink)) {
+            for (int i = 0; i < chunks; i++) fixed.write(chunk, 0, chunk.length);
+        }
+        double fixedCountingMs = (System.nanoTime() - t1) / 1_000_000.0;
+
+        check(baselineCountingSink.totalWriteCalls() == totalBytes,
+                "基线 FilterOutputStream 写入 4 MiB 触发 4,194,304 次底层调用（实际=" + baselineCountingSink.totalWriteCalls() + "）");
+        check(fixedCountingSink.totalWriteCalls() == chunks,
+                "修复后 FilterOutputStream 写入 4 MiB 仅触发 64 次底层调用（实际=" + fixedCountingSink.totalWriteCalls() + "）");
+        check(baselineCountingSink.bytesWritten == totalBytes && fixedCountingSink.bytesWritten == totalBytes,
+                "计数流基线与修复版均完整写入 4 MiB");
+
+        // 2. Temporary FileOutputStream benchmark (mirrors WebDavClient staging)
+        File baselineFile = File.createTempFile("pocketkit-bench-baseline", ".bin");
+        File fixedFile = File.createTempFile("pocketkit-bench-fixed", ".bin");
+        try {
+            long t2 = System.nanoTime();
+            try (FilterOutputStream baseline = new FilterOutputStream(new FileOutputStream(baselineFile)) {}) {
+                for (int i = 0; i < chunks; i++) baseline.write(chunk, 0, chunk.length);
+            }
+            double baselineFileMs = (System.nanoTime() - t2) / 1_000_000.0;
+
+            long t3 = System.nanoTime();
+            try (FilterOutputStream fixed = new BulkFilterOutputStream(new FileOutputStream(fixedFile))) {
+                for (int i = 0; i < chunks; i++) fixed.write(chunk, 0, chunk.length);
+            }
+            double fixedFileMs = (System.nanoTime() - t3) / 1_000_000.0;
+
+            check(baselineFile.length() == totalBytes && fixedFile.length() == totalBytes,
+                    "临时文件基线与修复版均完整写入 4 MiB");
+
+            System.out.printf(Locale.US,
+                    "Benchmark (4 MiB in 64 KiB chunks): counting baseline=%d calls (%.2f ms) vs fixed=%d calls (%.2f ms); file baseline=%.2f ms vs fixed=%.2f ms%n",
+                    baselineCountingSink.totalWriteCalls(), baselineCountingMs,
+                    fixedCountingSink.totalWriteCalls(), fixedCountingMs,
+                    baselineFileMs, fixedFileMs);
+        } finally {
+            if (!baselineFile.delete()) baselineFile.deleteOnExit();
+            if (!fixedFile.delete()) fixedFile.deleteOnExit();
+        }
+    }
+
+    private static final class BulkFilterOutputStream extends FilterOutputStream {
+        BulkFilterOutputStream(OutputStream out) {
+            super(out);
+        }
+
+        @Override public void write(byte[] b, int off, int len) throws IOException {
+            out.write(b, off, len);
+        }
+    }
+
+    private static final class CountingOutputStream extends OutputStream {
+        private final OutputStream delegate;
+        long singleByteWrites;
+        long bulkWrites;
+        long bytesWritten;
+
+        CountingOutputStream(OutputStream delegate) {
+            this.delegate = delegate;
+        }
+
+        @Override public void write(int b) throws IOException {
+            singleByteWrites++;
+            bytesWritten++;
+            if (delegate != null) delegate.write(b);
+        }
+
+        @Override public void write(byte[] b, int off, int len) throws IOException {
+            bulkWrites++;
+            bytesWritten += len;
+            if (delegate != null) delegate.write(b, off, len);
+        }
+
+        long totalWriteCalls() {
+            return singleByteWrites + bulkWrites;
+        }
     }
 
     /** A server-supplied name must never escape the download directory. */

@@ -247,6 +247,10 @@ public final class FtpClient implements RemoteClient {
         }
         OutputStream raw = data.getOutputStream();
         return new FilterOutputStream(raw) {
+            @Override public void write(byte[] b, int off, int len) throws IOException {
+                out.write(b, off, len);
+            }
+
             @Override public void close() throws IOException {
                 try {
                     super.close();
