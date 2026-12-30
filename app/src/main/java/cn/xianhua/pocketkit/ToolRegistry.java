@@ -12,7 +12,7 @@ public final class ToolRegistry {
     private static volatile List<Entry> cached;
 
     public static final class Entry {
-        public final String id, name, category, module;
+        public final String id, name, category, module, searchText;
         public final List<String> enhancements = new ArrayList<>();
         public boolean ready;
         public String limitation = "";
@@ -24,6 +24,7 @@ public final class ToolRegistry {
             module = "048".equals(id) ? "AiVoiceToolsActivity" : json.getString("module");
             JSONArray extras = json.optJSONArray("enhancements");
             if (extras != null) for (int i = 0; i < extras.length(); i++) enhancements.add(extras.getString(i));
+            searchText = (name + " " + id + " " + category + " " + ToolDescriptions.get(this) + " " + ToolCatalog.keywords(id)).toLowerCase(Locale.ROOT);
         }
 
         public Class<?> activityClass() throws ClassNotFoundException {
