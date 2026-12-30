@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>修改定位</title>
 <style>
   :root{
@@ -48,8 +48,9 @@
   #hud{position:absolute;left:10px;right:10px;top:10px;z-index:10;display:flex;gap:8px;align-items:flex-start}
   .search{flex:1;display:flex;background:var(--surface);border:1px solid var(--line);border-radius:12px;
     box-shadow:0 4px 14px rgba(16,27,43,.14);overflow:hidden}
-  .search input{flex:1;min-width:0;border:0;outline:0;background:transparent;color:var(--ink);font-size:14px;padding:10px 12px}
+  .search input{flex:1;min-width:0;border:0;border-radius:11px 0 0 11px;background:transparent;color:var(--ink);font-size:14px;padding:10px 12px}
   .search button,.chipbtn{border:0;background:transparent;color:var(--accent);font-weight:600;font-size:14px;padding:0 12px}
+  .search button{border-radius:0 11px 11px 0}
   .chipbtn{background:var(--surface);border:1px solid var(--line);border-radius:12px;height:40px;
     box-shadow:0 4px 14px rgba(16,27,43,.14)}
   #results{position:absolute;left:10px;right:10px;top:56px;z-index:12;background:var(--surface);
@@ -105,6 +106,12 @@
   body.fixed .route-only{display:none}
   .actions.route-only{display:none}
   body.footprint .actions.route-only{display:flex}
+  button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+  .search input:focus-visible,.search button:focus-visible{outline-offset:-2px}
+  @supports not selector(:focus-visible){
+    button:focus,input:focus{outline:2px solid var(--accent);outline-offset:2px}
+    .search input:focus,.search button:focus{outline-offset:-2px}
+  }
 </style>
 </head>
 <body>
