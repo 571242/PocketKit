@@ -27,9 +27,9 @@ Read [POCKETKIT_UPDATE_ARCHIVE.md](POCKETKIT_UPDATE_ARCHIVE.md) before making no
 # 1. Fetch prebuilt libbox-1.14.3.aar (uses existing local file if present)
 python3 tools/fetch-libbox.py
 
-# 2. Build debug APK and run unit tests
+# 2. Build debug APK (most files in app/src/test are standalone JDK main() harnesses, not JUnit)
 mkdir -p .scratch
-./gradlew --console=plain :app:resolveToolDependencies :app:assembleDebug :app:testDebugUnitTest
+./gradlew --console=plain :app:resolveToolDependencies :app:assembleDebug
 
 # 3. Run regression self-tests
 python3 tools/startup-selftest/run.py

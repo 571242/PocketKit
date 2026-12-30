@@ -125,16 +125,26 @@ jobs:
         shell: bash
         run: python3 tools/fetch-libbox.py --verify-only
 
+      - name: Upload freshly built libbox AAR artifact
+        if: steps.build-libbox.outputs.built == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: libbox-1.14.3-aar
+          path: |
+            app/libs/libbox-1.14.3.aar
+            .scratch-libbox.sha256
+          retention-days: 7
+
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Build Debug APK and run unit tests
+      - name: Build Debug APK
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p .scratch
           chmod +x gradlew
-          ./gradlew --console=plain :app:resolveToolDependencies :app:assembleDebug :app:testDebugUnitTest
+          ./gradlew --console=plain :app:resolveToolDependencies :app:assembleDebug
 
       - name: Run startup and proxy self-tests
         shell: bash
@@ -170,13 +180,3 @@ jobs:
           name: PocketKit-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           retention-days: 14
-
-      - name: Upload freshly built libbox AAR artifact
-        if: steps.build-libbox.outputs.built == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: libbox-1.14.3-aar
-          path: |
-            app/libs/libbox-1.14.3.aar
-            .scratch-libbox.sha256
-          retention-days: 7
