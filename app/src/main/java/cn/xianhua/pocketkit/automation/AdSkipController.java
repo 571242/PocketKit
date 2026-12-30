@@ -7,7 +7,8 @@ import android.content.Context;
 import android.graphics.Path;
 import android.graphics.Rect;
 import android.os.Handler;
-import android.os.Looper;
+import android.os.HandlerThread;
+import android.os.Process;
 import android.os.SystemClock;
 import android.util.DisplayMetrics;
 import android.view.WindowManager;
@@ -18,6 +19,8 @@ import cn.xianhua.pocketkit.core.automation.AdSkipRules;
 import cn.xianhua.pocketkit.core.automation.AdSkipSession;
 import java.util.ArrayDeque;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 /** Foreground events -> bounded node match -> click -> observable disappearance. No fixed coordinates. */
 public final class AdSkipController {
@@ -26,9 +29,13 @@ public final class AdSkipController {
     private static volatile String status="尚未收到无障碍事件";
     private static long events,biliEvents,musicEvents;
     private final AccessibilityService service;
-    private final Handler main=new Handler(Looper.getMainLooper());
+    private final HandlerThread workerThread;
+    private final Handler worker;
     private final AdSkipSession session=new AdSkipSession();
-    private boolean queued,closed;
+    private final AtomicLong generation=new AtomicLong();
+    private final AtomicReference<String> lastEventPackage=new AtomicReference<>("");
+    private volatile boolean closed;
+    private boolean queued;
     private long lastScan,lastLog,retryUntil;
     private String activity="",activityPackage="",lastReason="";
     private String pendingKey="";
@@ -36,8 +43,15 @@ public final class AdSkipController {
     private boolean pendingAccepted;
     private int nodesSeen;
     private final Runnable scanTask=()->{queued=false;scan();};
+    private final Runnable suspendTask=this::suspendOnWorker;
 
-    public AdSkipController(AccessibilityService service){this.service=service;trace("SERVICE_CONNECTED","");}
+    public AdSkipController(AccessibilityService service){
+        this.service=service;
+        this.workerThread=new HandlerThread("PocketKit-AdSkip",Process.THREAD_PRIORITY_BACKGROUND);
+        this.workerThread.start();
+        this.worker=new Handler(this.workerThread.getLooper());
+        trace("SERVICE_CONNECTED","");
+    }
     public static boolean isEnabled(Context c){return c.getSharedPreferences(PREFS,0).getBoolean("enabled",false);}
     public static void setEnabled(Context c,boolean enabled){c.getSharedPreferences(PREFS,0).edit().putBoolean("enabled",enabled).apply();status=enabled?"已开启，等待应用窗口事件":"主动跳过已关闭";}
     public static String status(){return status;}
@@ -59,27 +73,55 @@ public final class AdSkipController {
     }
     private void reason(String code,String text){status=text;long now=SystemClock.elapsedRealtime();if(!code.equals(lastReason)||now-lastLog>2000){lastReason=code;lastLog=now;trace(code,text);}}
     private boolean excluded(String pkg){for(String name:exclusions(service).split("\\n"))if(name.equals(pkg))return true;return false;}
-    public void suspend(){session.suspend();pendingKey="";main.removeCallbacks(scanTask);queued=false;reason("PAUSED","自动化运行，跳过器暂停");}
-    public void close(){closed=true;main.removeCallbacksAndMessages(null);pendingKey="";trace("SERVICE_DISCONNECTED","");}
+    private boolean isWorkerThread(){return Thread.currentThread()==workerThread;}
+    private boolean isCancelled(long scanGen){return closed||generation.get()!=scanGen;}
+    private void postToWorker(Runnable task){if(!closed)worker.post(task);}
+    public void suspend(){
+        generation.incrementAndGet();
+        if(closed)return;
+        if(isWorkerThread()){suspendOnWorker();}
+        else{worker.removeCallbacks(scanTask);worker.removeCallbacks(suspendTask);postToWorker(suspendTask);}
+    }
+    private void suspendOnWorker(){
+        if(closed)return;
+        session.suspend();pendingKey="";pendingAccepted=false;worker.removeCallbacks(scanTask);queued=false;reason("PAUSED","自动化运行，跳过器暂停");
+    }
+    public void close(){
+        if(closed)return;
+        closed=true;generation.incrementAndGet();worker.removeCallbacksAndMessages(null);workerThread.quitSafely();trace("SERVICE_DISCONNECTED","");
+    }
     public void onAccessibilityEvent(AccessibilityEvent event){
         if(closed||event==null)return;
-        String pkg=event.getPackageName()==null?"":event.getPackageName().toString();
+        final int eventType=event.getEventType();
+        final CharSequence pkgSeq=event.getPackageName();
+        final String pkg=pkgSeq==null?"":pkgSeq.toString();
+        final CharSequence clsSeq=eventType==AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED?event.getClassName():null;
+        final String cls=clsSeq==null?"":clsSeq.toString();
+        final long now=SystemClock.elapsedRealtime();
         synchronized(AdSkipController.class){events++;if(AdSkipRules.BILI.equals(pkg))biliEvents++;if(AdSkipRules.MUSIC.equals(pkg))musicEvents++;}
         if(!isEnabled(service)){status="主动跳过已关闭";return;}
         if(AutomationRuntime.isActive()){suspend();return;}
         if(AdSkipRules.isTransientPackage(pkg))return;
-        long now=SystemClock.elapsedRealtime();
-        if(event.getEventType()==AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED){
-            String cl=event.getClassName()==null?"":event.getClassName().toString();
-            if(!cl.startsWith("android.")&&!cl.startsWith("androidx.")&&!pkg.isEmpty()){
-                activity=cl;activityPackage=pkg;
-                if(AdSkipRules.isSplashActivity(cl)&&pkg.equals(session.packageName()))session.onSplashActivity(now);
+        if(eventType==AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED&&!pkg.isEmpty()){
+            String prev=lastEventPackage.getAndSet(pkg);
+            if(!prev.isEmpty()&&!prev.equals(pkg))generation.incrementAndGet();
+        }
+        postToWorker(()->handleEventOnWorker(eventType,pkg,cls,now));
+    }
+    private void handleEventOnWorker(int eventType,String pkg,String cls,long now){
+        if(closed)return;
+        if(!isEnabled(service)){status="主动跳过已关闭";return;}
+        if(AutomationRuntime.isActive()){suspendOnWorker();return;}
+        if(eventType==AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED){
+            if(!cls.startsWith("android.")&&!cls.startsWith("androidx.")&&!pkg.isEmpty()){
+                activity=cls;activityPackage=pkg;
+                if(AdSkipRules.isSplashActivity(cls)&&pkg.equals(session.packageName()))session.onSplashActivity(now);
             }
             retryUntil=now+1500;
         }
         schedule(Math.max(0,60-(now-lastScan)));
     }
-    private void schedule(long delay){if(!closed&&!queued){queued=true;main.postDelayed(scanTask,delay);}}
+    private void schedule(long delay){if(!closed&&!queued){queued=true;if(!worker.postDelayed(scanTask,Math.max(0L,delay)))queued=false;}}
     private boolean safeNow(String pkg){
         KeyguardManager keyguard=service.getSystemService(KeyguardManager.class);
         return !closed&&isEnabled(service)&&!AutomationRuntime.isActive()&&(keyguard==null||!keyguard.isKeyguardLocked())
@@ -103,14 +145,16 @@ public final class AdSkipController {
         return root;
     }
     private void scan(){
-        if(closed||!isEnabled(service))return;
-        if(AutomationRuntime.isActive()){suspend();return;}
+        final long scanGen=generation.get();
+        if(isCancelled(scanGen)||!isEnabled(service))return;
+        if(AutomationRuntime.isActive()){suspendOnWorker();return;}
         lastScan=SystemClock.elapsedRealtime();AccessibilityNodeInfo root=activeRoot();
-        if(root==null){reason("ROOT_NULL","收到事件，但当前窗口暂未提供节点");if(lastScan<retryUntil)schedule(140);return;}
+        if(root==null){if(!isCancelled(scanGen)){reason("ROOT_NULL","收到事件，但当前窗口暂未提供节点");if(lastScan<retryUntil)schedule(140);}return;}
         Candidate candidate=null;
         try{
+            if(isCancelled(scanGen))return;
             String pkg=String.valueOf(root.getPackageName());
-            if(AdSkipRules.isTransientPackage(pkg)){if(lastScan<retryUntil)schedule(140);return;}
+            if(AdSkipRules.isTransientPackage(pkg)){if(!isCancelled(scanGen)&&lastScan<retryUntil)schedule(140);return;}
             if(AdSkipRules.isLauncherPackage(pkg)){session.observe(pkg,lastScan);pendingKey="";return;}
             if(session.observe(pkg,lastScan)){pendingKey="";trace("WINDOW",pkg);}
             if(!safeNow(pkg)){session.suspend();reason("EXCLUDED","当前窗口被排除、受保护或屏幕已锁定");return;}
@@ -118,7 +162,8 @@ public final class AdSkipController {
             if(AdSkipRules.excludedActivity(pkg,act)){reason("ACTIVITY_EXCLUDED",pkg+" "+act);return;}
             if(!session.canInspect(pkg,lastScan,true)&&pendingKey.isEmpty()){reason("WINDOW_DONE",pkg+"：窗口到期或已用完尝试次数");return;}
             boolean within=session.withinWindow(lastScan);
-            candidate=find(root,pkg,act,within);
+            candidate=find(root,pkg,act,within,scanGen);
+            if(isCancelled(scanGen))return;
             if(!pendingKey.isEmpty()){
                 if(lastScan<verifyAt){schedule(verifyAt-lastScan);return;}
                 if(candidate==null||!pendingKey.equals(candidate.key)){
@@ -133,11 +178,13 @@ public final class AdSkipController {
             if(candidate==null){reason("NO_MATCH",pkg+"：已扫描 "+nodesSeen+" 个节点，未找到跳过按钮");if(within)schedule(200);return;}
             boolean trusted=candidate.score>=90;
             if(!session.canInspect(pkg,lastScan,trusted)||!session.canAttemptKey(candidate.key,lastScan)){if(within)schedule(200);return;}
+            if(isCancelled(scanGen))return;
             if(!candidate.node.refresh()){reason("STALE_NODE","节点已变化，重新读取");schedule(120);return;}
             Rect fresh=new Rect();candidate.node.getBoundsInScreen(fresh);DisplayMetrics metrics=metrics();
             CharSequence label=effectiveLabel(candidate.node);
             int score=AdSkipRules.score(pkg,act,candidate.node.getViewIdResourceName(),label,candidate.node.getContentDescription(),fresh.left,fresh.top,fresh.right,fresh.bottom,metrics.widthPixels,metrics.heightPixels,within);
             if(score==0||!candidate.node.isVisibleToUser()||!candidate.node.isEnabled()||candidate.node.isEditable()||candidate.node.isPassword()){schedule(120);return;}
+            if(isCancelled(scanGen))return;
             int priorKeyAttempts=session.keyAttempts(candidate.key);
             session.attempted(candidate.key,lastScan);pendingKey=candidate.key;pendingAccepted=false;verifyAt=lastScan+360;
             trace("MATCH",pkg+" score="+score+" id="+candidate.node.getViewIdResourceName()+" text="+label+" bounds="+fresh.toShortString()+" attempt="+session.attempts());
@@ -146,18 +193,22 @@ public final class AdSkipController {
                 pendingAccepted=true;trace("CLICK_ACCEPTED",pkg+" ACTION_CLICK=true；等待确认");status="已点击跳过按钮，等待确认";schedule(380);
             }else if(score>=75||AdSkipRules.isSplashActivity(act)){
                 if(priorKeyAttempts==0)session.attempted(candidate.key,lastScan);
-                gesture(pkg,candidate.key,fresh);
+                gesture(pkg,candidate.key,fresh,scanGen);
             }else{
                 pendingKey="";
             }
-        }catch(RuntimeException e){reason("ERROR",e.getClass().getSimpleName()+": "+e.getMessage());if(lastScan<retryUntil)schedule(200);}
+        }catch(RuntimeException e){if(!isCancelled(scanGen)){reason("ERROR",e.getClass().getSimpleName()+": "+e.getMessage());if(lastScan<retryUntil)schedule(200);}}
         finally{if(candidate!=null)candidate.node.recycle();root.recycle();}
     }
     private DisplayMetrics metrics(){DisplayMetrics m=new DisplayMetrics();service.getSystemService(WindowManager.class).getDefaultDisplay().getRealMetrics(m);return m;}
-    private Candidate find(AccessibilityNodeInfo root,String pkg,String act,boolean within){
+    private Candidate find(AccessibilityNodeInfo root,String pkg,String act,boolean within,long scanGen){
+        if(isCancelled(scanGen))return null;
         DisplayMetrics m=metrics();ArrayDeque<AccessibilityNodeInfo> queue=new ArrayDeque<>();queue.add(AccessibilityNodeInfo.obtain(root));Candidate best=null;nodesSeen=0;
         try{
-            while(!queue.isEmpty()&&nodesSeen++<1200){AccessibilityNodeInfo node=queue.removeFirst();try{
+            while(!queue.isEmpty()&&nodesSeen<1200){
+                if(isCancelled(scanGen)){if(best!=null){best.node.recycle();best=null;}return null;}
+                nodesSeen++;
+                AccessibilityNodeInfo node=queue.removeFirst();try{
                 if(node.isVisibleToUser()&&node.isEnabled()&&!node.isPassword()&&!node.isEditable()&&pkg.equals(String.valueOf(node.getPackageName()))){
                     Rect b=new Rect();node.getBoundsInScreen(b);
                     if(AdSkipRules.cornerBounds(b.left,b.top,b.right,b.bottom,m.widthPixels,m.heightPixels)){
@@ -173,7 +224,11 @@ public final class AdSkipController {
                         }
                     }
                 }
-                for(int i=0;i<node.getChildCount()&&queue.size()<1200;i++){AccessibilityNodeInfo child=node.getChild(i);if(child!=null)queue.add(child);}
+                if(isCancelled(scanGen)){if(best!=null){best.node.recycle();best=null;}return null;}
+                for(int i=0;i<node.getChildCount()&&queue.size()<1200;i++){
+                    if(isCancelled(scanGen)){if(best!=null){best.node.recycle();best=null;}return null;}
+                    AccessibilityNodeInfo child=node.getChild(i);if(child!=null)queue.add(child);
+                }
             }finally{node.recycle();}}
             return best;
         }catch(RuntimeException e){if(best!=null)best.node.recycle();throw e;}
@@ -229,16 +284,16 @@ public final class AdSkipController {
         if(parent!=null)parent.recycle();
         return node.performAction(AccessibilityNodeInfo.ACTION_CLICK);
     }
-    private void gesture(String pkg,String key,Rect rect){
-        if(!safeNow(pkg)){pendingKey="";return;}
+    private void gesture(String pkg,String key,Rect rect,long scanGen){
+        if(isCancelled(scanGen)||!safeNow(pkg)){pendingKey="";return;}
         AccessibilityNodeInfo current=activeRoot();
-        try{if(current==null||!pkg.equals(String.valueOf(current.getPackageName()))){pendingKey="";trace("GESTURE_ABORTED","前台已变化");return;}}
+        try{if(current==null||isCancelled(scanGen)||!pkg.equals(String.valueOf(current.getPackageName()))){pendingKey="";trace("GESTURE_ABORTED","前台已变化");return;}}
         finally{if(current!=null)current.recycle();}
         Path path=new Path();path.moveTo(rect.exactCenterX(),rect.exactCenterY());
         boolean accepted=service.dispatchGesture(new GestureDescription.Builder().addStroke(new GestureDescription.StrokeDescription(path,0,40)).build(),new AccessibilityService.GestureResultCallback(){
-            @Override public void onCompleted(GestureDescription gesture){if(closed||!key.equals(pendingKey))return;pendingAccepted=true;verifyAt=SystemClock.elapsedRealtime()+320;trace("GESTURE_COMPLETED",pkg+" 等待按钮消失");schedule(340);}
-            @Override public void onCancelled(GestureDescription gesture){if(closed||!key.equals(pendingKey))return;pendingAccepted=false;trace("GESTURE_CANCELLED",pkg);schedule(500);}
-        },main);
+            @Override public void onCompleted(GestureDescription gesture){if(isCancelled(scanGen)||!key.equals(pendingKey))return;pendingAccepted=true;verifyAt=SystemClock.elapsedRealtime()+320;trace("GESTURE_COMPLETED",pkg+" 等待按钮消失");schedule(340);}
+            @Override public void onCancelled(GestureDescription gesture){if(isCancelled(scanGen)||!key.equals(pendingKey))return;pendingAccepted=false;trace("GESTURE_CANCELLED",pkg);schedule(500);}
+        },worker);
         trace("GESTURE_DISPATCH",pkg+" accepted="+accepted);status=accepted?"已发送匹配节点手势，等待确认":"系统拒绝手势，稍后重试";schedule(500);
     }
     private static final class Candidate{final AccessibilityNodeInfo node;final int score;final String key;Candidate(AccessibilityNodeInfo n,int s,String k){node=n;score=s;key=k;}}

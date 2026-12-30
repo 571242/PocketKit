@@ -118,7 +118,7 @@
     <section class="card">
       <h2>传到手机</h2>
       <p class="sub">拖文件到这里，或点下面的按钮。文件直接写进你在手机上选定的接收目录，重名会自动加 (1)，不会覆盖已有文件。</p>
-      <div class="drop" id="drop" tabindex="0" role="button" aria-label="选择或拖入要上传的文件">
+      <div class="drop" id="drop" tabindex="0" role="button">
         <strong>把文件拖到这里</strong>
         <span>或点击选择文件（可多选）</span>
       </div>
@@ -249,6 +249,7 @@
 
       var get = el("button", "ghost small", "下载");
       get.type = "button";
+      get.setAttribute("aria-label", "下载 " + file.name);
       get.addEventListener("click", function () {
         window.location.href = base + "f/" + encodeURIComponent(file.id);
         setStatus($("file-status"), "开始下载 " + file.name, "good");
@@ -258,6 +259,7 @@
       if (file.uploaded) {
         var del = el("button", "danger small", "删除");
         del.type = "button";
+        del.setAttribute("aria-label", "删除 " + file.name);
         del.addEventListener("click", function () {
           if (!window.confirm("从手机接收目录里删除「" + file.name + "」？")) { return; }
           del.disabled = true;

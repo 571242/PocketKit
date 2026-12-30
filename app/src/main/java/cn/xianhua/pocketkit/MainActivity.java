@@ -306,10 +306,18 @@ public final class MainActivity extends BaseToolActivity {
         if (keyboard != null) keyboard.hideSoftInputFromWindow(search.getWindowToken(), 0);
     }
     private void openId(String id) {
-        for (ToolRegistry.Entry e : tools) if (id.equals(e.id) && e.ready) { open(e); return; }
+        for (ToolRegistry.Entry e : tools) {
+            if (id.equals(e.id)) { open(e); return; }
+        }
         Toast.makeText(this, "工具暂不可用，请重新打开应用后重试", Toast.LENGTH_SHORT).show();
     }
     private void open(ToolRegistry.Entry e) {
+        if (!e.ensureReady()) {
+            String message = e.limitation == null || e.limitation.trim().isEmpty() ? "该功能尚未接通，暂不可用。" : e.limitation;
+            Toast.makeText(this, message, Toast.LENGTH_LONG).show();
+            render();
+            return;
+        }
         try {
             hideKeyboard(); startActivity(new Intent(this, e.activityClass()).putExtra("tool_id", e.id).putExtra("title", e.name));
             recent.remove(e.id); recent.add(0, e.id); if (recent.size() > 20) recent.remove(recent.size() - 1);
