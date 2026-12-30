@@ -110,11 +110,34 @@ assert.deepStrictEqual(ui.calls.searches, ['上海外滩']);
 ui.context.MockUI.onSearchResult(JSON.stringify({ok:false, error:'<img src=x onerror=alert(1)>'}));
 assert(ui.elements.results.textContent.includes('<img src=x onerror=alert(1)>'), 'errors are displayed as text');
 assert.strictEqual(ui.elements.results.innerHTML, '', 'error text must not be interpolated into HTML');
+assert.strictEqual(ui.elements.results.children[0].tagName, 'DIV', 'non-interactive search error summary stays a div');
+assert.strictEqual(ui.elements.results.children[1].tagName, 'BUTTON', 'search retry control must be a native button');
+assert.strictEqual(ui.elements.results.children[1].type, 'button', 'search retry button must have type=button');
+assert.strictEqual(ui.elements.results.children[1].id, 'searchRetry', 'search retry keeps its id');
 ui.elements.q.value = '上海外滩'; ui.elements.go.click();
 ui.context.MockUI.onSearchResult(JSON.stringify([{name:'外滩',detail:'上海',lat:31.24,lng:121.49}]));
 assert.strictEqual(ui.elements.results.children.length, 1, 'one search result is displayed');
+assert.strictEqual(ui.elements.results.children[0].tagName, 'BUTTON', 'search result rows must be native buttons');
+assert.strictEqual(ui.elements.results.children[0].type, 'button', 'search result button must have type=button');
 ui.elements.results.children[0].click();
 assert(ui.elements.pts.textContent.includes('31.2400'), 'choosing a search result adds a route point');
+
+const deleteButtons = ui.elements.pts.children.map(chip => chip.children.find(c => c.tagName === 'BUTTON'));
+assert.strictEqual(deleteButtons.length, 3, 'each waypoint chip has a delete button');
+deleteButtons.forEach((btn, idx) => {
+  const label = btn.getAttribute('aria-label') || '';
+  assert(label.includes(String(idx + 1)), 'delete button aria-label must include waypoint index');
+  assert(/\d+\.\d{4},\s*\d+\.\d{4}/.test(label), 'delete button aria-label must include formatted coordinates');
+});
+
+ui.elements.speed.value = '3.6';
+ui.elements.speed.oninput();
+assert.strictEqual(ui.elements.speedv.textContent, '3.6 m/s', 'speed display updates on input');
+assert.strictEqual(ui.elements.speed.getAttribute('aria-valuetext'), '3.6 m/s', 'speed aria-valuetext updates on input');
+ui.elements.jitter.value = '7';
+ui.elements.jitter.oninput();
+assert.strictEqual(ui.elements.jitterv.textContent, '7 米', 'jitter display updates on input');
+assert.strictEqual(ui.elements.jitter.getAttribute('aria-valuetext'), '7 米', 'jitter aria-valuetext updates on input');
 
 const zeroUi = setup('footprint', {state:'running', lat:0, lng:0, total:0, travelled:0, multiplier:1});
 assert(zeroUi.elements.pts.textContent.includes('0.0020'), 'zero latitude and longitude are valid active coordinates');

@@ -19,6 +19,7 @@ public final class RemotePanelContractTest {
     public static void main(String[] args) throws Exception {
         Path root = Paths.get(args.length > 0 ? args[0] : ".");
         Path remote = root.resolve("app/src/main/java/cn/xianhua/pocketkit/remote");
+        String remoteClient = read(remote.resolve("RemoteClient.java"));
         String panel = read(remote.resolve("RemotePanel.java"));
         String store = read(remote.resolve("RemoteStore.java"));
         String factory = read(remote.resolve("RemoteClients.java"));
@@ -55,9 +56,20 @@ public final class RemotePanelContractTest {
         check(panel.contains("\"..\".equals(segment)"), "丢弃 .. 段，防止写到缓存目录之外");
         check(panel.contains("while (cleaned.startsWith(\".\"))"), "剥离前导点，避免隐藏文件");
 
-        // 5. Streams: a 0-byte read is legal and must not end the copy.
-        check(panel.contains("while ((n = in.read(buffer)) != -1)"), "复制循环用 -1 判断结束");
-        check(panel.contains("if (n == 0) continue;"), "0 字节读不当作结束");
+        // 5. Streams: a 0-byte read is legal and must not end the copy; copy is shared in RemoteClients.
+        check(factory.contains("while ((n = in.read(buffer)) != -1)"), "复制循环用 -1 判断结束");
+        check(factory.contains("if (n == 0) continue;"), "0 字节读不当作结束");
+        check(panel.contains("RemoteClients.copy("), "下载复用共享 64 KiB 复制工具");
+        check(remoteClient.contains("void upload(String path, File source) throws IOException;"),
+                "RemoteClient 提供整文件 upload 接口");
+        check(!remoteClient.contains("OutputStream create("), "RemoteClient 不再暴露流式 create 接口");
+        check(panel.contains("session.client.upload(destination, file);"), "上传先完成整文件传输再列目录");
+        check(!ftp.contains("FilterOutputStream") && !smb.contains("FilterOutputStream")
+                && !dav.contains("FilterOutputStream"), "上传路径无 FilterOutputStream 单字节写放大");
+        check(!dav.contains(".part"), "WebDAV 上传不落地 .part 临时文件");
+        check(dav.contains("RequestBody.create(OCTET_STREAM, source)")
+                || dav.contains("RequestBody.create(OCTET_STREAM, file)"),
+                "WebDAV 直接经 OkHttp RequestBody 上传本地文件");
 
         // 6. Lifecycle: sockets and the worker must not outlive the screen.
         check(panel.contains("public void release()"), "面板提供 release()");
@@ -131,14 +143,6 @@ public final class RemotePanelContractTest {
         // 12. Busy guard: a second tap cannot start a parallel connect or list.
         check(panel.contains("if (busy) return;"), "连接与列目录有 busy 互斥");
         check(panel.contains("上一次操作还在进行"), "重复点击给出提示而不是并发");
-
-        // 13. Upload FilterOutputStream wrappers forward bulk writes instead of single-byte loops.
-        check(ftp.contains("write(byte[] b, int off, int len)") && ftp.contains("out.write(b, off, len);"),
-                "FTP 上传流覆写批量 write 并直接委托给底层流");
-        check(dav.contains("write(byte[] b, int off, int len)") && dav.contains("out.write(b, off, len);"),
-                "WebDAV 上传流覆写批量 write 并直接委托给底层流");
-        check(smb.contains("write(byte[] b, int off, int len)") && smb.contains("out.write(b, off, len);"),
-                "SMB 上传流覆写批量 write 并直接委托给底层流");
 
         System.out.println(checks + " checks, " + (failures.length() == 0 ? "all passed" : "FAILURES"));
         if (failures.length() > 0) {

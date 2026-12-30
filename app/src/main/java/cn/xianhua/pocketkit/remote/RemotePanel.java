@@ -17,7 +17,6 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.File;
-import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -562,7 +561,7 @@ public final class RemotePanel {
             File temp = new File(target.getAbsolutePath() + ".part");
             try (InputStream in = session.client.open(entry.path);
                  OutputStream out = new FileOutputStream(temp)) {
-                copy(in, out);
+                RemoteClients.copy(in, out);
             } catch (Exception e) {
                 if (!temp.delete()) temp.deleteOnExit();
                 say(failure(e));
@@ -606,11 +605,11 @@ public final class RemotePanel {
 
     private void uploadOne(File file) {
         Session session = current;
+        if (session == null) return;
         worker.execute(() -> {
             String destination = join(session.path, file.getName(), session.config.protocol);
-            try (InputStream in = new FileInputStream(file);
-                 OutputStream out = session.client.create(destination)) {
-                copy(in, out);
+            try {
+                session.client.upload(destination, file);
                 say("已上传 " + file.getName() + " → " + destination);
                 List<RemoteClient.Entry> entries = session.client.list(session.path);
                 if (context instanceof android.app.Activity) {
@@ -704,16 +703,6 @@ public final class RemotePanel {
     }
 
     // ---------------- helpers ----------------
-
-    /** Copies until the stream ends. 0-byte reads are legal and do not mean EOF. */
-    private static void copy(InputStream in, OutputStream out) throws IOException {
-        byte[] buffer = new byte[64 * 1024];
-        int n;
-        while ((n = in.read(buffer)) != -1) {
-            if (n == 0) continue;
-            out.write(buffer, 0, n);
-        }
-    }
 
     /** Download staging area: the app cache, so nothing lands in the user's folders uninvited. */
     private File cacheDir() {

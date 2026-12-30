@@ -48,6 +48,60 @@ public final class PocketVpnService extends VpnService {
     private static final long RULES_CHECK_INTERVAL_MS = TimeUnit.MINUTES.toMillis(15);
     /** 主内核额外注册用于并发 HTTP 204 测速的候选出站上限，避免超大订阅拖慢主连接启动。 */
     private static final int MAX_POOL_PROBES = 120;
+    /** Maximum time onDestroy waits for worker teardown before running direct fallback cleanup. */
+    static final long DESTROY_WAIT_TIMEOUT_MS = 2_000L;
+
+    enum StartCommandDecision {
+        STOP,
+        PROMOTE_AND_STOP_SELF,
+        PROMOTE_AND_DEFER_RESTART,
+        PROMOTE_AND_IGNORE,
+        PROMOTE_AND_START,
+        IGNORE
+    }
+
+    static StartCommandDecision decideStartCommand(
+            String action, boolean destroyed, boolean stopping, boolean running, boolean connecting) {
+        if (ACTION_STOP.equals(action) || action == null) {
+            return StartCommandDecision.STOP;
+        }
+        boolean isStart = ACTION_START.equals(action);
+        if (isStart) {
+            if (destroyed) return StartCommandDecision.PROMOTE_AND_STOP_SELF;
+            if (stopping) return StartCommandDecision.PROMOTE_AND_DEFER_RESTART;
+            if (running || connecting) return StartCommandDecision.PROMOTE_AND_IGNORE;
+            return StartCommandDecision.PROMOTE_AND_START;
+        }
+        if (destroyed || stopping || !ACTION_RELOAD.equals(action)) {
+            return StartCommandDecision.IGNORE;
+        }
+        return StartCommandDecision.PROMOTE_AND_START;
+    }
+
+    static boolean shutdownWorkerAndAwait(
+            ExecutorService executor, Runnable closeTask, long timeoutMs, Runnable fallbackCleanup) {
+        boolean submitted = false;
+        try {
+            executor.execute(closeTask);
+            submitted = true;
+        } catch (RejectedExecutionException ignored) {
+            submitted = false;
+        }
+        executor.shutdown();
+        boolean terminated = false;
+        if (submitted) {
+            try {
+                terminated = executor.awaitTermination(timeoutMs, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+                terminated = false;
+            }
+        }
+        if (!terminated && fallbackCleanup != null) {
+            fallbackCleanup.run();
+        }
+        return terminated;
+    }
 
     private static boolean coreInitialized;
     private static final Object CORE_LOCK = new Object();
@@ -95,6 +149,7 @@ public final class PocketVpnService extends VpnService {
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final Handler main = new Handler(Looper.getMainLooper());
     private final AtomicInteger generation = new AtomicInteger();
+    private final Object tunLock = new Object();
     private ParcelFileDescriptor vpnInterface;
     private ProxyPlatform platform;
     private CommandServer core;
@@ -322,6 +377,7 @@ public final class PocketVpnService extends VpnService {
                 if (validNameToTag.isEmpty()) return null;
 
                 HeadlessProbePlatform headless = new HeadlessProbePlatform(appCtx);
+                tempProbePlatform = headless;
                 CommandServer server = new CommandServer(new CommandServerHandler() {
                     public int connectSSHAgent() { return -1; }
                     public SystemProxyStatus getSystemProxyStatus() { return new SystemProxyStatus(); }
@@ -331,11 +387,10 @@ public final class PocketVpnService extends VpnService {
                     public void triggerNativeCrash() { throw new UnsupportedOperationException(); }
                     public void writeDebugMessage(String message) { }
                 }, headless);
+                tempProbeCore = server;
                 server.start();
                 server.startOrReloadService(config, new OverrideOptions());
 
-                tempProbePlatform = headless;
-                tempProbeCore = server;
                 tempProbeSession = new ProbeSession(port, secret, validNameToTag, validNameToTag);
                 return tempProbeSession;
             } catch (Exception | LinkageError ignored) {
@@ -401,30 +456,52 @@ public final class PocketVpnService extends VpnService {
         ProxyState.get().init(this);
     }
 
+    private boolean promoteToForeground(String text, int startId) {
+        try {
+            Notification notification = notification(text);
+            if (Build.VERSION.SDK_INT >= 34) {
+                startForeground(NOTIFICATION_ID, notification, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+            } else {
+                startForeground(NOTIFICATION_ID, notification);
+            }
+            return true;
+        } catch (RuntimeException error) {
+            pendingRestartAction = null;
+            fail("无法启动前台 VPN 服务，请重新授权后重试", startId);
+            return false;
+        }
+    }
+
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         lastStartId = startId;
         String action = intent == null ? null : intent.getAction();
-        if (ACTION_STOP.equals(action) || action == null) {
+        boolean connecting = ProxyState.get().getStatus() == ProxyState.Status.CONNECTING;
+        StartCommandDecision decision = decideStartCommand(action, destroyed, stopping, running, connecting);
+        if (decision == StartCommandDecision.STOP) {
             pendingRestartAction = null;
             requestStop();
             return START_NOT_STICKY;
         }
-        if (destroyed) return START_NOT_STICKY;
-        if (stopping) {
-            // 关停未完成时暂存新的启动意向，待 requestStop 释放完内核与 TUN 后立即接续启动
-            if (ACTION_START.equals(action)) {
-                pendingRestartAction = ACTION_START;
-            }
+        if (decision == StartCommandDecision.IGNORE) {
             return START_NOT_STICKY;
         }
-        if (!ACTION_START.equals(action) && !ACTION_RELOAD.equals(action)) return START_NOT_STICKY;
-        if (ACTION_START.equals(action) && (running || ProxyState.get().getStatus() == ProxyState.Status.CONNECTING)) return START_NOT_STICKY;
-        try {
-            Notification notification = notification("正在启动真实代理内核…");
-            if (Build.VERSION.SDK_INT >= 34) startForeground(NOTIFICATION_ID, notification, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
-            else startForeground(NOTIFICATION_ID, notification);
-        } catch (RuntimeException error) {
-            fail("无法启动前台 VPN 服务，请重新授权后重试", startId);
+        String foregroundText = (decision == StartCommandDecision.PROMOTE_AND_IGNORE
+                && running && !lastNotificationText.isEmpty())
+                ? lastNotificationText : "正在启动真实代理内核…";
+        if (!promoteToForeground(foregroundText, startId)) {
+            return START_NOT_STICKY;
+        }
+        if (decision == StartCommandDecision.PROMOTE_AND_STOP_SELF) {
+            stopForeground(STOP_FOREGROUND_REMOVE);
+            stopSelf(startId);
+            return START_NOT_STICKY;
+        }
+        if (decision == StartCommandDecision.PROMOTE_AND_DEFER_RESTART) {
+            // 关停未完成时暂存新的启动意向，待 requestStop 释放完内核与 TUN 后立即接续启动
+            pendingRestartAction = ACTION_START;
+            return START_NOT_STICKY;
+        }
+        if (decision == StartCommandDecision.PROMOTE_AND_IGNORE) {
             return START_NOT_STICKY;
         }
         int token = generation.incrementAndGet();
@@ -690,10 +767,13 @@ public final class PocketVpnService extends VpnService {
         // Core sockets use protect(fd); only user-selected packages bypass this TUN.
         ProxyBypass.apply(ProxyBypass.preferences(this), builder);
         closeTun();
-        vpnInterface = builder.establish();
-        if (vpnInterface == null) throw new java.io.IOException("VPN interface unavailable");
+        ParcelFileDescriptor established = builder.establish();
+        if (established == null) throw new java.io.IOException("VPN interface unavailable");
+        synchronized (tunLock) {
+            vpnInterface = established;
+        }
         if (stopping || destroyed) { closeTun(); throw new java.io.IOException("VPN start cancelled"); }
-        return vpnInterface.getFd();
+        return established.getFd();
     }
 
     /**
@@ -746,9 +826,13 @@ public final class PocketVpnService extends VpnService {
     }
 
     private void closeTun() {
-        if (vpnInterface != null) {
-            try { vpnInterface.close(); } catch (java.io.IOException ignored) { }
+        ParcelFileDescriptor tun;
+        synchronized (tunLock) {
+            tun = vpnInterface;
             vpnInterface = null;
+        }
+        if (tun != null) {
+            try { tun.close(); } catch (java.io.IOException ignored) { }
         }
     }
     private void closeCore() {
@@ -796,13 +880,8 @@ public final class PocketVpnService extends VpnService {
                 String pending = pendingRestartAction;
                 pendingRestartAction = null;
                 if (ACTION_START.equals(pending)) {
-                    try {
-                        Notification notification = notification("正在启动真实代理内核…");
-                        if (Build.VERSION.SDK_INT >= 34) startForeground(NOTIFICATION_ID, notification, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
-                        else startForeground(NOTIFICATION_ID, notification);
-                    } catch (RuntimeException error) {
+                    if (!promoteToForeground("正在启动真实代理内核…", lastStartId)) {
                         if (serviceEpoch == SERVICE_EPOCH.get()) ProxyState.get().setStatus(ProxyState.Status.DISCONNECTED);
-                        fail("无法启动前台 VPN 服务，请重新授权后重试", lastStartId);
                         return;
                     }
                     int reToken = generation.incrementAndGet();
@@ -827,16 +906,27 @@ public final class PocketVpnService extends VpnService {
         generation.incrementAndGet();
         destroyed = true;
         stopping = true;
+        pendingRestartAction = null;
         main.removeCallbacksAndMessages(null);
         if (ProxyState.get().getStatus() != ProxyState.Status.DISCONNECTED)
             ProxyState.get().setStatus(ProxyState.Status.DISCONNECTING);
-        worker.execute(() -> {
-            synchronized (CORE_LOCK) { closeCore(); }
-            main.post(() -> {
-                if (serviceEpoch == SERVICE_EPOCH.get()) ProxyState.get().setStatus(ProxyState.Status.DISCONNECTED);
-            });
-        });
-        worker.shutdown();
+        boolean terminated = shutdownWorkerAndAwait(
+                worker,
+                () -> {
+                    synchronized (CORE_LOCK) { closeCore(); }
+                },
+                DESTROY_WAIT_TIMEOUT_MS,
+                () -> {
+                    closeTun();
+                    if (platform != null) platform.close();
+                });
+        if (!terminated) {
+            running = false;
+            unifiedCoreReady = false;
+        }
+        if (serviceEpoch == SERVICE_EPOCH.get()) {
+            ProxyState.get().setStatus(ProxyState.Status.DISCONNECTED);
+        }
         stopForeground(STOP_FOREGROUND_REMOVE);
         super.onDestroy();
     }
