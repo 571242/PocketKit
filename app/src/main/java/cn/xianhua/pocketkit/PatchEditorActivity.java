@@ -76,15 +76,8 @@ public final class PatchEditorActivity extends Activity {
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(base);
         root.setOnApplyWindowInsetsListener((v, insets) -> {
-            int left, top, right, bottom;
-            if (Build.VERSION.SDK_INT >= 30) {
-                android.graphics.Insets bars = insets.getInsets(WindowInsets.Type.systemBars());
-                left = bars.left; top = bars.top; right = bars.right; bottom = bars.bottom;
-            } else {
-                left = insets.getSystemWindowInsetLeft(); top = insets.getSystemWindowInsetTop();
-                right = insets.getSystemWindowInsetRight(); bottom = insets.getSystemWindowInsetBottom();
-            }
-            v.setPadding(left, top, right, bottom);
+            WindowInsetsHelper.EdgeInsets edge = WindowInsetsHelper.edgeInsets(insets, false);
+            v.setPadding(edge.left, edge.top, edge.right, edge.bottom);
             return insets;
         });
         if (Build.VERSION.SDK_INT >= 30) getWindow().setDecorFitsSystemWindows(false);
@@ -209,10 +202,8 @@ public final class PatchEditorActivity extends Activity {
         }
         panel.addView(nudge);
         setContentView(root);
-        if (Build.VERSION.SDK_INT >= 30 && getWindow().getInsetsController() != null) {
-            getWindow().getInsetsController().setSystemBarsAppearance(darkMode() ? 0 :
-                    android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS,
-                    android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS);
+        if (Build.VERSION.SDK_INT >= 30) {
+            WindowInsetsHelper.applySystemBarAppearance(getWindow().getInsetsController(), !darkMode());
         }
         root.requestApplyInsets();
     }

@@ -26,6 +26,7 @@ import android.widget.Toast;
 import java.util.Locale;
 
 import cn.xianhua.pocketkit.ToolUi;
+import cn.xianhua.pocketkit.WindowInsetsHelper;
 
 /**
  * MT 内置极客工具套件统一视觉主题、深浅色动态色板与全屏沉浸式窗口底座。
@@ -144,24 +145,8 @@ public final class MtTheme {
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
         root.setBackgroundColor(base);
         root.setOnApplyWindowInsetsListener((v, insets) -> {
-            int left;
-            int top;
-            int right;
-            int bottom;
-            if (Build.VERSION.SDK_INT >= 30) {
-                android.graphics.Insets bars = insets.getInsets(WindowInsets.Type.systemBars());
-                android.graphics.Insets ime = insets.getInsets(WindowInsets.Type.ime());
-                left = bars.left;
-                top = bars.top;
-                right = bars.right;
-                bottom = Math.max(bars.bottom, ime.bottom);
-            } else {
-                left = insets.getSystemWindowInsetLeft();
-                top = insets.getSystemWindowInsetTop();
-                right = insets.getSystemWindowInsetRight();
-                bottom = insets.getSystemWindowInsetBottom();
-            }
-            v.setPadding(left, top, right, bottom);
+            WindowInsetsHelper.EdgeInsets edge = WindowInsetsHelper.edgeInsets(insets, true);
+            v.setPadding(edge.left, edge.top, edge.right, edge.bottom);
             return insets;
         });
 
@@ -174,15 +159,13 @@ public final class MtTheme {
             window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
             window.setBackgroundDrawable(ToolUi.fill(base, 0, Color.TRANSPARENT, 0));
             window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
-            window.setStatusBarColor(surface);
-            window.setNavigationBarColor(base);
+            if (Build.VERSION.SDK_INT < 35) {
+                window.setStatusBarColor(surface);
+                window.setNavigationBarColor(base);
+            }
             if (Build.VERSION.SDK_INT >= 30) {
                 window.setDecorFitsSystemWindows(false);
-                WindowInsetsController controller = window.getInsetsController();
-                if (controller != null) {
-                    int mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS;
-                    controller.setSystemBarsAppearance(dark ? 0 : mask, mask);
-                }
+                WindowInsetsHelper.applySystemBarAppearance(window.getInsetsController(), !dark);
             }
         }
         if (onRelease != null) {
