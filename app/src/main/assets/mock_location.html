@@ -57,6 +57,7 @@
     border:1px solid var(--line);border-radius:12px;box-shadow:0 10px 28px rgba(16,27,43,.22);
     max-height:44vh;overflow:auto;display:none}
   #results .row{padding:10px 12px;border-bottom:1px solid var(--line);cursor:pointer}
+  #results button.row{display:block;width:100%;border:0;border-bottom:1px solid var(--line);background:transparent;color:inherit;font:inherit;text-align:left}
   #results .row:last-child{border-bottom:0}
   #results .row b{font-weight:600}
   #results .row small{display:block;color:var(--muted);font-size:12px;margin-top:2px}
@@ -79,7 +80,7 @@
   .pt{display:flex;align-items:center;gap:6px;background:var(--base);border:1px solid var(--line);
     border-radius:999px;padding:4px 8px 4px 10px;font-size:12px;font-variant-numeric:tabular-nums}
   .pt i{font-style:normal;color:var(--muted)}
-  .pt button{border:0;background:transparent;color:var(--danger);font-size:15px;line-height:1;padding:0 2px}
+  .pt button{border:0;background:transparent;color:var(--danger);font-size:15px;line-height:1;padding:0;min-width:24px;min-height:24px;display:inline-flex;align-items:center;justify-content:center;cursor:pointer}
   .pt.single button{display:none}
   .rowline{display:flex;align-items:center;gap:8px;margin-bottom:8px}
   .rowline label{color:var(--muted);font-size:12.5px;white-space:nowrap}
@@ -129,7 +130,7 @@
     </div>
     <div id="results"></div>
     <div id="mapstatus"></div>
-    <div id="zoom"><button id="zin">+</button><button id="zout">−</button></div>
+    <div id="zoom"><button id="zin" type="button" aria-label="放大地图">+</button><button id="zout" type="button" aria-label="缩小地图">−</button></div>
     <div id="coords">—</div>
     <div id="attribution">地图 © 高德 / 腾讯 · 地点 © OpenStreetMap</div>
   </div>
@@ -146,13 +147,13 @@
     <div class="pts" id="pts"></div>
 
     <div class="rowline route-only">
-      <label>速度</label>
-      <input id="speed" type="range" min="0.3" max="8" step="0.1" value="1.4">
+      <label for="speed">速度</label>
+      <input id="speed" type="range" min="0.3" max="8" step="0.1" value="1.4" aria-valuetext="1.4 m/s">
       <span class="val" id="speedv">1.4 m/s</span>
     </div>
     <div class="rowline">
-      <label>抖动</label>
-      <input id="jitter" type="range" min="0" max="12" step="1" value="2">
+      <label for="jitter">抖动</label>
+      <input id="jitter" type="range" min="0" max="12" step="1" value="2" aria-valuetext="2 米">
       <span class="val" id="jitterv">2 米</span>
     </div>
 
@@ -477,10 +478,12 @@
     points.forEach(function(p, i){
       var chip = document.createElement("span");
       chip.className = "pt" + (points.length === 1 ? " single" : "");
+      var coordsText = p.lat.toFixed(4) + ", " + p.lng.toFixed(4);
       var label = document.createElement("span");
-      label.textContent = (mode === "footprint" ? (i + 1) + ". " : "") + p.lat.toFixed(4) + ", " + p.lng.toFixed(4);
+      label.textContent = (mode === "footprint" ? (i + 1) + ". " : "") + coordsText;
       var del = document.createElement("button");
       del.type = "button"; del.textContent = "×"; del.title = "删除这个点";
+      del.setAttribute("aria-label", "删除第 " + (i + 1) + " 个点 " + coordsText);
       del.onclick = function(){
         if (i === 0) seededFromSession = false;
         points.splice(i, 1);
@@ -544,7 +547,8 @@
     }
     results.innerHTML = "";
     list.forEach(function(item){
-      var row = document.createElement("div");
+      var row = document.createElement("button");
+      row.type = "button";
       row.className = "row";
       var b = document.createElement("b"); b.textContent = item.name || "未命名地点";
       var small = document.createElement("small"); small.textContent = (item.detail || "") + " " + Number(item.lat).toFixed(5) + ", " + Number(item.lng).toFixed(5);
@@ -563,7 +567,8 @@
     row.className = "row"; title.textContent = "搜索失败";
     detail.textContent = (msg || "网络不通或服务连不上。") + " 可重试、输入坐标或直接点地图。";
     row.appendChild(title); row.appendChild(detail); results.appendChild(row);
-    var retry = document.createElement("div");
+    var retry = document.createElement("button");
+    retry.type = "button";
     retry.className = "row"; retry.id = "searchRetry"; retry.textContent = "点这里重试"; retry.onclick = doSearch;
     results.appendChild(retry);
   }
@@ -717,10 +722,14 @@
     if (target){ center = {lat: target.lat, lng: target.lng}; render(); }
   };
   document.getElementById("speed").oninput = function(){
-    document.getElementById("speedv").textContent = parseFloat(this.value).toFixed(1) + " m/s";
+    var text = parseFloat(this.value).toFixed(1) + " m/s";
+    document.getElementById("speedv").textContent = text;
+    this.setAttribute("aria-valuetext", text);
   };
   document.getElementById("jitter").oninput = function(){
-    document.getElementById("jitterv").textContent = Math.round(this.value) + " 米";
+    var text = Math.round(this.value) + " 米";
+    document.getElementById("jitterv").textContent = text;
+    this.setAttribute("aria-valuetext", text);
   };
   document.getElementById("map").addEventListener("click", function(e){
     if (e.target.closest("#hud,#zoom,#results,#mapstatus")) return;
