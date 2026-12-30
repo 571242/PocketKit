@@ -773,6 +773,7 @@ public final class PocketVpnService extends VpnService {
             vpnInterface = established;
         }
         if (stopping || destroyed) { closeTun(); throw new java.io.IOException("VPN start cancelled"); }
+        platform.onTunEstablished();
         return established.getFd();
     }
 
@@ -943,15 +944,20 @@ public final class PocketVpnService extends VpnService {
     /** 底层物理默认网络发生真实切换且隧道运行中时，异步重置内核连接状态并重检出口 IP。 */
     void onUnderlyingNetworkChanged() {
         if (!running || stopping || destroyed) return;
+        final int token = generation.get();
         main.post(() -> {
-            if (running && !stopping && !destroyed) {
+            if (token == generation.get() && running && !stopping && !destroyed) {
                 OutboundIpDetector.refresh();
             }
         });
         try {
             worker.execute(() -> {
-                CommandServer current = core;
-                if (running && !stopping && !destroyed && current != null) {
+                synchronized (CORE_LOCK) {
+                    CommandServer current = core;
+                    if (token != generation.get() || !running || stopping || destroyed
+                            || current == null || coreOwner != PocketVpnService.this) {
+                        return;
+                    }
                     try {
                         current.resetNetwork();
                     } catch (Throwable ignored) { }
