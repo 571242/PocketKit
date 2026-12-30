@@ -51,10 +51,10 @@ import org.json.JSONObject;
  * across sessions and supports START_STICKY recovery when tasks are active.
  */
 public final class BrowserTaskService extends Service {
-    public static final String ACTION_START_TASK = "cn.xianhua.pocketkit.browser.START_TASK";
-    public static final String ACTION_START_ENABLED = "cn.xianhua.pocketkit.browser.START_ENABLED";
-    public static final String ACTION_STOP_TASK = "cn.xianhua.pocketkit.browser.STOP_TASK";
-    public static final String ACTION_STOP_ALL = "cn.xianhua.pocketkit.browser.STOP_ALL";
+    public static final String ACTION_START_TASK = BrowserTaskCommandRouter.ACTION_START_TASK;
+    public static final String ACTION_START_ENABLED = BrowserTaskCommandRouter.ACTION_START_ENABLED;
+    public static final String ACTION_STOP_TASK = BrowserTaskCommandRouter.ACTION_STOP_TASK;
+    public static final String ACTION_STOP_ALL = BrowserTaskCommandRouter.ACTION_STOP_ALL;
     public static final String EXTRA_TASK_ID = "task_id";
 
     private static final String CHANNEL = "script-browser-tasks";
@@ -71,6 +71,7 @@ public final class BrowserTaskService extends Service {
     private PowerManager.WakeLock wakeLock;
     private long totalExecutions;
     private String lastSummary = "等待加载网页…";
+    private String lastForegroundError;
     private boolean destroying;
 
     public static void startTask(Context context, String taskId) {
@@ -113,50 +114,81 @@ public final class BrowserTaskService extends Service {
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
-        startInForeground();
-        if (store == null) {
-            stopCleanly();
-            return START_NOT_STICKY;
-        }
-        // intent == null indicates Android restarted this sticky service after process reclaim.
-        String action = intent == null ? ACTION_START_ENABLED : intent.getAction();
-        if (ACTION_STOP_ALL.equals(action)) {
-            stopCleanly();
-            return START_NOT_STICKY;
-        }
-        if (ACTION_STOP_TASK.equals(action)) {
-            String taskId = intent.getStringExtra(EXTRA_TASK_ID);
-            stopRunner(taskId);
-            if (runners.isEmpty()) stopCleanly();
-            else publishState();
-            return runners.isEmpty() ? START_NOT_STICKY : START_STICKY;
-        }
+        boolean nullIntent = intent == null;
+        String action = nullIntent ? null : intent.getAction();
+        String taskId = nullIntent ? null : intent.getStringExtra(EXTRA_TASK_ID);
+        BrowserTaskCommandRouter.StartResult result = BrowserTaskCommandRouter.dispatch(
+                nullIntent,
+                action,
+                taskId,
+                new BrowserTaskCommandRouter.Host() {
+                    @Override public boolean isStoreReady() {
+                        return store != null;
+                    }
 
-        BrowserProcessLock.ensureWebViewProfile();
-        BrowserProcessLock.setTaskServiceRunning(true);
+                    @Override public boolean startInForeground() {
+                        return BrowserTaskService.this.startInForeground();
+                    }
 
-        if (ACTION_START_TASK.equals(action) && intent != null) {
-            String taskId = intent.getStringExtra(EXTRA_TASK_ID);
-            BrowserTask task = store.findTask(taskId);
-            if (task == null) {
-                store.appendLog("后台任务", "ERR", "找不到指定任务");
-            } else {
-                startRunner(task);
-            }
-        } else if (ACTION_START_ENABLED.equals(action)) {
-            List<BrowserTask> tasks = store.listTasks();
-            for (BrowserTask task : tasks) {
-                if (task.enabled) startRunner(task);
-            }
-        }
+                    @Override public boolean hasActiveRunners() {
+                        return !runners.isEmpty();
+                    }
 
-        if (runners.isEmpty()) {
-            stopCleanly();
-            return START_NOT_STICKY;
+                    @Override public void prepareWebViewAndLock() {
+                        BrowserProcessLock.ensureWebViewProfile();
+                        BrowserProcessLock.setTaskServiceRunning(true);
+                    }
+
+                    @Override public void startTask(String targetTaskId) {
+                        BrowserTask task = store.findTask(targetTaskId);
+                        if (task == null) {
+                            store.appendLog("后台任务", "ERR", "找不到指定任务");
+                        } else {
+                            startRunner(task);
+                        }
+                    }
+
+                    @Override public void startEnabledTasks() {
+                        List<BrowserTask> tasks = store.listTasks();
+                        for (BrowserTask task : tasks) {
+                            if (task.enabled) startRunner(task);
+                        }
+                    }
+
+                    @Override public void stopTask(String targetTaskId) {
+                        stopRunner(targetTaskId);
+                    }
+
+                    @Override public void onForegroundStartBlocked(boolean stickyNullIntent) {
+                        handleForegroundStartBlocked(stickyNullIntent);
+                    }
+
+                    @Override public void acquireWakeLock() {
+                        BrowserTaskService.this.acquireWakeLock();
+                    }
+
+                    @Override public void publishState() {
+                        BrowserTaskService.this.publishState();
+                    }
+
+                    @Override public void stopCleanly() {
+                        BrowserTaskService.this.stopCleanly();
+                    }
+                });
+        return result == BrowserTaskCommandRouter.StartResult.STICKY ? START_STICKY : START_NOT_STICKY;
+    }
+
+    private void handleForegroundStartBlocked(boolean stickyNullIntent) {
+        String detail = (lastForegroundError == null || lastForegroundError.trim().isEmpty())
+                ? "系统限制后台启动前台服务"
+                : lastForegroundError.trim();
+        lastSummary = "系统限制后台启动前台服务";
+        if (store != null) {
+            String prefix = stickyNullIntent
+                    ? "系统回收后自动恢复受限，已停止后台服务（请确认已加入电池优化白名单并开启自启权限）："
+                    : "系统限制启动前台服务，已停止后台服务（请确认已加入电池优化白名单并开启自启权限）：";
+            store.appendLog("后台任务", "ERR", prefix + detail);
         }
-        acquireWakeLock();
-        publishState();
-        return START_STICKY;
     }
 
     private void startRunner(BrowserTask task) {
@@ -239,12 +271,19 @@ public final class BrowserTaskService extends Service {
         manager.createNotificationChannel(channel);
     }
 
-    private void startInForeground() {
-        Notification notification = buildNotification();
-        if (Build.VERSION.SDK_INT >= 34) {
-            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
-        } else {
-            startForeground(NOTIFICATION_ID, notification);
+    private boolean startInForeground() {
+        lastForegroundError = null;
+        try {
+            Notification notification = buildNotification();
+            if (Build.VERSION.SDK_INT >= 34) {
+                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+            } else {
+                startForeground(NOTIFICATION_ID, notification);
+            }
+            return true;
+        } catch (RuntimeException ex) {
+            lastForegroundError = ex.getMessage();
+            return false;
         }
     }
 
