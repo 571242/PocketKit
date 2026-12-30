@@ -283,7 +283,7 @@ public final class WebDavClient implements RemoteClient {
     }
 
     /** Joins the session root with a server path into a full URL. */
-    private String urlFor(String path) {
+    String urlFor(String path) {
         String clean = path == null || path.isEmpty() ? "/" : path;
         if (clean.startsWith("http://") || clean.startsWith("https://")) return clean;
         if (!clean.startsWith("/")) clean = "/" + clean;
@@ -304,30 +304,51 @@ public final class WebDavClient implements RemoteClient {
     }
 
     /** Converts an href the server returned back into a path this client accepts. */
-    private String pathOf(String href) {
-        String value = href;
-        try {
-            java.net.URI uri = new java.net.URI(value);
-            String path = uri.getPath();
-            if (path != null && !path.isEmpty()) value = path;
-        } catch (Exception ignored) {
-            // Not absolute: use it as-is.
-        }
-        value = decode(value);
-        if (rootPath != null && !rootPath.isEmpty() && !"/".equals(rootPath)
-                && value.startsWith(rootPath)) {
-            value = value.substring(rootPath.length());
+    String pathOf(String href) {
+        String value = decode(rawPathOf(href));
+        if (rootPath != null && !rootPath.isEmpty() && !"/".equals(rootPath)) {
+            if (value.equals(rootPath)) {
+                value = "/";
+            } else if (value.startsWith(rootPath + "/")) {
+                value = value.substring(rootPath.length());
+            }
         }
         return value.startsWith("/") ? value : "/" + value;
     }
 
-    private static String pathOfUrl(String url) {
+    static String pathOfUrl(String url) {
+        if (url == null || url.isEmpty()) return "";
         try {
             String path = new java.net.URL(url).getPath();
-            return path == null ? "" : path;
+            if (path == null || path.isEmpty()) return "";
+            String decoded = decode(path);
+            while (decoded.endsWith("/") && decoded.length() > 1) {
+                decoded = decoded.substring(0, decoded.length() - 1);
+            }
+            return decoded;
         } catch (Exception e) {
             return "";
         }
+    }
+
+    private static String rawPathOf(String href) {
+        if (href == null || href.isEmpty()) return "";
+        try {
+            java.net.URI uri = new java.net.URI(href);
+            String path = uri.getRawPath();
+            if (path != null && (!path.isEmpty() || uri.getScheme() != null)) {
+                return path;
+            }
+        } catch (Exception ignored) {
+            // Fall through to URL parsing for absolute URLs with unencoded spaces or characters.
+        }
+        try {
+            String path = new java.net.URL(href).getPath();
+            if (path != null) return path;
+        } catch (Exception ignored) {
+            // Not an absolute URL: use the raw href as-is.
+        }
+        return href;
     }
 
     private static String decode(String value) {
@@ -338,11 +359,12 @@ public final class WebDavClient implements RemoteClient {
         }
     }
 
-    private static String nameOf(String href) {
-        String value = decode(href);
+    static String nameOf(String href) {
+        String value = rawPathOf(href);
         while (value.endsWith("/")) value = value.substring(0, value.length() - 1);
         int slash = value.lastIndexOf('/');
-        return slash < 0 ? value : value.substring(slash + 1);
+        String segment = slash < 0 ? value : value.substring(slash + 1);
+        return decode(segment);
     }
 
     private static String text(Element parent, String local) {
@@ -381,9 +403,9 @@ public final class WebDavClient implements RemoteClient {
         return out;
     }
 
-    private static String normalize(String value) {
-        if (value == null) return "";
-        String out = decode(value);
+    static String normalize(String value) {
+        if (value == null || value.isEmpty()) return "/";
+        String out = value.startsWith("/") ? value : "/" + value;
         while (out.endsWith("/") && out.length() > 1) out = out.substring(0, out.length() - 1);
         return out;
     }
