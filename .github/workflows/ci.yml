@@ -150,6 +150,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          mkdir -p .scratch/proxy-repair
+          if [ ! -f .scratch/proxy-repair/org.json.jar ]; then
+            curl -fsSL "https://repo1.maven.org/maven2/org/json/json/20240303/json-20240303.jar" -o .scratch/proxy-repair/org.json.jar
+          fi
           python3 tools/startup-selftest/run.py
           python3 tools/startup-selftest/insets_order.py
           pwsh -NoLogo -NoProfile -File tools/proxy-selftest/run.ps1
