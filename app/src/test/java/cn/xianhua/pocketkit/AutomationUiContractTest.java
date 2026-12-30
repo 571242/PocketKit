@@ -3,11 +3,17 @@ package cn.xianhua.pocketkit;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import org.junit.Test;
 
 /** Executable C-path contract probe; no device or visual claim. */
 public final class AutomationUiContractTest {
-    private AutomationUiContractTest() { }
-    public static void main(String[] args) throws Exception { verify(args.length == 0 ? Path.of(".") : Path.of(args[0])); }
+    public static void main(String[] args) throws Exception { verify(args.length == 0 ? TestPaths.repoRoot() : Path.of(args[0])); }
+
+    @Test
+    public void verifyAutomationUiContract() throws Exception {
+        verify(TestPaths.repoRoot());
+    }
+
     public static void verify(Path root) throws Exception {
         String a=read(root,"app/src/main/java/cn/xianhua/pocketkit/AutomationToolsActivity.java");
         String e=read(root,"app/src/main/java/cn/xianhua/pocketkit/AutomationEditor.java");

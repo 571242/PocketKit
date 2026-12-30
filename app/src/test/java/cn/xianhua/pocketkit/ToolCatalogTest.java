@@ -6,11 +6,20 @@ import java.util.HashSet;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import org.junit.Test;
 
 /** Pure JVM assertions for catalog coverage and old voice-shortcut compatibility. */
 public final class ToolCatalogTest {
+    @Test
+    public void verifyToolCatalog() throws Exception {
+        verify(TestPaths.repoRoot());
+    }
+
     public static void main(String[] args) throws Exception {
-        Path root = args.length == 0 ? Path.of(".") : Path.of(args[0]);
+        verify(args.length == 0 ? TestPaths.repoRoot() : Path.of(args[0]));
+    }
+
+    private static void verify(Path root) throws Exception {
         String json = new String(Files.readAllBytes(root.resolve("app/src/main/assets/selected-tools.json")), java.nio.charset.StandardCharsets.UTF_8);
         Matcher ids = Pattern.compile("\"id\"\\s*:\\s*\"([^\"]+)\"").matcher(json);
         Set<String> found = new HashSet<>(); int hidden = 0;

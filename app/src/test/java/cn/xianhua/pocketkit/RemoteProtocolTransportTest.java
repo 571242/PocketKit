@@ -10,6 +10,7 @@ import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import org.junit.Test;
 
 /**
  * Exercises the FTP parser against a hand-written local server.
@@ -27,15 +28,21 @@ public final class RemoteProtocolTransportTest {
     private static int checks;
     private static final StringBuilder failures = new StringBuilder();
 
+    @Test
+    public void verifyRemoteProtocolTransport() throws Exception {
+        main(new String[0]);
+    }
+
     public static void main(String[] args) throws Exception {
+        checks = 0;
+        failures.setLength(0);
         checkReplyParsing();
         checkPassivePortMath();
         checkTransferLoop();
         checkNameSanitising();
         System.out.println(checks + " checks, " + (failures.length() == 0 ? "all passed" : "FAILURES"));
         if (failures.length() > 0) {
-            System.out.println(failures);
-            System.exit(1);
+            throw new AssertionError("RemoteProtocolTransportTest failures:\n" + failures);
         }
     }
 

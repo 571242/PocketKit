@@ -10,6 +10,7 @@ import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -17,6 +18,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import org.junit.Test;
 
 /**
  * 纯 JVM 的 HTTP 实传测试：真开一个监听端口，真用 Socket 发 HTTP，真落盘。
@@ -36,8 +38,24 @@ public final class LanServerTest {
     private static int checks;
     private static final List<String> failures = new ArrayList<>();
 
+    @Test
+    public void verifyLanServer() throws Exception {
+        File work = Files.createTempDirectory("pocketkit-lanshare-test").toFile();
+        try {
+            runChecks(work);
+        } finally {
+            deleteTree(work);
+        }
+    }
+
     public static void main(String[] args) throws Exception {
-        File root = new File(args.length > 0 ? args[0] : "lanshare-test");
+        File root = args.length > 0 ? new File(args[0]) : Files.createTempDirectory("pocketkit-lanshare-test").toFile();
+        runChecks(root);
+    }
+
+    private static void runChecks(File root) throws Exception {
+        checks = 0;
+        failures.clear();
         deleteTree(root);
         if (!root.mkdirs() && !root.isDirectory()) {
             throw new IOException("测试目录建不出来：" + root);
@@ -82,7 +100,7 @@ public final class LanServerTest {
         }
         deleteTree(root);
         if (!failures.isEmpty()) {
-            System.exit(1);
+            throw new AssertionError("LanServerTest failed (" + failures.size() + " / " + checks + "): " + failures);
         }
     }
 
@@ -502,7 +520,7 @@ public final class LanServerTest {
             this.root = root;
         }
 
-        @Override public Set<String> existingNames() {
+        @Override public synchronized Set<String> existingNames() {
             Set<String> names = new LinkedHashSet<>();
             File[] children = root.listFiles();
             if (children != null) {
@@ -514,7 +532,7 @@ public final class LanServerTest {
             return names;
         }
 
-        @Override public LanServer.Sink create(final String uniqueName, long expectedBytes)
+        @Override public synchronized LanServer.Sink create(final String uniqueName, long expectedBytes)
                 throws IOException {
             final File temp = new File(root, uniqueName + ".part");
             final File target = new File(root, uniqueName);
@@ -527,14 +545,16 @@ public final class LanServerTest {
                 }
 
                 @Override public void commit() throws IOException {
-                    if (target.exists()) {
-                        throw new IOException("目标已存在，拒绝覆盖：" + target.getName());
+                    synchronized (DirStore.this) {
+                        if (target.exists()) {
+                            throw new IOException("目标已存在，拒绝覆盖：" + target.getName());
+                        }
+                        if (!temp.renameTo(target)) {
+                            throw new IOException("提交失败");
+                        }
+                        uploads.put(uniqueName, target);
+                        ids.put(uniqueName, "u" + (++nextId));
                     }
-                    if (!temp.renameTo(target)) {
-                        throw new IOException("提交失败");
-                    }
-                    uploads.put(uniqueName, target);
-                    ids.put(uniqueName, "u" + (++nextId));
                 }
 
                 @Override public void abort() {
@@ -545,7 +565,7 @@ public final class LanServerTest {
             };
         }
 
-        @Override public List<LanServer.SharedFile> uploaded() {
+        @Override public synchronized List<LanServer.SharedFile> uploaded() {
             List<LanServer.SharedFile> result = new ArrayList<>();
             for (Map.Entry<String, File> entry : uploads.entrySet()) {
                 File file = entry.getValue();

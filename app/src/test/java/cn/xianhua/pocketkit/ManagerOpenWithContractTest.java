@@ -3,6 +3,7 @@ package cn.xianhua.pocketkit;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import org.junit.Test;
 
 /**
  * Host contract probe for open-with routing; no device or provider claim.
@@ -12,9 +13,16 @@ import java.nio.file.Path;
  * ACTION_VIEW, never declares a priority, and only ever jumps to a real parent folder.
  */
 public final class ManagerOpenWithContractTest {
-    private ManagerOpenWithContractTest() { }
+    @Test
+    public void verifyManagerOpenWithContract() throws Exception {
+        verify(TestPaths.repoRoot());
+    }
+
     public static void main(String[] args)throws Exception{
-        Path root=args.length==0?Path.of("."):Path.of(args[0]);
+        verify(args.length==0?TestPaths.repoRoot():Path.of(args[0]));
+    }
+
+    private static void verify(Path root)throws Exception{
         String activity=read(root,"app/src/main/java/cn/xianhua/pocketkit/ManagerActivity.java");
         String store=read(root,"app/src/main/java/cn/xianhua/pocketkit/ManagerStore.java");
         String algorithms=read(root,"app/src/main/java/cn/xianhua/pocketkit/ManagerAlgorithms.java");

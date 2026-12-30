@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
-out=.scratch/adskip-selftest
-jdk="${JDK:-/f/mlbuild/tools/jdk-17.0.20.1+1}"
+source "$(cd "$(dirname "$0")/.." && pwd)/selftest-env.sh"
+
+out="$PROJ/.scratch/adskip-selftest"
 rm -rf "$out"
 mkdir -p "$out"
-"$jdk/bin/javac" -encoding UTF-8 -d "$out" \
-  app/src/main/java/cn/xianhua/pocketkit/core/automation/AdSkipRules.java \
-  app/src/main/java/cn/xianhua/pocketkit/core/automation/AdSkipSession.java \
-  tools/adskip-selftest/AdSkipRulesSelfTest.java
-"$jdk/bin/java" -cp "$out" AdSkipRulesSelfTest
+"$JAVAC" -encoding UTF-8 -d "$(win_path "$out")" \
+  "$(win_path "$PROJ/app/src/main/java/cn/xianhua/pocketkit/core/automation/AdSkipRules.java")" \
+  "$(win_path "$PROJ/app/src/main/java/cn/xianhua/pocketkit/core/automation/AdSkipSession.java")" \
+  "$(win_path "$PROJ/tools/adskip-selftest/AdSkipRulesSelfTest.java")"
+"$JAVA" -Dfile.encoding=UTF-8 -cp "$(win_path "$out")" AdSkipRulesSelfTest
