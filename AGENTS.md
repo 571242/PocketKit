@@ -7,8 +7,8 @@ Read [POCKETKIT_UPDATE_ARCHIVE.md](POCKETKIT_UPDATE_ARCHIVE.md) before making no
 - **Active default branch**: `master`. Always branch from and target PRs to `master`. **Never** target or push to the historical `main` branch.
 - **Pull requests only**: Never auto-merge or push directly to `master`. Every change must pass `.github/workflows/ci.yml`.
 - **PR titles & labels**: Prefix new user-facing features with `feat:` (or add the `feature` label) so `release.yml` ships immediately after auto-merge; routine fixes and refactors batch automatically into weekly/5-PR releases.
-- **High-risk paths**: PRs touching `.github/`, `AGENTS.md`, `POCKETKIT_UPDATE_ARCHIVE.md`, Gradle build files/wrapper, `AndroidManifest.xml`, `app/libs/`, or `tools/fetch-libbox.py` are automatically flagged `needs-human` and held for review.
-- **Never commit**: `app/libs/libbox-1.14.3.aar`, `dist/*.apk`, `*.keystore`, `*.jks`, `.scratch/`, `local.properties`, subscription URLs, credentials, or private tokens.
+- **High-risk paths**: PRs touching `.github/`, `AGENTS.md`, `POCKETKIT_UPDATE_ARCHIVE.md`, Gradle build files/wrapper, `AndroidManifest.xml`, `app/libs/`, `tools/fetch-libbox.py`, or `tools/fetch-uvccamera.py` are automatically flagged `needs-human` and held for review.
+- **Never commit**: `app/libs/libbox-1.14.3.aar`, `app/libs/uvccamera-1.0.0.aar`, `dist/*.apk`, `*.keystore`, `*.jks`, `.scratch/`, `local.properties`, subscription URLs, credentials, or private tokens.
 
 ## Architecture & Hard Prohibitions
 
@@ -26,8 +26,9 @@ Read [POCKETKIT_UPDATE_ARCHIVE.md](POCKETKIT_UPDATE_ARCHIVE.md) before making no
 ## Cloud / Local Build & Verification
 
 ```bash
-# 1. Fetch prebuilt libbox-1.14.3.aar (uses existing local file if present)
+# 1. Fetch prebuilt libbox-1.14.3.aar and uvccamera-1.0.0.aar (uses existing local files if present)
 python3 tools/fetch-libbox.py
+python3 tools/fetch-uvccamera.py
 
 # 2. Build debug APK (most files in app/src/test are standalone JDK main() harnesses, not JUnit)
 mkdir -p .scratch

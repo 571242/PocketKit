@@ -18,6 +18,9 @@ env:
   SING_BOX_VERSION: v1.14.3
   LIBBOX_RELEASE_TAG: deps-libbox-1.14.3
   LIBBOX_AAR_PATH: app/libs/libbox-1.14.3.aar
+  UVCCAMERA_VERSION: v1.0.0
+  UVCCAMERA_RELEASE_TAG: deps-uvccamera-1.0.0
+  UVCCAMERA_AAR_PATH: app/libs/uvccamera-1.0.0.aar
 
 jobs:
   build-and-verify:
@@ -133,6 +136,99 @@ jobs:
           path: |
             app/libs/libbox-1.14.3.aar
             .scratch-libbox.sha256
+          retention-days: 7
+
+      - name: Restore cached uvccamera AAR
+        id: cache-uvccamera
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.UVCCAMERA_AAR_PATH }}
+          key: uvccamera-1.0.0-v1
+
+      - name: Fetch uvccamera AAR from repository dependency release
+        id: fetch-uvccamera
+        if: steps.cache-uvccamera.outputs.cache-hit != 'true'
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set +e
+          python3 tools/fetch-uvccamera.py --repo "${GITHUB_REPOSITORY}" --tag "${UVCCAMERA_RELEASE_TAG}"
+          rc=$?
+          set -e
+          if [ "$rc" -eq 0 ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          elif [ "$rc" -eq 2 ]; then
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Release ${UVCCAMERA_RELEASE_TAG} is not published yet; bootstrapping uvccamera from cptskippy/UVCCamera ${UVCCAMERA_VERSION}."
+          else
+            exit "$rc"
+          fi
+
+      - name: Build uvccamera-1.0.0.aar from cptskippy/UVCCamera (bootstrap fallback)
+        id: build-uvccamera
+        if: steps.cache-uvccamera.outputs.cache-hit != 'true' && steps.fetch-uvccamera.outputs.ready != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          NDK_VER="28.0.13004108"
+          SDKMANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+          "${SDKMANAGER}" "platforms;android-34" "ndk;${NDK_VER}"
+          export ANDROID_NDK_HOME="${ANDROID_HOME}/ndk/${NDK_VER}"
+
+          rm -rf /tmp/uvccamera
+          git clone --depth=1 --branch "${UVCCAMERA_VERSION}" https://github.com/cptskippy/UVCCamera.git /tmp/uvccamera
+          cd /tmp/uvccamera
+
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          p = Path('lib/build.gradle.kts')
+          text = p.read_text(encoding='utf-8')
+          text, n = re.subn(r'(?m)^\s*version\s*=\s*"[^"]+"\s*\n', '', text, count=1)
+          assert n == 1, 'Expected defaultConfig.ndk.version declaration in lib/build.gradle.kts'
+          text = text.replace(
+              'compileSdk = 34\n',
+              'compileSdk = 34\n    ndkVersion = "28.0.13004108"\n',
+              1,
+          )
+          text = text.replace(
+              '        ndk {\n',
+              '        externalNativeBuild {\n'
+              '            ndkBuild {\n'
+              '                arguments("APP_LDFLAGS=-Wl,-z,max-page-size=16384")\n'
+              '            }\n'
+              '        }\n\n'
+              '        ndk {\n',
+              1,
+          )
+          assert 'ndkVersion = "28.0.13004108"' in text
+          assert 'APP_LDFLAGS=-Wl,-z,max-page-size=16384' in text
+          p.write_text(text, encoding='utf-8')
+          PY
+
+          VERSION="${UVCCAMERA_VERSION#v}"
+          chmod +x gradlew
+          ./gradlew --no-daemon --console=plain :lib:assembleRelease -Puvccamera.version="${VERSION}"
+
+          mkdir -p "${GITHUB_WORKSPACE}/app/libs"
+          cp lib/build/outputs/aar/lib-release.aar "${GITHUB_WORKSPACE}/${UVCCAMERA_AAR_PATH}"
+          sha256sum "${GITHUB_WORKSPACE}/${UVCCAMERA_AAR_PATH}" | awk '{print $1}' > "${GITHUB_WORKSPACE}/.scratch-uvccamera.sha256"
+          echo "built=true" >> "$GITHUB_OUTPUT"
+
+      - name: Verify uvccamera AAR integrity and 16 KiB ELF alignment
+        shell: bash
+        run: python3 tools/fetch-uvccamera.py --verify-only
+
+      - name: Upload freshly built uvccamera AAR artifact
+        if: steps.build-uvccamera.outputs.built == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: uvccamera-1.0.0-aar
+          path: |
+            app/libs/uvccamera-1.0.0.aar
+            .scratch-uvccamera.sha256
           retention-days: 7
 
       - name: Set up Gradle

@@ -19,6 +19,7 @@ dist/*.zip
 # rejects uploads from this account. It is published as a Release asset instead; see
 # docs/build-environment.md for how to fetch it into app/libs/ before building.
 app/libs/libbox-1.14.3.aar
+app/libs/uvccamera-1.0.0.aar
 
 # IDE
 .idea/

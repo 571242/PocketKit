@@ -53,6 +53,7 @@ jobs:
               /^app\/src\/main\/AndroidManifest\.xml$/,
               /^app\/libs\//,
               /^tools\/fetch-libbox\.py$/,
+              /^tools\/fetch-uvccamera\.py$/,
             ];
 
             async function ensureLabel(name, color, description) {

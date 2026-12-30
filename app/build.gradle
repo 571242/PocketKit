@@ -30,7 +30,7 @@ android {
 
 dependencies {
     coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.5'
-    implementation files('libs/libbox-1.14.3.aar', 'libs/snakeyaml-2.0.jar')
+    implementation files('libs/libbox-1.14.3.aar', 'libs/uvccamera-1.0.0.aar', 'libs/snakeyaml-2.0.jar')
     // Remote file protocols. Bundled as jars because they are not on Google's Maven mirror:
     // SFTP (jsch), SMB2/3 (smbj + mbassador + asn-one + bcprov), and slf4j-api which smbj logs to.
     // bcprov is deliberately NOT bundled here: pdfbox-android already brings

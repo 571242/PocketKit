@@ -1,0 +1,114 @@
+name: Publish uvccamera Dependency Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      uvccamera_version:
+        description: 'Upstream cptskippy/UVCCamera tag to build'
+        required: true
+        default: 'v1.0.0'
+      release_tag:
+        description: 'Target GitHub Release tag (always marked prerelease, never Latest)'
+        required: true
+        default: 'deps-uvccamera-1.0.0'
+
+permissions:
+  contents: write
+
+jobs:
+  publish-uvccamera:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Build uvccamera AAR from cptskippy/UVCCamera
+        shell: bash
+        env:
+          UVCCAMERA_VERSION: ${{ inputs.uvccamera_version }}
+        run: |
+          set -euo pipefail
+          NDK_VER="28.0.13004108"
+          SDKMANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+          yes | "${SDKMANAGER}" --licenses >/dev/null || true
+          "${SDKMANAGER}" "platforms;android-34" "build-tools;34.0.0" "ndk;${NDK_VER}"
+
+          export ANDROID_NDK_HOME="${ANDROID_HOME}/ndk/${NDK_VER}"
+
+          rm -rf /tmp/uvccamera
+          git clone --depth=1 --branch "${UVCCAMERA_VERSION}" https://github.com/cptskippy/UVCCamera.git /tmp/uvccamera
+          cd /tmp/uvccamera
+
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          p = Path('lib/build.gradle.kts')
+          text = p.read_text(encoding='utf-8')
+          text, n = re.subn(r'(?m)^\s*version\s*=\s*"[^"]+"\s*\n', '', text, count=1)
+          assert n == 1, 'Expected defaultConfig.ndk.version declaration in lib/build.gradle.kts'
+          text = text.replace(
+              'compileSdk = 34\n',
+              'compileSdk = 34\n    ndkVersion = "28.0.13004108"\n',
+              1,
+          )
+          text = text.replace(
+              '        ndk {\n',
+              '        externalNativeBuild {\n'
+              '            ndkBuild {\n'
+              '                arguments("APP_LDFLAGS=-Wl,-z,max-page-size=16384")\n'
+              '            }\n'
+              '        }\n\n'
+              '        ndk {\n',
+              1,
+          )
+          assert 'ndkVersion = "28.0.13004108"' in text
+          assert 'APP_LDFLAGS=-Wl,-z,max-page-size=16384' in text
+          p.write_text(text, encoding='utf-8')
+          PY
+
+          VERSION="${UVCCAMERA_VERSION#v}"
+          ASSET_NAME="uvccamera-${VERSION}.aar"
+          chmod +x gradlew
+          ./gradlew --no-daemon --console=plain :lib:assembleRelease -Puvccamera.version="${VERSION}"
+
+          mkdir -p "${GITHUB_WORKSPACE}/app/libs"
+          cp lib/build/outputs/aar/lib-release.aar "${GITHUB_WORKSPACE}/app/libs/${ASSET_NAME}"
+
+          cd "${GITHUB_WORKSPACE}"
+          python3 tools/fetch-uvccamera.py --verify-only --out "app/libs/${ASSET_NAME}"
+          sha256sum "app/libs/${ASSET_NAME}" | awk '{print $1}' > "app/libs/${ASSET_NAME}.sha256"
+          echo "ASSET_NAME=${ASSET_NAME}" >> "$GITHUB_ENV"
+
+      - name: Publish prerelease dependency asset (never replaces Latest APK release)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          UVCCAMERA_VERSION: ${{ inputs.uvccamera_version }}
+        run: |
+          set -euo pipefail
+          NOTES="Prebuilt \`${ASSET_NAME}\` compiled from \`cptskippy/UVCCamera@${UVCCAMERA_VERSION}\` (arm64-v8a, armeabi-v7a, NDK 28.0.13004108, 16 KiB ELF aligned) for PocketKit CI and cloud sandboxes. Marked as prerelease so in-app \`RepositoryUpdater\` (\`/releases/latest\`) is unaffected."
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            gh release upload "${RELEASE_TAG}" "app/libs/${ASSET_NAME}" "app/libs/${ASSET_NAME}.sha256" --clobber
+            gh release edit "${RELEASE_TAG}" --prerelease --latest=false --notes "${NOTES}"
+          else
+            gh release create "${RELEASE_TAG}" "app/libs/${ASSET_NAME}" "app/libs/${ASSET_NAME}.sha256" \
+              --title "Build dependency: ${ASSET_NAME}" \
+              --notes "${NOTES}" \
+              --prerelease \
+              --latest=false
+          fi

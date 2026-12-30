@@ -30,6 +30,8 @@ permissions:
 env:
   LIBBOX_RELEASE_TAG: deps-libbox-1.14.3
   LIBBOX_AAR_PATH: app/libs/libbox-1.14.3.aar
+  UVCCAMERA_RELEASE_TAG: deps-uvccamera-1.0.0
+  UVCCAMERA_AAR_PATH: app/libs/uvccamera-1.0.0.aar
   BATCH_THRESHOLD: '5'
 
 jobs:
@@ -206,6 +208,12 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: python3 tools/fetch-libbox.py --repo "${GITHUB_REPOSITORY}" --tag "${LIBBOX_RELEASE_TAG}"
+
+      - name: Fetch uvccamera AAR from repository dependency release
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 tools/fetch-uvccamera.py --repo "${GITHUB_REPOSITORY}" --tag "${UVCCAMERA_RELEASE_TAG}"
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
