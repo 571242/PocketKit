@@ -54,6 +54,7 @@ import androidx.webkit.ScriptHandler;
 import cn.xianhua.pocketkit.browser.BrowserPrivacy;
 import cn.xianhua.pocketkit.browser.BrowserUrls;
 import cn.xianhua.pocketkit.browser.BrowserVault;
+import cn.xianhua.pocketkit.browser.PrivateBrowserCookieSettler;
 import java.io.ByteArrayInputStream;
 import java.util.ArrayList;
 import java.util.List;
@@ -104,10 +105,12 @@ public final class PrivateBrowserActivity extends Activity {
     private TextView backGlyph, forwardGlyph, actionGlyph, tabCount, menuGlyph, findCount;
     private ProgressBar progress;
     private int ink, muted, surface, accent, base, outline;
-    private boolean busy, leaving, initialized;
+    private boolean busy, leaving, initialized, exitCompleted;
+    private volatile boolean destroyed;
     private int freezeAttempt;
     private boolean capturePending;
     private Object backCallback;
+    private Runnable freezeTimeout, pendingExit, pendingKill;
 
     @Override protected void onCreate(Bundle state) {
         getIntent().putExtra("title", "无痕浏览").putExtra("tool_id", "N02");
@@ -1133,10 +1136,13 @@ public final class PrivateBrowserActivity extends Activity {
         primary.view.stopLoading();
         final int attempt = ++freezeAttempt;
         capturePending = true;
-        handler.postDelayed(() -> {
-            if (capturePending && freezeAttempt == attempt && !leaving)
+        clearFreezeTimeout();
+        freezeTimeout = () -> {
+            freezeTimeout = null;
+            if (capturePending && freezeAttempt == attempt && !leaving && !destroyed)
                 freezeFailed(new IllegalStateException("网页未响应，未冻结；可刷新后重试"));
-        }, 15000);
+        };
+        handler.postDelayed(freezeTimeout, 15000);
         captureStorage(primary.view, raw -> {
             try {
                 if (!capturePending || freezeAttempt != attempt || leaving || primary.view == null) return;
@@ -1205,21 +1211,28 @@ public final class PrivateBrowserActivity extends Activity {
             }
             ServiceWorkerController.getInstance().getServiceWorkerWebSettings().setBlockNetworkLoads(true);
         } catch (RuntimeException ignored) { }
-        workers.execute(() -> {
-            try {
-                CookieManager.getInstance().flush();
-                vault.requestFreeze(frozen);
-                runOnUiThread(this::leave);
-            } catch (Exception ex) { runOnUiThread(() -> freezeFailed(ex)); }
-        });
+        try {
+            workers.execute(() -> {
+                try {
+                    CookieManager.getInstance().flush();
+                    vault.requestFreeze(frozen);
+                    if (!destroyed) handler.post(this::leave);
+                } catch (Exception ex) {
+                    if (!destroyed) handler.post(() -> freezeFailed(ex));
+                }
+            });
+        } catch (java.util.concurrent.RejectedExecutionException ex) {
+            freezeFailed(ex);
+        }
     }
 
     @SuppressLint("SetJavaScriptEnabled")
     private void freezeFailed(Exception ex) {
         capturePending = false;
         busy = false;
+        clearFreezeTimeout();
         hideBusy();
-        if (leaving) return;
+        if (leaving || destroyed || isDestroyed()) return;
         for (Tab tab : tabs) {
             if (tab.view == null) continue;
             tab.view.getSettings().setJavaScriptEnabled(true);
@@ -1260,6 +1273,7 @@ public final class PrivateBrowserActivity extends Activity {
     }
 
     private void showBusy(String text) {
+        if (busyView == null) return;
         TextView label = busyView.findViewById(android.R.id.text1);
         if (label != null) label.setText(text);
         busyView.setVisibility(View.VISIBLE);
@@ -1267,29 +1281,74 @@ public final class PrivateBrowserActivity extends Activity {
 
     private void hideBusy() { if (busyView != null) busyView.setVisibility(View.GONE); }
 
+    private void clearFreezeTimeout() {
+        if (freezeTimeout != null) {
+            handler.removeCallbacks(freezeTimeout);
+            freezeTimeout = null;
+        }
+    }
+
+    private void clearNonKillCallbacks() {
+        clearFreezeTimeout();
+        if (pendingExit != null) {
+            handler.removeCallbacks(pendingExit);
+            pendingExit = null;
+        }
+    }
+
+    private void scheduleProcessKill() {
+        if (pendingKill != null) return;
+        pendingKill = () -> android.os.Process.killProcess(android.os.Process.myPid());
+        handler.postDelayed(pendingKill, 200);
+    }
+
     private void leave() {
-        if (leaving) return;
+        if (leaving || destroyed || isDestroyed()) return;
         leaving = true;
+        capturePending = false;
+        clearNonKillCallbacks();
         hideSheet();
-        hideBusy();
         try { if (initialized) CookieManager.getInstance().flush(); } catch (RuntimeException ignored) { }
         for (Tab tab : new ArrayList<>(tabs)) destroyTab(tab);
         tabs.clear();
-        releaseLease();
         final java.io.File profile = vault == null ? null : vault.profile;
         final Intent back = new Intent(this, BrowserHomeActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP)
                 .putExtra("returning", true);
-        super.finishAndRemoveTask();
-        // CookieManager.flush() only schedules a background commit. Wait bounded for the store to
-        // settle, otherwise freezing right after flush can lose freshly set login cookies.
-        workers.execute(() -> {
-            settledCookies(profile);
-            runOnUiThread(() -> handler.postDelayed(() -> {
-                startActivity(back);
-                android.os.Process.killProcess(android.os.Process.myPid());
-            }, 200));
-        });
+        if (!initialized || profile == null) {
+            completeExit(back);
+            return;
+        }
+        // Keep the vault lease held and stay alive while CookieManager's background commit settles,
+        // otherwise onDestroy interrupts settlement or BrowserHomeActivity archives/wipes prematurely.
+        showBusy(busy ? "正在保存会话…" : "正在退出…");
+        final Runnable finishExit = () -> completeExit(back);
+        pendingExit = finishExit;
+        try {
+            workers.execute(() -> {
+                PrivateBrowserCookieSettler.settle(profile);
+                if (!destroyed) handler.post(finishExit);
+            });
+        } catch (java.util.concurrent.RejectedExecutionException rejected) {
+            completeExit(back);
+        }
+    }
+
+    private void completeExit(Intent back) {
+        pendingExit = null;
+        if (destroyed || isDestroyed()) {
+            releaseLease();
+            return;
+        }
+        exitCompleted = true;
+        hideBusy();
+        releaseLease();
+        try {
+            startActivity(back);
+        } finally {
+            super.finishAndRemoveTask();
+            scheduleProcessKill();
+        }
     }
 
     private void releaseLease() {
@@ -1299,27 +1358,9 @@ public final class PrivateBrowserActivity extends Activity {
         }
     }
 
-    /** @return true when the cookie store stopped changing; false on the bounded timeout. */
-    private static boolean settledCookies(java.io.File profile) {
-        if (profile == null) return true;
-        java.io.File cookies = new java.io.File(profile, "Default/Cookies");
-        long last = -1, stableSince = 0;
-        long deadline = SystemClock.elapsedRealtime() + 3000;
-        while (SystemClock.elapsedRealtime() < deadline) {
-            long now = SystemClock.elapsedRealtime();
-            long stamp = cookies.lastModified();
-            boolean journal = new java.io.File(profile, "Default/Cookies-journal").exists();
-            if (stamp > 0 && stamp == last && !journal) {
-                if (stableSince == 0) stableSince = now;
-                if (now - stableSince >= 200) return true;
-            } else { last = stamp; stableSince = 0; }
-            try { Thread.sleep(100); } catch (InterruptedException stop) { Thread.currentThread().interrupt(); return false; }
-        }
-        return false;
-    }
-
     @Override public void finish() {
-        if (leaving) { super.finish(); return; }
+        if (exitCompleted) { super.finish(); return; }
+        if (leaving) { toast("正在退出，请稍候"); return; }
         if (busy) { toast("正在冻结，请稍候"); return; }
         hideSheet();
         Tab tab = current();
@@ -1376,6 +1417,8 @@ public final class PrivateBrowserActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        destroyed = true;
+        clearNonKillCallbacks();
         if (Build.VERSION.SDK_INT >= 33 && backCallback != null) Api33Back.unregister(this, backCallback);
         for (Tab tab : new ArrayList<>(tabs)) destroyTab(tab);
         tabs.clear();
@@ -1384,7 +1427,7 @@ public final class PrivateBrowserActivity extends Activity {
         // A configuration change also destroys the Activity. Killing then would take the new
         // instance down with it, so only a real finish ends this process.
         if (isFinishing()) {
-            handler.postDelayed(() -> android.os.Process.killProcess(android.os.Process.myPid()), 200);
+            scheduleProcessKill();
         }
         super.onDestroy();
     }
