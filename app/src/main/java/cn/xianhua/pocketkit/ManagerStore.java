@@ -618,6 +618,10 @@ public final class ManagerStore {
     }
 
     public void rename(Node n, String name) throws Exception {
+        rename(n, name, true);
+    }
+
+    public void rename(Node n, String name, boolean checkSiblings) throws Exception {
         ManagerAlgorithms.safeName(name);
         if (n.archive != null) {
             if (!n.archiveWritable || n.archiveLibarchive) {
@@ -627,7 +631,7 @@ public final class ManagerStore {
             n.name = name;
             return;
         }
-        if (n.parent != null) {
+        if (checkSiblings && n.parent != null) {
             for (Node sibling : list(n.parent)) {
                 if (sibling.name.equals(name)) throw new IOException("同名项目已存在：" + name);
             }

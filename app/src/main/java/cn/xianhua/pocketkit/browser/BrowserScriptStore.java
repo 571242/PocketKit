@@ -151,6 +151,20 @@ public final class BrowserScriptStore {
         }
     }
 
+    /** Returns true if the process-wide singleton store has been initialized. */
+    static boolean hasActiveInstance() {
+        return instance != null;
+    }
+
+    /**
+     * Flushes pending writes on the process-wide singleton store if initialized.
+     * Safe to call from a background thread before process termination.
+     */
+    static boolean flushActiveInstanceIfPresent(long timeoutMs) {
+        BrowserScriptStore current = instance;
+        return current == null || current.flushPendingWrites(timeoutMs);
+    }
+
     public BrowserScriptStore(Context context) throws IOException {
         this(resolveRoot(context), resolveLegacyRoot(context), ANDROID_FILE_OPS, DEFAULT_FLUSH_DELAY_MS);
     }

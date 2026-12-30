@@ -203,17 +203,9 @@ public final class ScriptBrowserActivity extends Activity {
         root = new FrameLayout(this);
         root.setBackgroundColor(base);
         root.setOnApplyWindowInsetsListener((v, insets) -> {
-            int left, top, right, bottom;
-            if (Build.VERSION.SDK_INT >= 30) {
-                android.graphics.Insets bars = insets.getInsets(WindowInsets.Type.systemBars());
-                android.graphics.Insets ime = insets.getInsets(WindowInsets.Type.ime());
-                left = bars.left; top = bars.top; right = bars.right; bottom = Math.max(bars.bottom, ime.bottom);
-            } else {
-                left = insets.getSystemWindowInsetLeft(); top = insets.getSystemWindowInsetTop();
-                right = insets.getSystemWindowInsetRight(); bottom = insets.getSystemWindowInsetBottom();
-            }
-            column.setPaddingRelative(left, top, right, bottom);
-            if (sheetHost != null) sheetHost.setPaddingRelative(left, top, right, bottom);
+            WindowInsetsHelper.EdgeInsets edge = WindowInsetsHelper.edgeInsets(insets, true);
+            column.setPadding(edge.left, edge.top, edge.right, edge.bottom);
+            if (sheetHost != null) sheetHost.setPadding(edge.left, edge.top, edge.right, edge.bottom);
             return insets;
         });
         if (Build.VERSION.SDK_INT >= 30) getWindow().setDecorFitsSystemWindows(false);
@@ -246,11 +238,7 @@ public final class ScriptBrowserActivity extends Activity {
 
         setContentView(root);
         if (Build.VERSION.SDK_INT >= 30) {
-            android.view.WindowInsetsController controller = getWindow().getInsetsController();
-            if (controller != null) {
-                controller.setSystemBarsAppearance(dark ? 0 : android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS,
-                        android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS);
-            }
+            WindowInsetsHelper.applySystemBarAppearance(getWindow().getInsetsController(), !dark);
         }
         root.requestApplyInsets();
     }
@@ -1488,18 +1476,9 @@ public final class ScriptBrowserActivity extends Activity {
             BrowserProcessLock.uiClosed();
         }
         if (scriptBridge != null) scriptBridge.shutdown();
-        if (isFinishing() && BrowserProcessLock.isIdle()) {
-            final BrowserScriptStore currentStore = store;
-            new Thread(() -> {
-                if (currentStore != null) {
-                    currentStore.flushPendingWrites(1500L);
-                }
-                handler.postDelayed(() -> {
-                    if (BrowserProcessLock.isIdle()) {
-                        android.os.Process.killProcess(android.os.Process.myPid());
-                    }
-                }, 400);
-            }, "script-browser-shutdown").start();
+        handler.removeCallbacksAndMessages(null);
+        if (isFinishing()) {
+            BrowserProcessLock.requestIdleShutdown(this);
         }
         super.onDestroy();
     }

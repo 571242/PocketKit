@@ -102,6 +102,7 @@ public final class TicketTapService extends AccessibilityService {
         instance = this;
         android.accessibilityservice.AccessibilityServiceInfo info=getServiceInfo();
         if(info!=null){info.flags|=android.accessibilityservice.AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS|android.accessibilityservice.AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS;info.eventTypes|=AccessibilityEvent.TYPE_WINDOWS_CHANGED|AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED|AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED;setServiceInfo(info);}
+        if (adSkip != null) adSkip.close();
         adSkip = new AdSkipController(this);
         AutomationRuntime.attach(this);
         lastStatus = "自动化服务已连接";
@@ -137,7 +138,7 @@ public final class TicketTapService extends AccessibilityService {
     @Override public void onDestroy() {
         AutomationRuntime.stop("无障碍服务已关闭");
         AutomationRuntime.detach(this);
-        if (adSkip != null) adSkip.suspend();
+        if (adSkip != null) adSkip.close();
         adSkip = null;
         if (instance == this) instance = null;
         handler.removeCallbacksAndMessages(null);
