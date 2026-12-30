@@ -26,7 +26,8 @@
   li > p { margin: .15em 0; }
   blockquote { margin: .8em 0; padding: .1em 0 .1em .9em; border-left: 3px solid {{ACCENT}}; color: {{MUTED}}; }
   hr { border: 0; border-top: 1px solid {{RULE}}; margin: 1.6em 0; }
-  a { color: {{ACCENT}}; text-decoration: none; border-bottom: 1px solid {{RULE}}; }
+  a { color: {{ACCENT}}; text-decoration: underline; text-decoration-color: currentColor; text-underline-offset: 0.16em; text-decoration-thickness: 1.5px; }
+  a:focus-visible { outline: 2px solid {{ACCENT}}; outline-offset: 2px; }
   code { font-family: "JetBrains Mono", "Roboto Mono", Menlo, Consolas, monospace; font-size: .92em;
          background: {{CODE_BG}}; padding: .12em .34em; border-radius: 4px; }
   pre { font-family: "JetBrains Mono", "Roboto Mono", Menlo, Consolas, monospace; font-size: .88em;
