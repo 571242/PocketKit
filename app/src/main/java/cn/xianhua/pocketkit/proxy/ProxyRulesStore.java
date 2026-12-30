@@ -9,6 +9,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InterruptedIOException;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
@@ -25,6 +26,15 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletionService;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorCompletionService;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -100,6 +110,29 @@ public final class ProxyRulesStore {
             new SrsSpec(ProxyRules.TAG_GEOIP_PRIVATE, "geo/geoip/private.srs", 5),
             new SrsSpec(ProxyRules.TAG_GEOIP_CN, "geo/geoip/cn.srs", 500),
     };
+    private static final int DIRECT_FETCH_POOL_SIZE = Math.min(5, Math.max(3, META_SRS_SPECS.length));
+
+    private static final class ValidatedSrsPayload {
+        final byte[] data;
+        final String sha256;
+        final int entryCount;
+
+        ValidatedSrsPayload(byte[] data, String sha256, int entryCount) {
+            this.data = data;
+            this.sha256 = sha256;
+            this.entryCount = entryCount;
+        }
+    }
+
+    private static final class IndexedSrsPayload {
+        final int index;
+        final ValidatedSrsPayload payload;
+
+        IndexedSrsPayload(int index, ValidatedSrsPayload payload) {
+            this.index = index;
+            this.payload = payload;
+        }
+    }
 
     private static final class NonRetriableIOException extends IOException {
         NonRetriableIOException(String message) {
@@ -120,8 +153,8 @@ public final class ProxyRulesStore {
     }
 
     /** 缓存进程内已通过或未通过 SHA-256 + 结构校验的 .srs 文件指纹（path -> sig/valid），避免重复重解析。 */
-    private static final java.util.concurrent.ConcurrentHashMap<String, CachedVerification> VERIFIED_SRS_CACHE =
-            new java.util.concurrent.ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<String, CachedVerification> VERIFIED_SRS_CACHE =
+            new ConcurrentHashMap<>();
 
     /**
      * 纯 Java 候选规则校验回调（由调用方注入 {@code PocketVpnService.candidateAccepted}），
@@ -216,6 +249,7 @@ public final class ProxyRulesStore {
                 }
             }
         }
+        VERIFIED_SRS_CACHE.remove(path.getPath());
         path.delete();
     }
 
@@ -379,6 +413,8 @@ public final class ProxyRulesStore {
 
     private static void markVerifiedSrs(File file, String expectedSha) {
         if (file == null || !file.isFile() || !ProxyRules.isSha256Hex(expectedSha)) return;
+        long len = file.length();
+        if (len < 4 || len > ProxyRules.MAX_BYTES) return;
         VERIFIED_SRS_CACHE.put(file.getPath(), new CachedVerification(fileSignature(file, expectedSha), true));
     }
 
@@ -414,6 +450,10 @@ public final class ProxyRulesStore {
             return sig.equals(cached.sig) && cached.valid;
         }
         return true;
+    }
+
+    static void clearVerifiedSrsCacheForTest() {
+        VERIFIED_SRS_CACHE.clear();
     }
 
     private Map<String, String> readV2TagMap() {
@@ -735,6 +775,7 @@ public final class ProxyRulesStore {
                     if (!ProxyRules.writeAtomic(stagedTarget, data)) {
                         throw new IOException("V2 分包写入暂存目录失败");
                     }
+                    markVerifiedSrs(stagedTarget, sha);
                     sumEntries += parsed.entryCount();
                 } else {
                     stagedTarget = existing;
@@ -803,6 +844,8 @@ public final class ProxyRulesStore {
             return null;
         }
 
+        ValidatedSrsPayload[] payloads = fetchDirectMetaPayloads(latestCommit);
+
         Map<String, String> tagToSha = new LinkedHashMap<>();
         Map<String, File> stagedFiles = new LinkedHashMap<>();
         File stagingDir = createStagingDir();
@@ -810,31 +853,32 @@ public final class ProxyRulesStore {
         int sumEntries = 0;
 
         try {
-            for (SrsSpec spec : META_SRS_SPECS) {
-                byte[] data = fetchSrsFromMirrors(spec, latestCommit);
-                SrsRuleSet parsed = SrsRuleSet.parse(data);
-                if (parsed.isEmpty() || parsed.entryCount() < spec.minEntries) {
+            for (int i = 0; i < META_SRS_SPECS.length; i++) {
+                SrsSpec spec = META_SRS_SPECS[i];
+                ValidatedSrsPayload payload = payloads[i];
+                if (payload == null || payload.entryCount < spec.minEntries) {
                     throw new IOException("云端规则分包条目异常: " + spec.tag);
                 }
-                sumBytes += data.length;
+                sumBytes += payload.data.length;
                 if (sumBytes > ProxyRules.MAX_BYTES) {
                     throw new IOException("规则总体积超过上限");
                 }
-                sumEntries += parsed.entryCount();
+                sumEntries += payload.entryCount;
                 if (sumEntries > ProxyRules.MAX_ENTRIES) {
                     throw new IOException("规则总条目超过上限");
                 }
 
-                String sha = ProxyRules.sha256Hex(data);
+                String sha = payload.sha256;
                 File existing = srsArtifact(sha);
                 File stagedTarget;
-                if (isVerifiedSrsFast(existing, sha) && existing.length() == data.length) {
+                if (isVerifiedSrsFast(existing, sha) && existing.length() == payload.data.length) {
                     stagedTarget = existing;
                 } else {
                     stagedTarget = new File(stagingDir, sha + ".srs");
-                    if (!ProxyRules.writeAtomic(stagedTarget, data)) {
+                    if (!ProxyRules.writeAtomic(stagedTarget, payload.data)) {
                         throw new IOException("规则文件写入暂存目录失败");
                     }
+                    markVerifiedSrs(stagedTarget, sha);
                 }
                 tagToSha.put(spec.tag, sha);
                 stagedFiles.put(spec.tag, stagedTarget);
@@ -887,7 +931,79 @@ public final class ProxyRulesStore {
         return "";
     }
 
-    private byte[] fetchSrsFromMirrors(SrsSpec spec, String commit) throws IOException {
+    private ValidatedSrsPayload[] fetchDirectMetaPayloads(String latestCommit) throws IOException {
+        ValidatedSrsPayload[] payloads = new ValidatedSrsPayload[META_SRS_SPECS.length];
+        AtomicInteger threadSeq = new AtomicInteger(1);
+        ExecutorService executor = Executors.newFixedThreadPool(DIRECT_FETCH_POOL_SIZE, runnable -> {
+            Thread thread = new Thread(runnable, "pocketkit-srs-fetch-" + threadSeq.getAndIncrement());
+            thread.setDaemon(true);
+            return thread;
+        });
+        CompletionService<IndexedSrsPayload> completionService = new ExecutorCompletionService<>(executor);
+        List<Future<IndexedSrsPayload>> futures = new ArrayList<>(META_SRS_SPECS.length);
+        Set<HttpURLConnection> activeConnections = ConcurrentHashMap.newKeySet();
+        boolean allSucceeded = false;
+        try {
+            for (int i = 0; i < META_SRS_SPECS.length; i++) {
+                final int index = i;
+                final SrsSpec spec = META_SRS_SPECS[i];
+                futures.add(completionService.submit(() ->
+                        new IndexedSrsPayload(index, fetchSrsFromMirrors(spec, latestCommit, activeConnections))));
+            }
+            for (int completed = 0; completed < META_SRS_SPECS.length; completed++) {
+                Future<IndexedSrsPayload> finished = completionService.take();
+                IndexedSrsPayload result = finished.get();
+                payloads[result.index] = result.payload;
+            }
+            allSucceeded = true;
+            return payloads;
+        } catch (ExecutionException error) {
+            Throwable cause = error.getCause();
+            if (cause instanceof IOException) {
+                throw (IOException) cause;
+            }
+            if (cause instanceof RuntimeException) {
+                throw (RuntimeException) cause;
+            }
+            if (cause instanceof Error) {
+                throw (Error) cause;
+            }
+            throw new IOException("云端规则拉取失败", cause);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new InterruptedIOException("云端规则拉取已中断");
+        } finally {
+            if (!allSucceeded) {
+                for (Future<IndexedSrsPayload> future : futures) {
+                    future.cancel(true);
+                }
+                for (HttpURLConnection conn : activeConnections) {
+                    try {
+                        conn.disconnect();
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+            executor.shutdownNow();
+            boolean callerInterrupted = Thread.interrupted();
+            try {
+                executor.awaitTermination(2, TimeUnit.SECONDS);
+            } catch (InterruptedException ignored) {
+                callerInterrupted = true;
+            } finally {
+                if (callerInterrupted) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        }
+    }
+
+    private ValidatedSrsPayload fetchSrsFromMirrors(SrsSpec spec, String commit) throws IOException {
+        return fetchSrsFromMirrors(spec, commit, null);
+    }
+
+    private ValidatedSrsPayload fetchSrsFromMirrors(
+            SrsSpec spec, String commit, Set<HttpURLConnection> activeConnections) throws IOException {
         String[] candidates = commit.isEmpty()
                 ? new String[]{
                         "https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@sing/" + spec.relPath,
@@ -900,14 +1016,23 @@ public final class ProxyRulesStore {
                 };
         IOException lastError = null;
         for (String url : candidates) {
+            if (Thread.currentThread().isInterrupted()) {
+                throw new InterruptedIOException("云端规则拉取已取消");
+            }
             try {
-                byte[] data = fetchTrustedMeta(url);
+                byte[] data = fetchTrustedMeta(url, activeConnections);
                 SrsRuleSet parsed = SrsRuleSet.parse(data);
                 if (!parsed.isEmpty() && parsed.entryCount() >= spec.minEntries) {
-                    return data;
+                    String sha = ProxyRules.sha256Hex(data);
+                    return new ValidatedSrsPayload(data, sha, parsed.entryCount());
                 }
                 lastError = new IOException("规则分包内容不完整");
+            } catch (InterruptedIOException cancelled) {
+                throw cancelled;
             } catch (IOException error) {
+                if (Thread.currentThread().isInterrupted()) {
+                    throw new InterruptedIOException("云端规则拉取已取消");
+                }
                 lastError = error;
             }
         }
@@ -980,26 +1105,45 @@ public final class ProxyRulesStore {
     }
 
     private byte[] fetchTrustedMeta(String targetUrl) throws IOException {
+        return fetchTrustedMeta(targetUrl, null);
+    }
+
+    private byte[] fetchTrustedMeta(String targetUrl, Set<HttpURLConnection> activeConnections) throws IOException {
         URL parsed = parseUrl(targetUrl, "规则源地址");
         if (!"https".equals(parsed.getProtocol()) || parsed.getUserInfo() != null
                 || !isTrustedMetaHost(parsed.getHost())) {
             throw new NonRetriableIOException("不受信任的规则源地址");
         }
         try {
-            return fetchTrusted(targetUrl, true);
+            return fetchTrusted(targetUrl, true, activeConnections);
         } catch (NonRetriableIOException fatal) {
             throw fatal;
+        } catch (InterruptedIOException cancelled) {
+            throw cancelled;
         } catch (IOException transientFailure) {
-            return fetchTrusted(targetUrl, false);
+            if (Thread.currentThread().isInterrupted()) {
+                throw new InterruptedIOException("云端规则拉取已取消");
+            }
+            return fetchTrusted(targetUrl, false, activeConnections);
         }
     }
 
-    private byte[] fetchTrusted(String start, boolean physicalFirst) throws IOException {
+    private byte[] fetchTrusted(
+            String start, boolean physicalFirst, Set<HttpURLConnection> activeConnections) throws IOException {
         String current = start;
         for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
+            if (Thread.currentThread().isInterrupted()) {
+                throw new InterruptedIOException("云端规则拉取已取消");
+            }
             HttpURLConnection conn = null;
             try {
                 conn = openConnection(new URL(current), physicalFirst);
+                if (activeConnections != null) {
+                    activeConnections.add(conn);
+                    if (Thread.currentThread().isInterrupted()) {
+                        throw new InterruptedIOException("云端规则拉取已取消");
+                    }
+                }
                 conn.setInstanceFollowRedirects(false);
                 conn.setRequestProperty("User-Agent", "PocketKit-Rules/2");
                 conn.setRequestProperty("Accept", "*/*");
@@ -1025,7 +1169,12 @@ public final class ProxyRulesStore {
                 }
                 return readBounded(conn);
             } finally {
-                if (conn != null) conn.disconnect();
+                if (conn != null) {
+                    if (activeConnections != null) {
+                        activeConnections.remove(conn);
+                    }
+                    conn.disconnect();
+                }
             }
         }
         throw new NonRetriableIOException("跳转次数超过 " + MAX_REDIRECTS);
@@ -1111,6 +1260,9 @@ public final class ProxyRulesStore {
             byte[] buffer = new byte[16384];
             int read;
             while ((read = in.read(buffer)) != -1) {
+                if (Thread.currentThread().isInterrupted()) {
+                    throw new InterruptedIOException("云端规则拉取已取消");
+                }
                 if (out.size() + read > ProxyRules.MAX_BYTES) {
                     throw new NonRetriableIOException("规则体积超过上限");
                 }
@@ -1171,7 +1323,7 @@ public final class ProxyRulesStore {
             for (String tag : ProxyRules.CORE_TAGS) {
                 String sha = pending.tagToSha256.get(tag);
                 File f = pending.files.get(tag);
-                if (!ProxyRules.verifySrsFile(f, sha)) {
+                if (!isVerifiedSrsFast(f, sha)) {
                     return false;
                 }
             }
@@ -1192,8 +1344,9 @@ public final class ProxyRulesStore {
                 }
                 if (!staged.equals(dest)) {
                     boolean existedBefore = dest.exists();
-                    if (!isVerifiedSrsFast(dest, sha) || dest.length() != staged.length()) {
-                        if (!promoteStagedFile(staged, dest) || !ProxyRules.verifySrsFile(dest, sha)) {
+                    long stagedLen = staged.length();
+                    if (!isVerifiedSrsFast(dest, sha) || dest.length() != stagedLen) {
+                        if (!promoteStagedFile(staged, dest) || !dest.isFile() || dest.length() != stagedLen) {
                             if (!existedBefore) {
                                 dest.delete();
                                 VERIFIED_SRS_CACHE.remove(dest.getPath());
@@ -1201,6 +1354,7 @@ public final class ProxyRulesStore {
                             cleanupPromotedFiles(newlyPromoted);
                             return false;
                         }
+                        VERIFIED_SRS_CACHE.remove(staged.getPath());
                         if (!existedBefore) {
                             newlyPromoted.add(dest);
                         }
@@ -1376,21 +1530,21 @@ public final class ProxyRulesStore {
      */
     public int downloadAdsRuleSet(CandidateValidator validator) throws IOException {
         String commit = resolveLatestMetaSingCommit();
-        byte[] data = fetchSrsFromMirrors(ADS_SRS_SPEC, commit);
-        if (data.length > MAX_ADS_SRS_BYTES) {
+        ValidatedSrsPayload payload = fetchSrsFromMirrors(ADS_SRS_SPEC, commit);
+        if (payload.data.length > MAX_ADS_SRS_BYTES) {
             throw new IOException("增强规则包体积超过 4 MiB 上限，已跳过");
         }
-        SrsRuleSet parsed = SrsRuleSet.parse(data);
-        if (parsed.isEmpty() || parsed.entryCount() < ADS_SRS_SPEC.minEntries) {
+        if (payload.entryCount < ADS_SRS_SPEC.minEntries) {
             throw new IOException("增强规则包条目异常");
         }
-        String sha = ProxyRules.sha256Hex(data);
+        String sha = payload.sha256;
         File stagingDir = createStagingDir();
         try {
             File staged = new File(stagingDir, sha + ".srs");
-            if (!ProxyRules.writeAtomic(staged, data)) {
+            if (!ProxyRules.writeAtomic(staged, payload.data)) {
                 throw new IOException("增强规则暂存文件写入失败");
             }
+            markVerifiedSrs(staged, sha);
             if (validator != null) {
                 ProxyRules activeRules = load();
                 ProxyRules.DnsFilterOptions candidateFilter = new ProxyRules.DnsFilterOptions(
@@ -1404,14 +1558,15 @@ public final class ProxyRulesStore {
             File target = srsArtifact(sha);
             boolean existedBefore = target.exists();
             boolean promotedNew = false;
-            if (!isVerifiedSrsFast(target, sha) || target.length() != data.length) {
-                if (!promoteStagedFile(staged, target) || !ProxyRules.verifySrsFile(target, sha)) {
+            if (!isVerifiedSrsFast(target, sha) || target.length() != payload.data.length) {
+                if (!promoteStagedFile(staged, target) || !target.isFile() || target.length() != payload.data.length) {
                     if (!existedBefore) {
                         target.delete();
                         VERIFIED_SRS_CACHE.remove(target.getPath());
                     }
                     throw new IOException("增强规则文件写入失败");
                 }
+                VERIFIED_SRS_CACHE.remove(staged.getPath());
                 promotedNew = !existedBefore;
             }
             SharedPreferences state = prefs();
@@ -1421,9 +1576,9 @@ public final class ProxyRulesStore {
             long prevBytes = state.getLong(KEY_DNS_ADS_BYTES, Long.MIN_VALUE);
             boolean saved = state.edit()
                     .putString(KEY_DNS_ADS_SHA, sha)
-                    .putInt(KEY_DNS_ADS_ENTRIES, parsed.entryCount())
+                    .putInt(KEY_DNS_ADS_ENTRIES, payload.entryCount)
                     .putLong(KEY_DNS_ADS_UPDATED_AT, System.currentTimeMillis())
-                    .putLong(KEY_DNS_ADS_BYTES, data.length)
+                    .putLong(KEY_DNS_ADS_BYTES, payload.data.length)
                     .commit();
             if (!saved) {
                 SharedPreferences.Editor rollback = state.edit();
@@ -1442,7 +1597,7 @@ public final class ProxyRulesStore {
             if (prevSha != null && ProxyRules.isSha256Hex(prevSha) && !prevSha.equals(sha)) {
                 pruneSrsArtifacts(readV2TagMap(), Collections.emptyMap());
             }
-            return parsed.entryCount();
+            return payload.entryCount;
         } finally {
             deleteRecursively(stagingDir);
         }
