@@ -25,6 +25,7 @@ import android.widget.Toast;
 
 import java.util.Locale;
 
+import cn.xianhua.pocketkit.PredictiveBackBridge;
 import cn.xianhua.pocketkit.ToolUi;
 
 /**
@@ -137,6 +138,14 @@ public final class MtTheme {
      * 创建全屏无边框沉浸式 Dialog，统一处理状态栏、导航栏与软键盘避让，并在关闭时释放后台资源。
      */
     public Dialog createFullscreenDialog(Activity host, View root, Runnable onRelease) {
+        return createFullscreenDialog(host, root, onRelease, null);
+    }
+
+    /**
+     * 创建全屏无边框沉浸式 Dialog，支持通过统一返回桥接在 API 33+ 与 API 26–32 上拦截系统返回。
+     */
+    public Dialog createFullscreenDialog(Activity host, View root, Runnable onRelease,
+                                         PredictiveBackBridge.BackInterceptor onBack) {
         int style = dark
                 ? android.R.style.Theme_Material_NoActionBar
                 : android.R.style.Theme_Material_Light_NoActionBar;
@@ -185,8 +194,14 @@ public final class MtTheme {
                 }
             }
         }
-        if (onRelease != null) {
-            dialog.setOnDismissListener(d -> onRelease.run());
+        PredictiveBackBridge.Handle backHandle = PredictiveBackBridge.attachDialog(dialog, onBack);
+        if (onRelease != null || onBack != null) {
+            dialog.setOnDismissListener(d -> {
+                backHandle.unregister();
+                if (onRelease != null) {
+                    onRelease.run();
+                }
+            });
         }
         root.requestApplyInsets();
         return dialog;
