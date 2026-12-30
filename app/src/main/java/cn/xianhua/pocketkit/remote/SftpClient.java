@@ -7,6 +7,8 @@ import com.jcraft.jsch.Session;
 import com.jcraft.jsch.SftpATTRS;
 import com.jcraft.jsch.SftpException;
 
+import java.io.File;
+import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -104,11 +106,21 @@ public final class SftpClient implements RemoteClient {
         }
     }
 
-    @Override public OutputStream create(String path) throws IOException {
-        try {
-            return channel.put(resolve(path));
-        } catch (SftpException e) {
-            throw new IOException(failure("上传", path, e), e);
+    @Override public void upload(String path, File source) throws IOException {
+        if (source == null || !source.isFile()) {
+            throw new IOException("无法读取本地文件");
+        }
+        try (InputStream in = new FileInputStream(source)) {
+            OutputStream out;
+            try {
+                out = channel.put(resolve(path));
+            } catch (SftpException e) {
+                throw new IOException(failure("上传", path, e), e);
+            }
+            try (OutputStream sink = out) {
+                RemoteClients.copy(in, sink);
+                sink.flush();
+            }
         }
     }
 
