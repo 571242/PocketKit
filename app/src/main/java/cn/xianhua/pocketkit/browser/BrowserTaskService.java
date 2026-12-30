@@ -15,7 +15,6 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
-import android.os.SystemClock;
 import android.webkit.ConsoleMessage;
 import android.webkit.CookieManager;
 import android.webkit.GeolocationPermissions;
@@ -34,14 +33,11 @@ import android.webkit.WebViewClient;
 import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
 import java.io.ByteArrayInputStream;
-import java.io.File;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -64,7 +60,6 @@ public final class BrowserTaskService extends Service {
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Map<String, TaskRunner> runners = new LinkedHashMap<>();
-    private final ExecutorService workers = Executors.newSingleThreadExecutor();
 
     private BrowserScriptStore store;
     private BrowserScriptBridge bridge;
@@ -100,6 +95,7 @@ public final class BrowserTaskService extends Service {
 
     @Override public void onCreate() {
         super.onCreate();
+        BrowserProcessLock.cancelPendingShutdown();
         createChannel();
         try {
             BrowserProcessLock.ensureWebViewProfile();
@@ -338,39 +334,10 @@ public final class BrowserTaskService extends Service {
             store.writeRuntimeState(false, new ArrayList<>(), totalExecutions, "已停止");
         }
         if (bridge != null) bridge.shutdown();
+        handler.removeCallbacksAndMessages(null);
         try { CookieManager.getInstance().flush(); } catch (Exception ignored) { }
-
-        if (BrowserProcessLock.isIdle()) {
-            final File profile = new File(getApplicationInfo().dataDir, "app_webview_" + BrowserProcessLock.SCRIPT_PROFILE_SUFFIX);
-            workers.execute(() -> {
-                settledCookies(profile);
-                handler.post(() -> {
-                    if (BrowserProcessLock.isIdle()) {
-                        android.os.Process.killProcess(android.os.Process.myPid());
-                    }
-                });
-            });
-        } else {
-            workers.shutdownNow();
-        }
+        BrowserProcessLock.requestIdleShutdown(this);
         super.onDestroy();
-    }
-
-    private static void settledCookies(File profile) {
-        if (profile == null || !profile.isDirectory()) return;
-        File cookies = new File(profile, "Default/Cookies");
-        long last = -1, stableSince = 0;
-        long deadline = SystemClock.elapsedRealtime() + 1200;
-        while (SystemClock.elapsedRealtime() < deadline) {
-            long now = SystemClock.elapsedRealtime();
-            long stamp = cookies.lastModified();
-            boolean journal = new File(profile, "Default/Cookies-journal").exists();
-            if (stamp > 0 && stamp == last && !journal) {
-                if (stableSince == 0) stableSince = now;
-                if (now - stableSince >= 200) return;
-            } else { last = stamp; stableSince = 0; }
-            try { Thread.sleep(100); } catch (InterruptedException stop) { Thread.currentThread().interrupt(); return; }
-        }
     }
 
     @Override public IBinder onBind(Intent intent) { return null; }
@@ -442,6 +409,13 @@ public final class BrowserTaskService extends Service {
             scheduleNext();
         };
 
+        private final Runnable renderRecovery = () -> {
+            if (disposed) return;
+            view = createWebView();
+            bootstrapped = false;
+            loadTarget();
+        };
+
         TaskRunner(BrowserTask task) {
             this.task = task;
             this.view = createWebView();
@@ -458,6 +432,7 @@ public final class BrowserTaskService extends Service {
         void reloadNow() {
             if (disposed) return;
             handler.removeCallbacks(scheduledCycle);
+            handler.removeCallbacks(renderRecovery);
             bootstrapped = false;
             loadTarget();
         }
@@ -608,15 +583,13 @@ public final class BrowserTaskService extends Service {
                 }
                 @Override public boolean onRenderProcessGone(WebView v, RenderProcessGoneDetail detail) {
                     if (disposed || v != view) return true;
+                    awaitingFinish = false;
+                    handler.removeCallbacks(scheduledCycle);
+                    handler.removeCallbacks(loadTimeout);
+                    handler.removeCallbacks(renderRecovery);
                     store.appendLog("后台:" + task.name, "ERR", "网页渲染进程重启，5秒后恢复");
                     destroyWebViewOnly();
-                    handler.postDelayed(() -> {
-                        if (!disposed) {
-                            view = createWebView();
-                            bootstrapped = false;
-                            loadTarget();
-                        }
-                    }, 5000L);
+                    handler.postDelayed(renderRecovery, 5000L);
                     return true;
                 }
             });
@@ -669,6 +642,7 @@ public final class BrowserTaskService extends Service {
             awaitingFinish = false;
             handler.removeCallbacks(scheduledCycle);
             handler.removeCallbacks(loadTimeout);
+            handler.removeCallbacks(renderRecovery);
             destroyWebViewOnly();
         }
     }

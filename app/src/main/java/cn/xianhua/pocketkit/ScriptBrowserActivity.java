@@ -1474,12 +1474,9 @@ public final class ScriptBrowserActivity extends Activity {
             BrowserProcessLock.uiClosed();
         }
         if (scriptBridge != null) scriptBridge.shutdown();
-        if (isFinishing() && BrowserProcessLock.isIdle()) {
-            handler.postDelayed(() -> {
-                if (BrowserProcessLock.isIdle()) {
-                    android.os.Process.killProcess(android.os.Process.myPid());
-                }
-            }, 400);
+        handler.removeCallbacksAndMessages(null);
+        if (isFinishing()) {
+            BrowserProcessLock.requestIdleShutdown(this);
         }
         super.onDestroy();
     }
