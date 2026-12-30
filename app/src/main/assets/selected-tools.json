@@ -859,5 +859,14 @@
     "enhancements": [
       "红章/黑字去阴影/指定色/边缘泛洪去背通用透明抠图、手写签名板、本地图章库与 PDF/图片正片叠底盖章"
     ]
+  },
+  {
+    "id": "D04",
+    "name": "USB 便携显示屏",
+    "category": "设备测量",
+    "module": "UvcMonitorActivity",
+    "enhancements": [
+      "横屏沉浸全屏 TextureView、自适应/铺满/16:9 缩放与旋转镜像、4 秒自动隐藏悬浮控制条、UAC 声音透传静音及一键相册截屏"
+    ]
   }
 ]
