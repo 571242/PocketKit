@@ -51,8 +51,9 @@ def main():
                 if 'classes.jar' not in archive.namelist(): continue
                 jar = work / f'dependency-{i}.jar'; jar.write_bytes(archive.read('classes.jar')); cp.append(str(jar))
         else: cp.append(str(path))
-    subprocess.run([str(jdk/'bin/javac.exe'), '-encoding', 'UTF-8', '-d', str(classes), str(java)], check=True)
-    subprocess.run([str(jdk/'bin/java.exe'), '-Dfile.encoding=UTF-8', '-cp', ';'.join(cp), 'CompiledCoverageProbe', str(a.catalog), str(raw)], check=True)
+    exe = '.exe' if os.name == 'nt' else ''
+    subprocess.run([str(jdk/f'bin/javac{exe}'), '-encoding', 'UTF-8', '-d', str(classes), str(java)], check=True)
+    subprocess.run([str(jdk/f'bin/java{exe}'), '-Dfile.encoding=UTF-8', '-cp', os.pathsep.join(cp), 'CompiledCoverageProbe', str(a.catalog), str(raw)], check=True)
     catalog = json.loads(a.catalog.read_text(encoding='utf-8'))
     rows = [line.split('\t') for line in raw.read_text(encoding='utf-8').splitlines() if line]
     supported = [row[1] for row in rows if row[0] == 'S']
