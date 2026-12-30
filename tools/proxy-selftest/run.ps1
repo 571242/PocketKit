@@ -107,6 +107,12 @@ if (Test-Path $schema) {
 }
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+# 7. NetworkHandoffCoordinator 纯 Java 弱网切网与 TUN 重绑定自测（零 Android / libbox 依赖）
+& $javac -encoding UTF-8 -nowarn -d $out `
+    "$proxySrc/NetworkHandoffCoordinator.java" "$testSrc/NetworkHandoffSelfTest.java"
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+Invoke-Java $out @('cn.xianhua.pocketkit.proxy.NetworkHandoffSelfTest')
+
 $singboxExe = if ($env:SINGBOX_BIN) { $env:SINGBOX_BIN } else { Join-Path $repairDir "sing-box$exe" }
 if (Test-Path $singboxExe) {
     foreach ($cfg in $jsonFiles) {

@@ -13,6 +13,8 @@ import java.io.InterruptedIOException;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -23,6 +25,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.CompletionService;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
@@ -139,9 +142,28 @@ public final class ProxyRulesStore {
     private static volatile ProxyRules BUILT_IN;
     private static volatile int BUILT_IN_ENTRIES = -1;
     private static volatile int BUILT_IN_PACKAGES = 5;
-    /** 缓存进程内已通过 SHA-256 + 结构校验的不可变 .srs 文件指纹（path -> sha:size:mtime），避免每次启停重解析 14 万条规则。 */
-    private static final ConcurrentHashMap<String, String> VERIFIED_SRS_CACHE =
+    private static final class CachedVerification {
+        final String sig;
+        final boolean valid;
+
+        CachedVerification(String sig, boolean valid) {
+            this.sig = sig;
+            this.valid = valid;
+        }
+    }
+
+    /** 缓存进程内已通过或未通过 SHA-256 + 结构校验的 .srs 文件指纹（path -> sig/valid），避免重复重解析。 */
+    private static final ConcurrentHashMap<String, CachedVerification> VERIFIED_SRS_CACHE =
             new ConcurrentHashMap<>();
+
+    /**
+     * 纯 Java 候选规则校验回调（由调用方注入 {@code PocketVpnService.candidateAccepted}），
+     * 保持 {@link ProxyRulesStore} 不引入 Android UI 或 {@code libbox} 依赖。
+     */
+    @FunctionalInterface
+    public interface CandidateValidator {
+        boolean accept(ProxyRules rules, ProxyRules.DnsFilterOptions dnsFilter);
+    }
 
     /** 旧版 V1 候选结构（兼容既有测试）。 */
     public static final class Pending {
@@ -166,10 +188,11 @@ public final class ProxyRulesStore {
         public final int totalEntries;
         public final long totalBytes;
         public final ProxyRules rules;
+        final File stagingDir;
 
         PendingSrsBundle(String version, String sourceCommit, String sourceSummary,
                          Map<String, String> tagToSha256, Map<String, File> files,
-                         int totalEntries, long totalBytes, ProxyRules rules) {
+                         int totalEntries, long totalBytes, ProxyRules rules, File stagingDir) {
             this.version = version;
             this.sourceCommit = sourceCommit;
             this.sourceSummary = sourceSummary;
@@ -178,6 +201,7 @@ public final class ProxyRulesStore {
             this.totalEntries = totalEntries;
             this.totalBytes = totalBytes;
             this.rules = rules;
+            this.stagingDir = stagingDir;
         }
     }
 
@@ -207,6 +231,52 @@ public final class ProxyRulesStore {
         return new File(srsStoreDir(), sha256 + ".srs");
     }
 
+    private File createStagingDir() throws IOException {
+        File dir = new File(srsStoreDir(), ".staging-" + UUID.randomUUID().toString());
+        if (!dir.mkdirs()) {
+            throw new IOException("无法创建规则暂存目录");
+        }
+        return dir;
+    }
+
+    private static void deleteRecursively(File path) {
+        if (path == null || !path.exists()) return;
+        if (path.isDirectory()) {
+            File[] children = path.listFiles();
+            if (children != null) {
+                for (File child : children) {
+                    deleteRecursively(child);
+                }
+            }
+        }
+        VERIFIED_SRS_CACHE.remove(path.getPath());
+        path.delete();
+    }
+
+    private static boolean promoteStagedFile(File staged, File target) {
+        if (staged == null || target == null || !staged.isFile()) return false;
+        File parent = target.getParentFile();
+        if (parent != null && !parent.isDirectory() && !parent.mkdirs()) return false;
+        try {
+            Files.move(staged.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING);
+            return target.isFile();
+        } catch (IOException moveError) {
+            try {
+                byte[] bytes = Files.readAllBytes(staged.toPath());
+                return ProxyRules.writeAtomic(target, bytes);
+            } catch (IOException readError) {
+                return false;
+            }
+        }
+    }
+
+    /** 释放未提交或校验未通过的暂存规则目录，确保不遗留孤立 .srs 文件。 */
+    public void discardSrsBundle(PendingSrsBundle pending) {
+        if (pending != null && pending.stagingDir != null) {
+            deleteRecursively(pending.stagingDir);
+        }
+    }
+
     public File file() {
         String sha = getActiveSha256();
         return new File(rulesRootDir(), ProxyRules.isSha256Hex(sha) ? sha + ".json" : "rules.json");
@@ -218,6 +288,28 @@ public final class ProxyRulesStore {
 
     public String getActiveV2Version() {
         return prefs().getString(KEY_V2_VERSION, "");
+    }
+
+    /** 构造规则对象对应的稳定版本指纹，用于检测运行内核与磁盘规则是否一致。 */
+    public static String ruleVersionFingerprint(ProxyRules rules) {
+        if (rules == null) return "";
+        String sha = rules.sha256 == null ? "" : rules.sha256;
+        return (rules.isBuiltIn() ? "builtin:" : "cloud:") + sha;
+    }
+
+    /** 后台线程调用：读取当前磁盘上实际会生效的核心规则版本指纹（含完整性校验）。 */
+    public String getActiveRuleVersionFingerprint() {
+        if (isActiveCloudV2Verified()) {
+            return "cloud:" + getActiveV2Version();
+        }
+        return ruleVersionFingerprint(builtIn());
+    }
+
+    /** 后台线程调用：读取当前已校验生效的广告/追踪增强 .srs 哈希；未启用或损坏时返回空串。 */
+    public String getActiveAdsSha256() {
+        String sha = prefs().getString(KEY_DNS_ADS_SHA, "");
+        if (!ProxyRules.isSha256Hex(sha)) return "";
+        return isVerifiedSrsFast(srsArtifact(sha), sha) ? sha : "";
     }
 
     public boolean hasVerifiedRules(String sha) {
@@ -315,32 +407,49 @@ public final class ProxyRulesStore {
         return ProxyRules.fromSrsFiles(files, version, false, source, entries);
     }
 
+    private static String fileSignature(File file, String expectedSha) {
+        return expectedSha + ":" + file.length() + ":" + file.lastModified();
+    }
+
+    private static void markVerifiedSrs(File file, String expectedSha) {
+        if (file == null || !file.isFile() || !ProxyRules.isSha256Hex(expectedSha)) return;
+        long len = file.length();
+        if (len < 4 || len > ProxyRules.MAX_BYTES) return;
+        VERIFIED_SRS_CACHE.put(file.getPath(), new CachedVerification(fileSignature(file, expectedSha), true));
+    }
+
     private static boolean isVerifiedSrsFast(File file, String expectedSha) {
         if (file == null || !file.isFile() || !ProxyRules.isSha256Hex(expectedSha)) return false;
         long len = file.length();
-        if (len < 4 || len > ProxyRules.MAX_BYTES) return false;
         String key = file.getPath();
-        String sig = srsCacheSignature(expectedSha, len, file.lastModified());
-        if (sig.equals(VERIFIED_SRS_CACHE.get(key))) {
-            return true;
-        }
-        if (!ProxyRules.verifySrsFile(file, expectedSha)) {
-            VERIFIED_SRS_CACHE.remove(key);
+        String sig = expectedSha + ":" + len + ":" + file.lastModified();
+        if (len < 4 || len > ProxyRules.MAX_BYTES) {
+            VERIFIED_SRS_CACHE.put(key, new CachedVerification(sig, false));
             return false;
         }
-        VERIFIED_SRS_CACHE.put(key, sig);
-        return true;
+        CachedVerification cached = VERIFIED_SRS_CACHE.get(key);
+        if (cached != null && sig.equals(cached.sig)) {
+            return cached.valid;
+        }
+        boolean ok = ProxyRules.verifySrsFile(file, expectedSha);
+        VERIFIED_SRS_CACHE.put(key, new CachedVerification(sig, ok));
+        return ok;
     }
 
-    private static void recordVerifiedSrs(File file, String sha256) {
-        if (file == null || !file.isFile() || !ProxyRules.isSha256Hex(sha256)) return;
+    /**
+     * 主线程安全健康检查：不做重文件解析与全量哈希，仅校验文件存在、体积范围以及进程内缓存的校验状态。
+     * 若文件此前已被校验失败，或校验后尺寸/时间戳发生变化（如磁盘截断），立即判定不健康。
+     */
+    private static boolean isCachedSrsHealthy(File file, String expectedSha) {
+        if (file == null || !file.isFile() || !ProxyRules.isSha256Hex(expectedSha)) return false;
         long len = file.length();
-        if (len < 4 || len > ProxyRules.MAX_BYTES) return;
-        VERIFIED_SRS_CACHE.put(file.getPath(), srsCacheSignature(sha256, len, file.lastModified()));
-    }
-
-    private static String srsCacheSignature(String sha256, long len, long lastModified) {
-        return sha256 + ":" + len + ":" + lastModified;
+        if (len < 4 || len > ProxyRules.MAX_BYTES) return false;
+        CachedVerification cached = VERIFIED_SRS_CACHE.get(file.getPath());
+        if (cached != null) {
+            String sig = expectedSha + ":" + len + ":" + file.lastModified();
+            return sig.equals(cached.sig) && cached.valid;
+        }
+        return true;
     }
 
     static void clearVerifiedSrsCacheForTest() {
@@ -617,77 +726,87 @@ public final class ProxyRulesStore {
         URL hub = parseUrl(hubUrl, "更新接口地址");
         Map<String, String> tagToSha = new LinkedHashMap<>();
         Map<String, File> stagedFiles = new LinkedHashMap<>();
+        File stagingDir = null;
         long sumBytes = 0;
         int sumEntries = 0;
 
-        for (int i = 0; i < filesArr.length(); i++) {
-            JSONObject item = filesArr.optJSONObject(i);
-            if (item == null) throw new IOException("V2 规则项为空");
-            String tag = item.optString("tag", "").trim();
-            String sha = item.optString("sha256", "").trim();
-            long declaredBytes = item.optLong("bytes", 0);
-            String url = item.optString("url", "").trim();
-            if (tag.isEmpty() || tagToSha.containsKey(tag)) {
-                throw new IOException("V2 规则标签无效或重复");
-            }
-            if (!ProxyRules.isSha256Hex(sha)) {
-                throw new IOException("V2 分包校验和格式不正确");
-            }
-            if (declaredBytes < 4 || declaredBytes > ProxyRules.MAX_BYTES) {
-                throw new IOException("V2 分包体积声明不合法");
-            }
-            sumBytes += declaredBytes;
-            if (sumBytes > ProxyRules.MAX_BYTES) {
-                throw new IOException("V2 规则总体积超过上限");
-            }
-            String verifiedUrl = sameOriginSrsUrl(hubUrl, url);
-            if (!new URL(verifiedUrl).getPath().equals(SRS_PATH_PREFIX + sha + ".srs")) {
-                throw new IOException("V2 分包路径与校验和不一致");
+        try {
+            for (int i = 0; i < filesArr.length(); i++) {
+                JSONObject item = filesArr.optJSONObject(i);
+                if (item == null) throw new IOException("V2 规则项为空");
+                String tag = item.optString("tag", "").trim();
+                String sha = item.optString("sha256", "").trim();
+                long declaredBytes = item.optLong("bytes", 0);
+                String url = item.optString("url", "").trim();
+                if (tag.isEmpty() || tagToSha.containsKey(tag)) {
+                    throw new IOException("V2 规则标签无效或重复");
+                }
+                if (!ProxyRules.isSha256Hex(sha)) {
+                    throw new IOException("V2 分包校验和格式不正确");
+                }
+                if (declaredBytes < 4 || declaredBytes > ProxyRules.MAX_BYTES) {
+                    throw new IOException("V2 分包体积声明不合法");
+                }
+                sumBytes += declaredBytes;
+                if (sumBytes > ProxyRules.MAX_BYTES) {
+                    throw new IOException("V2 规则总体积超过上限");
+                }
+                String verifiedUrl = sameOriginSrsUrl(hubUrl, url);
+                if (!new URL(verifiedUrl).getPath().equals(SRS_PATH_PREFIX + sha + ".srs")) {
+                    throw new IOException("V2 分包路径与校验和不一致");
+                }
+
+                File existing = srsArtifact(sha);
+                File stagedTarget;
+                if (!isVerifiedSrsFast(existing, sha) || existing.length() != declaredBytes) {
+                    byte[] data = fetchWithFallback(verifiedUrl, hub, "/rules-srs/[0-9a-f]{64}\\.srs");
+                    if (data.length != declaredBytes) {
+                        throw new IOException("V2 分包体积与声明不一致");
+                    }
+                    if (!sha.equals(ProxyRules.sha256Hex(data))) {
+                        throw new IOException("V2 分包 SHA-256 不匹配");
+                    }
+                    SrsRuleSet parsed = SrsRuleSet.parse(data);
+                    if (parsed.isEmpty()) {
+                        throw new IOException("V2 分包内容为空: " + tag);
+                    }
+                    if (stagingDir == null) stagingDir = createStagingDir();
+                    stagedTarget = new File(stagingDir, sha + ".srs");
+                    if (!ProxyRules.writeAtomic(stagedTarget, data)) {
+                        throw new IOException("V2 分包写入暂存目录失败");
+                    }
+                    markVerifiedSrs(stagedTarget, sha);
+                    sumEntries += parsed.entryCount();
+                } else {
+                    stagedTarget = existing;
+                    int declaredEntries = item.optInt("entries", -1);
+                    sumEntries += declaredEntries > 0 ? declaredEntries : SrsRuleSet.parseFile(existing).entryCount();
+                }
+
+                tagToSha.put(tag, sha);
+                stagedFiles.put(tag, stagedTarget);
             }
 
-            File target = srsArtifact(sha);
-            if (!isVerifiedSrsFast(target, sha) || target.length() != declaredBytes) {
-                byte[] data = fetchWithFallback(verifiedUrl, hub, "/rules-srs/[0-9a-f]{64}\\.srs");
-                if (data.length != declaredBytes) {
-                    throw new IOException("V2 分包体积与声明不一致");
+            for (String coreTag : ProxyRules.CORE_TAGS) {
+                if (!stagedFiles.containsKey(coreTag)) {
+                    throw new IOException("V2 规则缺少核心分包: " + coreTag);
                 }
-                if (!sha.equals(ProxyRules.sha256Hex(data))) {
-                    throw new IOException("V2 分包 SHA-256 不匹配");
-                }
-                SrsRuleSet parsed = SrsRuleSet.parse(data);
-                if (parsed.isEmpty()) {
-                    throw new IOException("V2 分包内容为空: " + tag);
-                }
-                if (!ProxyRules.writeAtomic(target, data)) {
-                    throw new IOException("V2 分包写入磁盘失败");
-                }
-                recordVerifiedSrs(target, sha);
-                sumEntries += parsed.entryCount();
-            } else {
-                int declaredEntries = item.optInt("entries", -1);
-                sumEntries += declaredEntries > 0 ? declaredEntries : SrsRuleSet.parseFile(target).entryCount();
             }
 
-            tagToSha.put(tag, sha);
-            stagedFiles.put(tag, target);
+            int finalEntries = payload.optInt("rulesV2TotalEntries", sumEntries);
+            if (finalEntries <= 0) finalEntries = sumEntries;
+            String source = payload.optString("rulesV2Source", "MetaCubeX/meta-rules-dat");
+            String commit = payload.optString("rulesV2SourceCommit", "");
+            String summary = source + "@sing"
+                    + (commit.length() >= 7 ? " (" + commit.substring(0, 7) + ")" : "");
+
+            ProxyRules rules = ProxyRules.fromSrsFiles(stagedFiles, effectiveVersion, false, summary, finalEntries);
+            return new PendingSrsBundle(effectiveVersion, commit, summary, tagToSha, stagedFiles,
+                    finalEntries, sumBytes, rules, stagingDir);
+        } catch (IOException | RuntimeException error) {
+            deleteRecursively(stagingDir);
+            throw error;
         }
-
-        for (String coreTag : ProxyRules.CORE_TAGS) {
-            if (!stagedFiles.containsKey(coreTag)) {
-                throw new IOException("V2 规则缺少核心分包: " + coreTag);
-            }
-        }
-
-        int finalEntries = payload.optInt("rulesV2TotalEntries", sumEntries);
-        if (finalEntries <= 0) finalEntries = sumEntries;
-        String source = payload.optString("rulesV2Source", "MetaCubeX/meta-rules-dat");
-        String commit = payload.optString("rulesV2SourceCommit", "");
-        String summary = source + "@sing"
-                + (commit.length() >= 7 ? " (" + commit.substring(0, 7) + ")" : "");
-
-        ProxyRules rules = ProxyRules.fromSrsFiles(stagedFiles, effectiveVersion, false, summary, finalEntries);
-        return new PendingSrsBundle(effectiveVersion, commit, summary, tagToSha, stagedFiles,
-                finalEntries, sumBytes, rules);
     }
 
     /** 获取云端更新清单（同样使用物理网卡优先 + 一次回退通道，避免受故障 TUN 阻断）。 */
@@ -712,12 +831,14 @@ public final class ProxyRulesStore {
      */
     public PendingSrsBundle downloadDirectMetaBundle() throws IOException {
         String latestCommit = resolveLatestMetaSingCommit();
-        boolean cloudReady = isActiveCloudV2Ready();
+        boolean hasCloudPointer = ProxyRules.isSha256Hex(getActiveV2Version());
+        boolean cloudReady = isActiveCloudV2Verified();
+        boolean cloudDamaged = hasCloudPointer && !cloudReady;
         String activeCommit = cloudReady
                 ? prefs().getString(KEY_V2_COMMIT, "")
                 : readBuiltInManifestCommit();
 
-        if (!latestCommit.isEmpty() && latestCommit.equals(activeCommit)
+        if (!cloudDamaged && !latestCommit.isEmpty() && latestCommit.equals(activeCommit)
                 && (cloudReady || builtIn().hasBinaryRuleSets())) {
             recordFailure("");
             return null;
@@ -727,51 +848,62 @@ public final class ProxyRulesStore {
 
         Map<String, String> tagToSha = new LinkedHashMap<>();
         Map<String, File> stagedFiles = new LinkedHashMap<>();
+        File stagingDir = createStagingDir();
         long sumBytes = 0;
         int sumEntries = 0;
 
-        for (int i = 0; i < META_SRS_SPECS.length; i++) {
-            SrsSpec spec = META_SRS_SPECS[i];
-            ValidatedSrsPayload payload = payloads[i];
-            if (payload == null || payload.entryCount < spec.minEntries) {
-                throw new IOException("云端规则分包条目异常: " + spec.tag);
-            }
-            sumBytes += payload.data.length;
-            if (sumBytes > ProxyRules.MAX_BYTES) {
-                throw new IOException("规则总体积超过上限");
-            }
-            sumEntries += payload.entryCount;
-            if (sumEntries > ProxyRules.MAX_ENTRIES) {
-                throw new IOException("规则总条目超过上限");
-            }
-
-            String sha = payload.sha256;
-            File target = srsArtifact(sha);
-            if (!isVerifiedSrsFast(target, sha) || target.length() != payload.data.length) {
-                if (!ProxyRules.writeAtomic(target, payload.data)) {
-                    throw new IOException("规则文件写入磁盘失败");
+        try {
+            for (int i = 0; i < META_SRS_SPECS.length; i++) {
+                SrsSpec spec = META_SRS_SPECS[i];
+                ValidatedSrsPayload payload = payloads[i];
+                if (payload == null || payload.entryCount < spec.minEntries) {
+                    throw new IOException("云端规则分包条目异常: " + spec.tag);
                 }
-                recordVerifiedSrs(target, sha);
-            }
-            tagToSha.put(spec.tag, sha);
-            stagedFiles.put(spec.tag, target);
-        }
+                sumBytes += payload.data.length;
+                if (sumBytes > ProxyRules.MAX_BYTES) {
+                    throw new IOException("规则总体积超过上限");
+                }
+                sumEntries += payload.entryCount;
+                if (sumEntries > ProxyRules.MAX_ENTRIES) {
+                    throw new IOException("规则总条目超过上限");
+                }
 
-        Map<String, String> activeTagShas = cloudReady ? readV2TagMap() : readBuiltInTagShas();
-        if (allTagsMatch(tagToSha, activeTagShas)) {
-            if (cloudReady && !latestCommit.isEmpty()) {
-                prefs().edit().putString(KEY_V2_COMMIT, latestCommit).remove(KEY_UPSTREAM).apply();
+                String sha = payload.sha256;
+                File existing = srsArtifact(sha);
+                File stagedTarget;
+                if (isVerifiedSrsFast(existing, sha) && existing.length() == payload.data.length) {
+                    stagedTarget = existing;
+                } else {
+                    stagedTarget = new File(stagingDir, sha + ".srs");
+                    if (!ProxyRules.writeAtomic(stagedTarget, payload.data)) {
+                        throw new IOException("规则文件写入暂存目录失败");
+                    }
+                    markVerifiedSrs(stagedTarget, sha);
+                }
+                tagToSha.put(spec.tag, sha);
+                stagedFiles.put(spec.tag, stagedTarget);
             }
-            recordFailure("");
-            return null;
-        }
 
-        String version = computeV2Version(tagToSha);
-        String summary = "MetaCubeX/meta-rules-dat@sing"
-                + (latestCommit.length() >= 7 ? " (" + latestCommit.substring(0, 7) + ")" : "");
-        ProxyRules rules = ProxyRules.fromSrsFiles(stagedFiles, version, false, summary, sumEntries);
-        return new PendingSrsBundle(version, latestCommit, summary, tagToSha, stagedFiles,
-                sumEntries, sumBytes, rules);
+            Map<String, String> activeTagShas = cloudReady ? readV2TagMap() : readBuiltInTagShas();
+            if (!cloudDamaged && allTagsMatch(tagToSha, activeTagShas)) {
+                deleteRecursively(stagingDir);
+                if (cloudReady && !latestCommit.isEmpty()) {
+                    prefs().edit().putString(KEY_V2_COMMIT, latestCommit).remove(KEY_UPSTREAM).apply();
+                }
+                recordFailure("");
+                return null;
+            }
+
+            String version = computeV2Version(tagToSha);
+            String summary = "MetaCubeX/meta-rules-dat@sing"
+                    + (latestCommit.length() >= 7 ? " (" + latestCommit.substring(0, 7) + ")" : "");
+            ProxyRules rules = ProxyRules.fromSrsFiles(stagedFiles, version, false, summary, sumEntries);
+            return new PendingSrsBundle(version, latestCommit, summary, tagToSha, stagedFiles,
+                    sumEntries, sumBytes, rules, stagingDir);
+        } catch (IOException | RuntimeException error) {
+            deleteRecursively(stagingDir);
+            throw error;
+        }
     }
 
     private String resolveLatestMetaSingCommit() {
@@ -1174,54 +1306,145 @@ public final class ProxyRulesStore {
 
     /** 原子激活 V2 Mihomo Geo (.srs) 规则包组，并保留上一代 LKG .srs 文件防回退失败。 */
     public boolean commitSrsBundle(PendingSrsBundle pending) {
+        return commitSrsBundle(pending, null);
+    }
+
+    /**
+     * 原子激活 V2 Mihomo Geo (.srs) 规则包组：先校验暂存文件及可选内核回调，再晋升至正式目录并原子落盘偏好，
+     * 任一步骤失败均立即清理暂存目录与新晋升文件并完整回滚所有 V2/旧版偏好键。
+     */
+    public boolean commitSrsBundle(PendingSrsBundle pending, CandidateValidator validator) {
         if (pending == null || !ProxyRules.isSha256Hex(pending.version)
                 || pending.tagToSha256.size() < ProxyRules.CORE_TAGS.size()) {
+            discardSrsBundle(pending);
             return false;
         }
-        for (String tag : ProxyRules.CORE_TAGS) {
-            String sha = pending.tagToSha256.get(tag);
-            File f = pending.files.get(tag);
-            if (!isVerifiedSrsFast(f, sha)) return false;
-        }
+        try {
+            for (String tag : ProxyRules.CORE_TAGS) {
+                String sha = pending.tagToSha256.get(tag);
+                File f = pending.files.get(tag);
+                if (!isVerifiedSrsFast(f, sha)) {
+                    return false;
+                }
+            }
+            if (validator != null && !validator.accept(pending.rules, loadDnsFilterOptions())) {
+                return false;
+            }
 
-        SharedPreferences state = prefs();
-        String prevVersion = state.getString(KEY_V2_VERSION, "");
-        String prevFilesJson = state.getString(KEY_V2_FILES, "");
-        long prevTime = state.getLong(KEY_V2_UPDATED_AT, 0);
-        int prevEntries = state.getInt(KEY_V2_ENTRIES, 0);
-        String prevSource = state.getString(KEY_V2_SOURCE, "");
-        int prevPackages = state.getInt(KEY_V2_PACKAGES, 0);
-        Map<String, String> previousMap = readV2TagMap();
+            List<File> newlyPromoted = new ArrayList<>();
+            Map<String, File> promotedFiles = new LinkedHashMap<>();
+            for (Map.Entry<String, String> entry : pending.tagToSha256.entrySet()) {
+                String tag = entry.getKey();
+                String sha = entry.getValue();
+                File staged = pending.files.get(tag);
+                File dest = srsArtifact(sha);
+                if (staged == null || !ProxyRules.isSha256Hex(sha)) {
+                    cleanupPromotedFiles(newlyPromoted);
+                    return false;
+                }
+                if (!staged.equals(dest)) {
+                    boolean existedBefore = dest.exists();
+                    long stagedLen = staged.length();
+                    if (!isVerifiedSrsFast(dest, sha) || dest.length() != stagedLen) {
+                        if (!promoteStagedFile(staged, dest) || !dest.isFile() || dest.length() != stagedLen) {
+                            if (!existedBefore) {
+                                dest.delete();
+                                VERIFIED_SRS_CACHE.remove(dest.getPath());
+                            }
+                            cleanupPromotedFiles(newlyPromoted);
+                            return false;
+                        }
+                        VERIFIED_SRS_CACHE.remove(staged.getPath());
+                        if (!existedBefore) {
+                            newlyPromoted.add(dest);
+                        }
+                    }
+                }
+                promotedFiles.put(tag, dest);
+            }
 
-        String filesJson = new JSONObject(pending.tagToSha256).toString();
-        boolean saved = state.edit()
-                .putString(KEY_V2_VERSION, pending.version)
-                .putString(KEY_V2_FILES, filesJson)
-                .putLong(KEY_V2_UPDATED_AT, System.currentTimeMillis())
-                .putInt(KEY_V2_ENTRIES, pending.totalEntries)
-                .putString(KEY_V2_SOURCE, pending.sourceSummary)
-                .putInt(KEY_V2_PACKAGES, pending.files.size())
-                .putString(KEY_V2_COMMIT, pending.sourceCommit == null ? "" : pending.sourceCommit)
-                .remove(KEY_UPSTREAM)
-                .remove(KEY_SHA)
-                .remove(KEY_UPDATED_AT)
-                .remove(KEY_ENTRIES)
-                .putString(KEY_ERROR, "")
-                .commit();
-        if (!saved) {
-            state.edit()
-                    .putString(KEY_V2_VERSION, prevVersion)
-                    .putString(KEY_V2_FILES, prevFilesJson)
-                    .putLong(KEY_V2_UPDATED_AT, prevTime)
-                    .putInt(KEY_V2_ENTRIES, prevEntries)
-                    .putString(KEY_V2_SOURCE, prevSource)
-                    .putInt(KEY_V2_PACKAGES, prevPackages)
+            SharedPreferences state = prefs();
+            String prevVersion = state.getString(KEY_V2_VERSION, null);
+            String prevFilesJson = state.getString(KEY_V2_FILES, null);
+            long prevTime = state.getLong(KEY_V2_UPDATED_AT, Long.MIN_VALUE);
+            int prevEntries = state.getInt(KEY_V2_ENTRIES, Integer.MIN_VALUE);
+            String prevSource = state.getString(KEY_V2_SOURCE, null);
+            int prevPackages = state.getInt(KEY_V2_PACKAGES, Integer.MIN_VALUE);
+            String prevCommit = state.getString(KEY_V2_COMMIT, null);
+            String prevUpstream = state.getString(KEY_UPSTREAM, null);
+            String prevSha = state.getString(KEY_SHA, null);
+            long prevLegacyTime = state.getLong(KEY_UPDATED_AT, Long.MIN_VALUE);
+            int prevLegacyEntries = state.getInt(KEY_ENTRIES, Integer.MIN_VALUE);
+            String prevError = state.getString(KEY_ERROR, null);
+            Map<String, String> previousMap = readV2TagMap();
+
+            String filesJson = new JSONObject(pending.tagToSha256).toString();
+            boolean saved = state.edit()
+                    .putString(KEY_V2_VERSION, pending.version)
+                    .putString(KEY_V2_FILES, filesJson)
+                    .putLong(KEY_V2_UPDATED_AT, System.currentTimeMillis())
+                    .putInt(KEY_V2_ENTRIES, pending.totalEntries)
+                    .putString(KEY_V2_SOURCE, pending.sourceSummary)
+                    .putInt(KEY_V2_PACKAGES, pending.files.size())
+                    .putString(KEY_V2_COMMIT, pending.sourceCommit == null ? "" : pending.sourceCommit)
+                    .remove(KEY_UPSTREAM)
+                    .remove(KEY_SHA)
+                    .remove(KEY_UPDATED_AT)
+                    .remove(KEY_ENTRIES)
+                    .putString(KEY_ERROR, "")
                     .commit();
-        } else {
+            if (!saved) {
+                SharedPreferences.Editor rollback = state.edit();
+                restoreString(rollback, KEY_V2_VERSION, prevVersion);
+                restoreString(rollback, KEY_V2_FILES, prevFilesJson);
+                restoreLong(rollback, KEY_V2_UPDATED_AT, prevTime);
+                restoreInt(rollback, KEY_V2_ENTRIES, prevEntries);
+                restoreString(rollback, KEY_V2_SOURCE, prevSource);
+                restoreInt(rollback, KEY_V2_PACKAGES, prevPackages);
+                restoreString(rollback, KEY_V2_COMMIT, prevCommit);
+                restoreString(rollback, KEY_UPSTREAM, prevUpstream);
+                restoreString(rollback, KEY_SHA, prevSha);
+                restoreLong(rollback, KEY_UPDATED_AT, prevLegacyTime);
+                restoreInt(rollback, KEY_ENTRIES, prevLegacyEntries);
+                restoreString(rollback, KEY_ERROR, prevError);
+                rollback.commit();
+                cleanupPromotedFiles(newlyPromoted);
+                return false;
+            }
+            for (Map.Entry<String, File> entry : promotedFiles.entrySet()) {
+                markVerifiedSrs(entry.getValue(), pending.tagToSha256.get(entry.getKey()));
+            }
             pruneSrsArtifacts(pending.tagToSha256, previousMap);
             cleanLegacyJsonArtifacts();
+            return true;
+        } finally {
+            discardSrsBundle(pending);
         }
-        return saved;
+    }
+
+    private static void cleanupPromotedFiles(List<File> files) {
+        if (files == null) return;
+        for (File f : files) {
+            if (f != null) {
+                f.delete();
+                VERIFIED_SRS_CACHE.remove(f.getPath());
+            }
+        }
+    }
+
+    private static void restoreString(SharedPreferences.Editor editor, String key, String value) {
+        if (value == null) editor.remove(key);
+        else editor.putString(key, value);
+    }
+
+    private static void restoreLong(SharedPreferences.Editor editor, String key, long value) {
+        if (value == Long.MIN_VALUE) editor.remove(key);
+        else editor.putLong(key, value);
+    }
+
+    private static void restoreInt(SharedPreferences.Editor editor, String key, int value) {
+        if (value == Integer.MIN_VALUE) editor.remove(key);
+        else editor.putInt(key, value);
     }
 
     private void pruneArtifacts(String active, String previous) {
@@ -1249,8 +1472,8 @@ public final class ProxyRulesStore {
             if (!name.endsWith(".srs")) continue;
             String sha = name.substring(0, name.length() - ".srs".length());
             if (!keep.contains(sha)) {
-                VERIFIED_SRS_CACHE.remove(f.getPath());
                 f.delete();
+                VERIFIED_SRS_CACHE.remove(f.getPath());
             }
         }
     }
@@ -1293,11 +1516,19 @@ public final class ProxyRulesStore {
 
     public boolean hasAdsRuleSet() {
         String sha = prefs().getString(KEY_DNS_ADS_SHA, "");
-        return ProxyRules.isSha256Hex(sha) && srsArtifact(sha).isFile();
+        return ProxyRules.isSha256Hex(sha) && isCachedSrsHealthy(srsArtifact(sha), sha);
     }
 
     /** 按需从已信任的 MetaCubeX/meta-rules-dat@sing 镜像拉取并验签广告/追踪 .srs 增强包。 */
     public int downloadAdsRuleSet() throws IOException {
+        return downloadAdsRuleSet(null);
+    }
+
+    /**
+     * 按需拉取广告/追踪 {@code .srs} 增强包：先落盘至暂存目录，经纯 Java 解析与可选内核校验回调通过后
+     * 再晋升并原子更新偏好；任一步失败均立即清理暂存目录并保留上一版增强包配置。
+     */
+    public int downloadAdsRuleSet(CandidateValidator validator) throws IOException {
         String commit = resolveLatestMetaSingCommit();
         ValidatedSrsPayload payload = fetchSrsFromMirrors(ADS_SRS_SPEC, commit);
         if (payload.data.length > MAX_ADS_SRS_BYTES) {
@@ -1307,25 +1538,69 @@ public final class ProxyRulesStore {
             throw new IOException("增强规则包条目异常");
         }
         String sha = payload.sha256;
-        File target = srsArtifact(sha);
-        if (!isVerifiedSrsFast(target, sha) || target.length() != payload.data.length) {
-            if (!ProxyRules.writeAtomic(target, payload.data)) {
-                throw new IOException("增强规则文件写入失败");
+        File stagingDir = createStagingDir();
+        try {
+            File staged = new File(stagingDir, sha + ".srs");
+            if (!ProxyRules.writeAtomic(staged, payload.data)) {
+                throw new IOException("增强规则暂存文件写入失败");
             }
-            recordVerifiedSrs(target, sha);
+            markVerifiedSrs(staged, sha);
+            if (validator != null) {
+                ProxyRules activeRules = load();
+                ProxyRules.DnsFilterOptions candidateFilter = new ProxyRules.DnsFilterOptions(
+                        true,
+                        ProxyRules.normalizeWhitelist(getDnsFilterWhitelistRaw()),
+                        staged.getAbsolutePath());
+                if (!validator.accept(activeRules, candidateFilter)) {
+                    throw new IOException("增强规则包未通过内核校验，已保留原配置");
+                }
+            }
+            File target = srsArtifact(sha);
+            boolean existedBefore = target.exists();
+            boolean promotedNew = false;
+            if (!isVerifiedSrsFast(target, sha) || target.length() != payload.data.length) {
+                if (!promoteStagedFile(staged, target) || !target.isFile() || target.length() != payload.data.length) {
+                    if (!existedBefore) {
+                        target.delete();
+                        VERIFIED_SRS_CACHE.remove(target.getPath());
+                    }
+                    throw new IOException("增强规则文件写入失败");
+                }
+                VERIFIED_SRS_CACHE.remove(staged.getPath());
+                promotedNew = !existedBefore;
+            }
+            SharedPreferences state = prefs();
+            String prevSha = state.getString(KEY_DNS_ADS_SHA, null);
+            int prevEntries = state.getInt(KEY_DNS_ADS_ENTRIES, Integer.MIN_VALUE);
+            long prevUpdatedAt = state.getLong(KEY_DNS_ADS_UPDATED_AT, Long.MIN_VALUE);
+            long prevBytes = state.getLong(KEY_DNS_ADS_BYTES, Long.MIN_VALUE);
+            boolean saved = state.edit()
+                    .putString(KEY_DNS_ADS_SHA, sha)
+                    .putInt(KEY_DNS_ADS_ENTRIES, payload.entryCount)
+                    .putLong(KEY_DNS_ADS_UPDATED_AT, System.currentTimeMillis())
+                    .putLong(KEY_DNS_ADS_BYTES, payload.data.length)
+                    .commit();
+            if (!saved) {
+                SharedPreferences.Editor rollback = state.edit();
+                restoreString(rollback, KEY_DNS_ADS_SHA, prevSha);
+                restoreInt(rollback, KEY_DNS_ADS_ENTRIES, prevEntries);
+                restoreLong(rollback, KEY_DNS_ADS_UPDATED_AT, prevUpdatedAt);
+                restoreLong(rollback, KEY_DNS_ADS_BYTES, prevBytes);
+                rollback.commit();
+                if (promotedNew) {
+                    target.delete();
+                    VERIFIED_SRS_CACHE.remove(target.getPath());
+                }
+                throw new IOException("增强规则状态保存失败");
+            }
+            markVerifiedSrs(target, sha);
+            if (prevSha != null && ProxyRules.isSha256Hex(prevSha) && !prevSha.equals(sha)) {
+                pruneSrsArtifacts(readV2TagMap(), Collections.emptyMap());
+            }
+            return payload.entryCount;
+        } finally {
+            deleteRecursively(stagingDir);
         }
-        String prevSha = prefs().getString(KEY_DNS_ADS_SHA, "");
-        boolean saved = prefs().edit()
-                .putString(KEY_DNS_ADS_SHA, sha)
-                .putInt(KEY_DNS_ADS_ENTRIES, payload.entryCount)
-                .putLong(KEY_DNS_ADS_UPDATED_AT, System.currentTimeMillis())
-                .putLong(KEY_DNS_ADS_BYTES, payload.data.length)
-                .commit();
-        if (!saved) throw new IOException("增强规则状态保存失败");
-        if (ProxyRules.isSha256Hex(prevSha) && !prevSha.equals(sha)) {
-            pruneSrsArtifacts(readV2TagMap(), Collections.emptyMap());
-        }
-        return payload.entryCount;
     }
 
     public void clearAdsRuleSet() {
@@ -1380,7 +1655,19 @@ public final class ProxyRulesStore {
         if (tagMap.size() < ProxyRules.CORE_TAGS.size()) return false;
         for (String tag : ProxyRules.CORE_TAGS) {
             String sha = tagMap.get(tag);
-            if (!ProxyRules.isSha256Hex(sha) || !srsArtifact(sha).isFile()) return false;
+            if (!ProxyRules.isSha256Hex(sha) || !isCachedSrsHealthy(srsArtifact(sha), sha)) return false;
+        }
+        return true;
+    }
+
+    private boolean isActiveCloudV2Verified() {
+        String v2 = getActiveV2Version();
+        if (!ProxyRules.isSha256Hex(v2)) return false;
+        Map<String, String> tagMap = readV2TagMap();
+        if (tagMap.size() < ProxyRules.CORE_TAGS.size()) return false;
+        for (String tag : ProxyRules.CORE_TAGS) {
+            String sha = tagMap.get(tag);
+            if (!ProxyRules.isSha256Hex(sha) || !isVerifiedSrsFast(srsArtifact(sha), sha)) return false;
         }
         return true;
     }

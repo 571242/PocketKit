@@ -44,16 +44,8 @@ public abstract class BaseToolActivity extends Activity {
         root.setBackgroundColor(base);
         root.setPadding(dp(16), 0, dp(16), 0);
         root.setOnApplyWindowInsetsListener((v, insets) -> {
-            int left, top, right, bottom;
-            if (Build.VERSION.SDK_INT >= 30) {
-                android.graphics.Insets bars = insets.getInsets(WindowInsets.Type.systemBars());
-                android.graphics.Insets ime = insets.getInsets(WindowInsets.Type.ime());
-                left = bars.left; top = bars.top; right = bars.right; bottom = Math.max(bars.bottom, ime.bottom);
-            } else {
-                left = insets.getSystemWindowInsetLeft(); top = insets.getSystemWindowInsetTop();
-                right = insets.getSystemWindowInsetRight(); bottom = insets.getSystemWindowInsetBottom();
-            }
-            v.setPadding(dp(16) + left, top, dp(16) + right, bottom);
+            WindowInsetsHelper.EdgeInsets edge = WindowInsetsHelper.edgeInsets(insets, true);
+            v.setPadding(dp(16) + edge.left, edge.top, dp(16) + edge.right, edge.bottom);
             return insets;
         });
         if (Build.VERSION.SDK_INT >= 30) getWindow().setDecorFitsSystemWindows(false);
@@ -108,9 +100,7 @@ public abstract class BaseToolActivity extends Activity {
         setContentView(root);
         // 必须在 setContentView 创建 DecorView 之后再获取 WindowInsetsController，并在最后请求应用边距
         if (Build.VERSION.SDK_INT >= 30) {
-            android.view.WindowInsetsController controller = getWindow().getInsetsController();
-            if (controller != null) controller.setSystemBarsAppearance(dark ? 0 : android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS,
-                    android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS);
+            WindowInsetsHelper.applySystemBarAppearance(getWindow().getInsetsController(), !dark);
         }
         root.requestApplyInsets();
     }

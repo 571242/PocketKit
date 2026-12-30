@@ -104,7 +104,7 @@
 <div class="wrap">
   <header>
     <h1>局域网互传</h1>
-    <span class="pill" id="link-pill">连接中…</span>
+    <span class="pill" id="link-pill" role="status" aria-live="polite">连接中…</span>
   </header>
 
   <p class="note">
@@ -115,20 +115,20 @@
   <section class="card">
     <h2>传到手机</h2>
     <p class="sub">拖文件到这里，或点下面的按钮。文件直接写进你在手机上选定的接收目录，重名会自动加 (1)，不会覆盖已有文件。</p>
-    <div class="drop" id="drop" tabindex="0" role="button" aria-label="选择或拖入要上传的文件">
+    <div class="drop" id="drop" tabindex="0" role="button">
       <strong>把文件拖到这里</strong>
       <span>或点击选择文件（可多选）</span>
     </div>
     <input type="file" id="picker" multiple class="visually-hidden" aria-hidden="true" tabindex="-1">
     <div id="upload-queue" aria-live="polite"></div>
-    <div class="status" id="upload-status"></div>
+    <div class="status" id="upload-status" role="status" aria-live="polite"></div>
   </section>
 
   <section class="card">
     <h2>手机里的文件</h2>
     <p class="sub">只包含两类：你刚上传到接收目录的，以及手机上明确挑出来共享的。手机上的其他文件一概不在这里。</p>
     <ul class="list" id="files"><li class="empty">正在读取…</li></ul>
-    <div class="status" id="file-status"></div>
+    <div class="status" id="file-status" role="status" aria-live="polite"></div>
   </section>
 
   <section class="card">
@@ -139,7 +139,7 @@
       <button id="send">发送到手机</button>
       <button id="refresh" class="ghost">刷新</button>
     </div>
-    <div class="status" id="text-status"></div>
+    <div class="status" id="text-status" role="status" aria-live="polite"></div>
     <div id="messages" style="margin-top:12px"></div>
   </section>
 
@@ -183,6 +183,12 @@
     return node;
   }
 
+  function setLinkPill(text, cls) {
+    var pill = $("link-pill");
+    if (pill.textContent !== text) { pill.textContent = text; }
+    if (pill.className !== cls) { pill.className = cls; }
+  }
+
   // ---------- 状态轮询 ----------
 
   function render(data) {
@@ -198,8 +204,7 @@
       renderFiles(files);
     }
     renderMessages(messages);
-    $("link-pill").textContent = "已连接";
-    $("link-pill").className = "pill live";
+    setLinkPill("已连接", "pill live");
   }
 
   function renderFiles(files) {
@@ -218,6 +223,7 @@
 
       var get = el("button", "ghost small", "下载");
       get.type = "button";
+      get.setAttribute("aria-label", "下载 " + file.name);
       get.addEventListener("click", function () {
         window.location.href = base + "f/" + encodeURIComponent(file.id);
         setStatus($("file-status"), "开始下载 " + file.name, "good");
@@ -227,6 +233,7 @@
       if (file.uploaded) {
         var del = el("button", "danger small", "删除");
         del.type = "button";
+        del.setAttribute("aria-label", "删除 " + file.name);
         del.addEventListener("click", function () {
           if (!window.confirm("从手机接收目录里删除「" + file.name + "」？")) { return; }
           del.disabled = true;
@@ -276,8 +283,7 @@
       })
       .then(render)
       .catch(function (error) {
-        $("link-pill").textContent = "已断开";
-        $("link-pill").className = "pill";
+        setLinkPill("已断开", "pill");
         setStatus($("upload-status"), error.message + "；手机上的共享可能已经停止。", "bad");
       });
   }

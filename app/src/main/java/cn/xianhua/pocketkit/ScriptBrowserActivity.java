@@ -120,7 +120,7 @@ public final class ScriptBrowserActivity extends Activity {
     private TextView backGlyph, forwardGlyph, actionGlyph, scriptGlyph, tabCount, menuGlyph, findCount;
     private ProgressBar progress;
     private int ink, muted, surface, accent, base, outline;
-    private boolean leaving, resumed, uiCounted;
+    private boolean leaving, resumed, uiCounted, storeInitialized;
     private Object backCallback;
 
     private final Runnable scriptIntervalTick = new Runnable() {
@@ -139,16 +139,22 @@ public final class ScriptBrowserActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 33) backCallback = Api33Back.register(this);
         try {
             BrowserProcessLock.ensureWebViewProfile();
-            store = new BrowserScriptStore(this);
+            store = BrowserScriptStore.getInstance(this);
             scriptBridge = new BrowserScriptBridge(this, store, handler, taskId -> {
                 Tab t = current();
                 if (t != null && t.view != null) t.view.reload();
             });
-            reloadScriptsCache();
             BrowserProcessLock.uiOpened();
             uiCounted = true;
-            restoreTabs();
-            maybeAutoResumeTasks();
+            if (store.isHydrated()) {
+                onStoreReady();
+            } else {
+                store.initializeAsync(() -> handler.post(() -> {
+                    if (!leaving && !isFinishing() && !isDestroyed()) {
+                        onStoreReady();
+                    }
+                }));
+            }
         } catch (Exception | LinkageError ex) {
             startPage.removeAllViews();
             TextView text = new TextView(this);
@@ -160,6 +166,14 @@ public final class ScriptBrowserActivity extends Activity {
             startPage.bringToFront();
             startPage.setVisibility(View.VISIBLE);
         }
+    }
+
+    private void onStoreReady() {
+        if (storeInitialized) return;
+        storeInitialized = true;
+        reloadScriptsCache();
+        restoreTabs();
+        maybeAutoResumeTasks();
     }
 
     private void maybeAutoResumeTasks() {
@@ -189,17 +203,9 @@ public final class ScriptBrowserActivity extends Activity {
         root = new FrameLayout(this);
         root.setBackgroundColor(base);
         root.setOnApplyWindowInsetsListener((v, insets) -> {
-            int left, top, right, bottom;
-            if (Build.VERSION.SDK_INT >= 30) {
-                android.graphics.Insets bars = insets.getInsets(WindowInsets.Type.systemBars());
-                android.graphics.Insets ime = insets.getInsets(WindowInsets.Type.ime());
-                left = bars.left; top = bars.top; right = bars.right; bottom = Math.max(bars.bottom, ime.bottom);
-            } else {
-                left = insets.getSystemWindowInsetLeft(); top = insets.getSystemWindowInsetTop();
-                right = insets.getSystemWindowInsetRight(); bottom = insets.getSystemWindowInsetBottom();
-            }
-            column.setPaddingRelative(left, top, right, bottom);
-            if (sheetHost != null) sheetHost.setPaddingRelative(left, top, right, bottom);
+            WindowInsetsHelper.EdgeInsets edge = WindowInsetsHelper.edgeInsets(insets, true);
+            column.setPadding(edge.left, edge.top, edge.right, edge.bottom);
+            if (sheetHost != null) sheetHost.setPadding(edge.left, edge.top, edge.right, edge.bottom);
             return insets;
         });
         if (Build.VERSION.SDK_INT >= 30) getWindow().setDecorFitsSystemWindows(false);
@@ -232,11 +238,7 @@ public final class ScriptBrowserActivity extends Activity {
 
         setContentView(root);
         if (Build.VERSION.SDK_INT >= 30) {
-            android.view.WindowInsetsController controller = getWindow().getInsetsController();
-            if (controller != null) {
-                controller.setSystemBarsAppearance(dark ? 0 : android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS,
-                        android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS);
-            }
+            WindowInsetsHelper.applySystemBarAppearance(getWindow().getInsetsController(), !dark);
         }
         root.requestApplyInsets();
     }
@@ -578,7 +580,7 @@ public final class ScriptBrowserActivity extends Activity {
     }
 
     private void persistTabs() {
-        if (store == null) return;
+        if (store == null || !storeInitialized) return;
         JSONArray arr = new JSONArray();
         for (Tab t : tabs) {
             if (!BrowserUrls.allowed(t.url)) continue;
@@ -1438,7 +1440,7 @@ public final class ScriptBrowserActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         resumed = true;
-        if (store != null) {
+        if (store != null && storeInitialized) {
             reloadScriptsCache();
             for (Tab t : tabs) attachStartScripts(t);
             Tab cur = current();
@@ -1474,12 +1476,9 @@ public final class ScriptBrowserActivity extends Activity {
             BrowserProcessLock.uiClosed();
         }
         if (scriptBridge != null) scriptBridge.shutdown();
-        if (isFinishing() && BrowserProcessLock.isIdle()) {
-            handler.postDelayed(() -> {
-                if (BrowserProcessLock.isIdle()) {
-                    android.os.Process.killProcess(android.os.Process.myPid());
-                }
-            }, 400);
+        handler.removeCallbacksAndMessages(null);
+        if (isFinishing()) {
+            BrowserProcessLock.requestIdleShutdown(this);
         }
         super.onDestroy();
     }
