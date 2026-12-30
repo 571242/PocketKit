@@ -35,6 +35,8 @@ public final class PocketVpnServiceLifecycleTest {
         test.shutdownWorkerRunsFallbackOnRejectedExecution();
         test.shutdownWorkerRestoresInterruptFlagAndRunsFallback();
         test.onDestroySourceUsesBoundedWaitAndFallbackCleanup();
+        test.shouldReloadForRuleModeDetectsRuleAndAdsChanges();
+        test.switchModeOrReloadAndCandidateAcceptedHonorRuleFingerprintAndDnsFilter();
         System.out.println("PocketVpnServiceLifecycleTest PASS");
     }
 
@@ -263,6 +265,51 @@ public final class PocketVpnServiceLifecycleTest {
         assertTrue("onDestroy must transition ProxyState to DISCONNECTED when serviceEpoch matches",
                 destroyBody.contains("if (serviceEpoch == SERVICE_EPOCH.get())")
                         && destroyBody.contains("ProxyState.get().setStatus(ProxyState.Status.DISCONNECTED);"));
+    }
+
+    @Test
+    public void shouldReloadForRuleModeDetectsRuleAndAdsChanges() {
+        assertFalse("Global mode should not trigger rule reload even when rules changed",
+                PocketVpnService.shouldReloadForRuleMode(
+                        ProxyState.Mode.GLOBAL, "cloud:v1", "ads1", "cloud:v2", "ads2"));
+        assertFalse("Direct mode should not trigger rule reload even when rules changed",
+                PocketVpnService.shouldReloadForRuleMode(
+                        ProxyState.Mode.DIRECT, "cloud:v1", "ads1", "cloud:v2", "ads2"));
+        assertFalse("Rule mode with identical fingerprints should keep Clash API hot-switch",
+                PocketVpnService.shouldReloadForRuleMode(
+                        ProxyState.Mode.RULE, "cloud:v1", "ads1", "cloud:v1", "ads1"));
+        assertTrue("Rule mode with updated core rules must trigger reload",
+                PocketVpnService.shouldReloadForRuleMode(
+                        ProxyState.Mode.RULE, "cloud:v1", "ads1", "cloud:v2", "ads1"));
+        assertTrue("Rule mode with updated ads .srs hash must trigger reload",
+                PocketVpnService.shouldReloadForRuleMode(
+                        ProxyState.Mode.RULE, "cloud:v1", "", "cloud:v1", "ads2"));
+        assertTrue("Rule mode switching from built-in to cloud must trigger reload",
+                PocketVpnService.shouldReloadForRuleMode(
+                        ProxyState.Mode.RULE, "builtin:m1", "", "cloud:v1", ""));
+    }
+
+    @Test
+    public void switchModeOrReloadAndCandidateAcceptedHonorRuleFingerprintAndDnsFilter() throws Exception {
+        String source = readServiceSource();
+
+        int switchStart = source.indexOf("public static void switchModeOrReload(");
+        int switchEnd = source.indexOf("public static void switchNodeOrReload(", switchStart);
+        assertTrue("switchModeOrReload should exist", switchStart >= 0 && switchEnd > switchStart);
+        String switchBody = source.substring(switchStart, switchEnd);
+        int staleCheck = switchBody.indexOf("isRuleFingerprintStale(");
+        int clashPatch = switchBody.indexOf("clashApiRequest(");
+        assertTrue("switchModeOrReload must check rule fingerprint staleness before Clash API PATCH",
+                staleCheck >= 0 && clashPatch > staleCheck);
+
+        int candStart = source.indexOf("public static boolean candidateAccepted(");
+        int candEnd = source.indexOf("@Override public void onCreate()", candStart);
+        assertTrue("candidateAccepted should exist", candStart >= 0 && candEnd > candStart);
+        String candBody = source.substring(candStart, candEnd);
+        assertTrue("candidateAccepted must support DnsFilterOptions and pass it to ProxyConfig",
+                candBody.contains("ProxyRules.DnsFilterOptions")
+                        && candBody.contains("buildRuntimeConfigWithPool(")
+                        && candBody.contains("Libbox.checkConfig("));
     }
 
     private static String readServiceSource() throws Exception {
