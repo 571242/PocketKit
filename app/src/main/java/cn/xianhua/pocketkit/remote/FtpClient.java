@@ -1,8 +1,9 @@
 package cn.xianhua.pocketkit.remote;
 
 import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileInputStream;
 import java.io.FilterInputStream;
-import java.io.FilterOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
@@ -238,25 +239,43 @@ public final class FtpClient implements RemoteClient {
         };
     }
 
-    @Override public OutputStream create(String path) throws IOException {
-        final Socket data = passive();
-        Reply reply = command("STOR " + resolve(path));
-        if (reply.code >= 400) {
-            closeQuietly(data);
-            throw new IOException("FTP 上传失败：" + reply.text);
+    @Override public void upload(String path, File source) throws IOException {
+        if (source == null || !source.isFile()) {
+            throw new IOException("无法读取本地文件");
         }
-        OutputStream raw = data.getOutputStream();
-        return new FilterOutputStream(raw) {
-            @Override public void close() throws IOException {
-                try {
-                    super.close();
-                } finally {
-                    closeQuietly(data);
-                    // The server only reports success after the data connection closes.
-                    expect("226", "上传没有正常结束");
+        try (InputStream in = new FileInputStream(source)) {
+            final Socket data = passive();
+            boolean started = false;
+            IOException transferError = null;
+            try {
+                Reply reply = command("STOR " + resolve(path));
+                if (reply.code >= 400) {
+                    throw new IOException("FTP 上传失败：" + reply.text);
+                }
+                started = true;
+                try (OutputStream raw = data.getOutputStream()) {
+                    RemoteClients.copy(in, raw);
+                    raw.flush();
+                }
+            } catch (IOException e) {
+                transferError = e;
+                throw e;
+            } finally {
+                closeQuietly(data);
+                if (started) {
+                    try {
+                        // The server only reports success after the data connection closes.
+                        expect("226", "上传没有正常结束");
+                    } catch (IOException e) {
+                        if (transferError != null) {
+                            transferError.addSuppressed(e);
+                        } else {
+                            throw e;
+                        }
+                    }
                 }
             }
-        };
+        }
     }
 
     @Override public void delete(String path, boolean directory) throws IOException {
