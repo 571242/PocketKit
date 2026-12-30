@@ -41,9 +41,15 @@ import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.atomic.AtomicLong;
 
 import cn.xianhua.pocketkit.ToolUi;
 import cn.xianhua.pocketkit.core.SizeFmt;
@@ -56,6 +62,112 @@ public final class AppInfoTool {
 
     private static final String EXPORT_FOLDER = "export";
     private static final int MAX_RENDER_COUNT = 120;
+    private static final int ICON_CACHE_CAPACITY = 256;
+    private static final int ICON_LOADER_THREADS = 2;
+    private static final long SEARCH_DEBOUNCE_MS = 150L;
+
+    /**
+     * Pure-Java bounded LRU cache and generation-aware asynchronous loader for app icons.
+     * Returns cached values synchronously on hits and offloads misses to an injected executor,
+     * skipping stale tasks when a newer render generation has started.
+     */
+    static final class IconCacheLoader<V> {
+        interface ValueLoader<V> {
+            V load(String key) throws Exception;
+        }
+
+        interface ValueCallback<V> {
+            void onLoaded(String key, long generation, V value);
+        }
+
+        private final Map<String, V> cache;
+        private final ExecutorService executor;
+        private final AtomicLong generation = new AtomicLong();
+
+        IconCacheLoader(int maxEntries, ExecutorService executor) {
+            if (maxEntries <= 0) {
+                throw new IllegalArgumentException("maxEntries must be positive");
+            }
+            if (executor == null) {
+                throw new IllegalArgumentException("executor must not be null");
+            }
+            this.executor = executor;
+            this.cache = new LinkedHashMap<String, V>(Math.min(maxEntries, 32), 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, V> eldest) {
+                    return size() > maxEntries;
+                }
+            };
+        }
+
+        long nextGeneration() {
+            return generation.incrementAndGet();
+        }
+
+        long currentGeneration() {
+            return generation.get();
+        }
+
+        void clear() {
+            synchronized (cache) {
+                cache.clear();
+            }
+        }
+
+        int cacheSize() {
+            synchronized (cache) {
+                return cache.size();
+            }
+        }
+
+        V getCached(String key) {
+            if (key == null) return null;
+            synchronized (cache) {
+                return cache.get(key);
+            }
+        }
+
+        V request(String key, long requestGeneration, ValueLoader<V> loader, ValueCallback<V> onLoaded) {
+            if (key == null) return null;
+            synchronized (cache) {
+                V cached = cache.get(key);
+                if (cached != null) {
+                    return cached;
+                }
+            }
+            if (requestGeneration != generation.get()) {
+                return null;
+            }
+            try {
+                executor.execute(() -> {
+                    if (requestGeneration != generation.get()) return;
+                    V value;
+                    synchronized (cache) {
+                        value = cache.get(key);
+                    }
+                    if (value == null) {
+                        try {
+                            value = loader.load(key);
+                        } catch (Throwable ignored) {
+                            return;
+                        }
+                        if (value == null) return;
+                        if (requestGeneration != generation.get()) return;
+                        synchronized (cache) {
+                            cache.put(key, value);
+                        }
+                    }
+                    if (requestGeneration != generation.get()) return;
+                    if (onLoaded != null) {
+                        onLoaded.onLoaded(key, requestGeneration, value);
+                    }
+                });
+            } catch (RejectedExecutionException ignored) {
+                // Executor was shut down during Activity cleanup.
+            }
+            return null;
+        }
+    }
 
     private AppInfoTool() {}
 
@@ -197,8 +309,16 @@ public final class AppInfoTool {
         listHolder.setOrientation(LinearLayout.VERTICAL);
         ui.body().addView(listHolder);
 
+        final ExecutorService iconExecutor = Executors.newFixedThreadPool(ICON_LOADER_THREADS, r -> {
+            Thread t = new Thread(r, "appinfo-icon-loader");
+            t.setDaemon(true);
+            return t;
+        });
+        final IconCacheLoader<Drawable> iconLoader = new IconCacheLoader<>(ICON_CACHE_CAPACITY, iconExecutor);
+
         final Runnable[] refresh = new Runnable[1];
         refresh[0] = () -> {
+            final long renderGen = iconLoader.nextGeneration();
             String key = keyword.getText().toString().trim().toLowerCase(Locale.ROOT);
             int mode = filter.getSelectedItemPosition();
             listHolder.removeAllViews();
@@ -215,7 +335,7 @@ public final class AppInfoTool {
                 }
                 matched++;
                 if (shown >= MAX_RENDER_COUNT) continue;
-                listHolder.addView(renderRow(ui, entry), new LinearLayout.LayoutParams(-1, -2));
+                listHolder.addView(renderRow(ui, entry, iconLoader, renderGen), new LinearLayout.LayoutParams(-1, -2));
                 shown++;
             }
             summary.setText(String.format(Locale.CHINA,
@@ -224,12 +344,19 @@ public final class AppInfoTool {
                     matched > MAX_RENDER_COUNT ? "（展示前 " + MAX_RENDER_COUNT + " 个，请输入关键词过滤）" : ""));
         };
 
+        final Runnable debouncedRefresh = () -> refresh[0].run();
+
         final Runnable loadTask = () -> {
             boolean needAll = filter.getSelectedItemPosition() == 3;
+            iconLoader.nextGeneration();
+            iconLoader.clear();
             summary.setText("正在读取系统包管理器…");
             ui.background(() -> {
                 List<AppEntry> loaded = collectAll(ui.activity(), true);
                 ui.activity().runOnUiThread(() -> {
+                    Activity act = ui.activity();
+                    if (act.isFinishing() || act.isDestroyed()) return;
+                    keyword.removeCallbacks(debouncedRefresh);
                     allPackages.clear();
                     allPackages.addAll(loaded);
                     fullLoaded[0] = true;
@@ -241,15 +368,28 @@ public final class AppInfoTool {
 
         keyword.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
-            @Override public void onTextChanged(CharSequence s, int start, int before, int count) { refresh[0].run(); }
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
+                keyword.removeCallbacks(debouncedRefresh);
+                keyword.postDelayed(debouncedRefresh, SEARCH_DEBOUNCE_MS);
+            }
             @Override public void afterTextChanged(Editable s) {}
         });
 
         filter.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             @Override public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
-                if (fullLoaded[0]) refresh[0].run();
+                if (fullLoaded[0]) {
+                    keyword.removeCallbacks(debouncedRefresh);
+                    refresh[0].run();
+                }
             }
             @Override public void onNothingSelected(AdapterView<?> parent) {}
+        });
+
+        ui.addCleanup(() -> {
+            keyword.removeCallbacks(debouncedRefresh);
+            iconLoader.nextGeneration();
+            iconLoader.clear();
+            iconExecutor.shutdownNow();
         });
 
         ui.button("重新刷新应用列表", loadTask);
@@ -257,7 +397,13 @@ public final class AppInfoTool {
         loadTask.run();
     }
 
-    private static View renderRow(Ui ui, AppEntry entry) {
+    private static Drawable cloneDrawable(Activity act, Drawable drawable) {
+        if (drawable == null) return null;
+        Drawable.ConstantState state = drawable.getConstantState();
+        return state != null ? state.newDrawable(act.getResources()) : drawable;
+    }
+
+    private static View renderRow(Ui ui, AppEntry entry, IconCacheLoader<Drawable> iconLoader, long renderGen) {
         Activity act = ui.activity();
         int surfaceColor = Color.luminance(ui.ink()) > 0.5f ? Color.parseColor("#1B293E") : Color.WHITE;
         int outline = Color.argb(55, 128, 145, 175);
@@ -275,9 +421,21 @@ public final class AppInfoTool {
         top.setGravity(Gravity.CENTER_VERTICAL);
 
         ImageView iconView = new ImageView(act);
-        try {
-            iconView.setImageDrawable(act.getPackageManager().getApplicationIcon(entry.packageName));
-        } catch (Exception ignored) {}
+        iconView.setTag(entry.packageName);
+        final PackageManager pm = act.getPackageManager();
+        Drawable cachedIcon = iconLoader.request(
+                entry.packageName,
+                renderGen,
+                pm::getApplicationIcon,
+                (pkgName, loadedGen, icon) -> act.runOnUiThread(() -> {
+                    if (act.isFinishing() || act.isDestroyed()) return;
+                    if (loadedGen != iconLoader.currentGeneration()) return;
+                    if (!pkgName.equals(iconView.getTag())) return;
+                    iconView.setImageDrawable(cloneDrawable(act, icon));
+                }));
+        if (cachedIcon != null) {
+            iconView.setImageDrawable(cloneDrawable(act, cachedIcon));
+        }
         LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(ui.dp(42), ui.dp(42));
         iconLp.rightMargin = ui.dp(10);
         top.addView(iconView, iconLp);
