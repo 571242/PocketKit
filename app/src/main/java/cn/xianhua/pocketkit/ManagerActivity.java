@@ -1,5 +1,6 @@
 package cn.xianhua.pocketkit;
 
+import android.annotation.SuppressLint;
 import android.app.*;
 import android.content.*;
 import android.content.pm.*;
@@ -38,6 +39,8 @@ public final class ManagerActivity extends BaseToolActivity {
 
     private int active = 0, pickPane = 0, pendingLocalPane = -1;
     private boolean busy = false;
+    private boolean backSyncActive = false;
+    private PredictiveBackBridge.Handle backHandle = PredictiveBackBridge.Handle.NOOP;
     private TextView status;
     private LinearLayout filterRow;
     private EditText filter;
@@ -130,6 +133,7 @@ public final class ManagerActivity extends BaseToolActivity {
                     public void onBodyClick(int paneIndex, int position, ManagerStore.Node node) {
                         if (busy || node == null) return;
                         active = paneIndex;
+                        syncBackInterception();
                         PaneState p = panes[paneIndex];
                         if (!p.selected.isEmpty()) {
                             toggle(p, node);
@@ -298,6 +302,7 @@ public final class ManagerActivity extends BaseToolActivity {
             p.adapter.notifyDataSetChanged();
         }
         updateContextActionLabels();
+        syncBackInterception();
     }
 
     /** 根据左右窗口所处模式（普通目录 vs 可写 ZIP vs 只读归档）自动更新底部快捷栏语义文案 */
@@ -333,9 +338,14 @@ public final class ManagerActivity extends BaseToolActivity {
         }
     }
 
+    private void setBusy(boolean value) {
+        busy = value;
+        syncBackInterception();
+    }
+
     private void job(Work work, Runnable done) {
         if (busy) return;
-        busy = true;
+        setBusy(true);
         status.setText("正在处理…请保持管理器打开");
         for (Button b : controls) b.setEnabled(false);
         workers.execute(() -> {
@@ -348,7 +358,7 @@ public final class ManagerActivity extends BaseToolActivity {
             final Exception error = failure;
             runOnUiThread(() -> {
                 if (isDestroyed() || isFinishing()) return;
-                busy = false;
+                setBusy(false);
                 for (Button b : controls) b.setEnabled(true);
                 updateContextActionLabels();
                 status.setText(error == null
@@ -393,23 +403,61 @@ public final class ManagerActivity extends BaseToolActivity {
     }
 
     @Override
-    public void onBackPressed() {
+    protected void onStart() {
+        super.onStart();
+        backSyncActive = true;
+        syncBackInterception();
+    }
+
+    @Override
+    protected void onStop() {
+        backSyncActive = false;
+        backHandle = PredictiveBackBridge.unregister(backHandle);
+        super.onStop();
+    }
+
+    private boolean shouldInterceptBack() {
+        if (busy) return true;
+        PaneState p = active >= 0 && active < panes.length ? panes[active] : null;
+        return p != null && ((p.dir != null && p.dir.parent != null) || !p.backStack.isEmpty());
+    }
+
+    private void syncBackInterception() {
+        boolean intercept = backSyncActive && !isFinishing() && !isDestroyed() && shouldInterceptBack();
+        backHandle = PredictiveBackBridge.sync(this, backHandle, intercept, this::onPredictiveBackInvoked);
+    }
+
+    private void onPredictiveBackInvoked() {
+        if (!handleBackNavigation()) {
+            finish();
+        }
+    }
+
+    private boolean handleBackNavigation() {
         if (busy) {
             finish();
-            return;
+            return true;
         }
-        PaneState p = panes[active];
+        PaneState p = active >= 0 && active < panes.length ? panes[active] : null;
         if (p != null && p.dir != null && p.dir.parent != null) {
             up(active);
-            return;
+            return true;
         }
         if (p != null && !p.backStack.isEmpty()) {
             ManagerStore.Node prev = p.backStack.pop();
             p.forwardStack.push(p.dir);
             navigateWithoutPush(active, prev);
-            return;
+            return true;
         }
-        super.onBackPressed();
+        return false;
+    }
+
+    @SuppressLint("GestureBackNavigation")
+    @Override
+    public void onBackPressed() {
+        if (!handleBackNavigation()) {
+            super.onBackPressed();
+        }
     }
 
     private boolean closing;
@@ -619,7 +667,7 @@ public final class ManagerActivity extends BaseToolActivity {
         p.rememberCurrentScroll();
         ManagerStore.Node prev = p.dir;
         if (busy) return;
-        busy = true;
+        setBusy(true);
         status.setText("正在挂载压缩包虚拟目录：" + archiveNode.name);
         for (Button b : controls) b.setEnabled(false);
 
@@ -639,7 +687,7 @@ public final class ManagerActivity extends BaseToolActivity {
 
             runOnUiThread(() -> {
                 if (isDestroyed() || isFinishing()) return;
-                busy = false;
+                setBusy(false);
                 for (Button b : controls) b.setEnabled(true);
                 updateContextActionLabels();
 
@@ -831,6 +879,7 @@ public final class ManagerActivity extends BaseToolActivity {
 
     private void sources(int index) {
         active = index;
+        syncBackInterception();
         bookmarkManager.showNavigationDrawer(index, panes[index].dir, new BookmarkHistoryManager.NavigationHost() {
             @Override
             public void navigateToNode(int paneIndex, ManagerStore.Node target) {
@@ -1044,7 +1093,7 @@ public final class ManagerActivity extends BaseToolActivity {
 
     private void runAddIntoZip(List<ManagerStore.Node> nodes, ManagerStore.Node targetZipDir, boolean overwrite) {
         if (busy) return;
-        busy = true;
+        setBusy(true);
         for (Button b : controls) b.setEnabled(false);
         TransferDialog prog = new TransferDialog(this, "正在注入 ZIP 压缩包", ink, muted);
         prog.show();
@@ -1063,7 +1112,7 @@ public final class ManagerActivity extends BaseToolActivity {
             prog.dismiss();
             runOnUiThread(() -> {
                 if (isDestroyed() || isFinishing()) return;
-                busy = false;
+                setBusy(false);
                 for (Button b : controls) b.setEnabled(true);
                 render();
                 if (err != null) error(err);
@@ -1075,7 +1124,7 @@ public final class ManagerActivity extends BaseToolActivity {
     private void runTransferWithProgress(List<ManagerStore.Node> nodes, ManagerStore.Node target,
                                          boolean move, ManagerStore.ConflictPolicy policy, String title) {
         if (busy) return;
-        busy = true;
+        setBusy(true);
         for (Button b : controls) b.setEnabled(false);
         TransferDialog prog = new TransferDialog(this, title, ink, muted);
         prog.show();
@@ -1101,7 +1150,7 @@ public final class ManagerActivity extends BaseToolActivity {
             prog.dismiss();
             runOnUiThread(() -> {
                 if (isDestroyed() || isFinishing()) return;
-                busy = false;
+                setBusy(false);
                 for (Button b : controls) b.setEnabled(true);
                 render();
                 if (err != null) {
@@ -1218,7 +1267,7 @@ public final class ManagerActivity extends BaseToolActivity {
     private void runPackToZip(List<ManagerStore.Node> sel, ManagerStore.Node outDir,
                               String zipName, int levelChoice, char[] pwd) {
         if (busy) return;
-        busy = true;
+        setBusy(true);
         for (Button b : controls) b.setEnabled(false);
         TransferDialog prog = new TransferDialog(this, "正在打包 " + zipName, ink, muted);
         prog.show();
@@ -1238,7 +1287,7 @@ public final class ManagerActivity extends BaseToolActivity {
             prog.dismiss();
             runOnUiThread(() -> {
                 if (isDestroyed() || isFinishing()) return;
-                busy = false;
+                setBusy(false);
                 for (Button b : controls) b.setEnabled(true);
                 render();
                 if (err != null) error(err);
