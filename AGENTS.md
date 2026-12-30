@@ -6,6 +6,8 @@ Read [POCKETKIT_UPDATE_ARCHIVE.md](POCKETKIT_UPDATE_ARCHIVE.md) before making no
 
 - **Active default branch**: `master`. Always branch from and target PRs to `master`. **Never** target or push to the historical `main` branch.
 - **Pull requests only**: Never auto-merge or push directly to `master`. Every change must pass `.github/workflows/ci.yml`.
+- **PR titles & labels**: Prefix new user-facing features with `feat:` (or add the `feature` label) so `release.yml` ships immediately after auto-merge; routine fixes and refactors batch automatically into weekly/5-PR releases.
+- **High-risk paths**: PRs touching `.github/`, `AGENTS.md`, `POCKETKIT_UPDATE_ARCHIVE.md`, Gradle build files/wrapper, `AndroidManifest.xml`, `app/libs/`, or `tools/fetch-libbox.py` are automatically flagged `needs-human` and held for review.
 - **Never commit**: `app/libs/libbox-1.14.3.aar`, `dist/*.apk`, `*.keystore`, `*.jks`, `.scratch/`, `local.properties`, subscription URLs, credentials, or private tokens.
 
 ## Architecture & Hard Prohibitions

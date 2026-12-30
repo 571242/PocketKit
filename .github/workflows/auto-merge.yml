@@ -1,0 +1,179 @@
+name: Auto-Merge Safe PRs
+
+on:
+  workflow_run:
+    workflows: ["PocketKit CI"]
+    types: [completed]
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+  actions: write
+
+jobs:
+  evaluate-and-merge:
+    if: github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Evaluate risk paths and auto-merge safe PR
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const run = context.payload.workflow_run;
+            const prs = run.pull_requests || [];
+            if (!prs.length) {
+              core.info('No pull_requests attached to this workflow_run; checking by head_sha.');
+              const list = await github.rest.pulls.list({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                state: 'open',
+                base: 'master',
+                per_page: 20,
+              });
+              for (const pr of list.data) {
+                if (pr.head.sha === run.head_sha) prs.push({ number: pr.number });
+              }
+            }
+            if (!prs.length) {
+              core.info('No matching open PR found.');
+              return;
+            }
+
+            const highRiskPatterns = [
+              /^\.github\//,
+              /^AGENTS\.md$/,
+              /^POCKETKIT_UPDATE_ARCHIVE\.md$/,
+              /^app\/build\.gradle$/,
+              /^build\.gradle$/,
+              /^settings\.gradle$/,
+              /^gradle\.properties$/,
+              /^gradle\//,
+              /^gradlew(\.bat)?$/,
+              /^app\/src\/main\/AndroidManifest\.xml$/,
+              /^app\/libs\//,
+              /^tools\/fetch-libbox\.py$/,
+            ];
+
+            async function ensureLabel(name, color, description) {
+              try {
+                await github.rest.issues.getLabel({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  name,
+                });
+              } catch (err) {
+                if (err.status === 404) {
+                  await github.rest.issues.createLabel({
+                    owner: context.repo.owner,
+                    repo: context.repo.repo,
+                    name,
+                    color,
+                    description,
+                  });
+                } else {
+                  throw err;
+                }
+              }
+            }
+
+            for (const ref of prs) {
+              const { data: pr } = await github.rest.pulls.get({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                pull_number: ref.number,
+              });
+              if (pr.state !== 'open' || pr.draft || pr.base.ref !== 'master') {
+                core.info(`Skip PR #${pr.number}: state=${pr.state}, draft=${pr.draft}, base=${pr.base.ref}`);
+                continue;
+              }
+              if (pr.head.repo && pr.head.repo.full_name !== `${context.repo.owner}/${context.repo.repo}`) {
+                core.info(`Skip external fork PR #${pr.number}`);
+                continue;
+              }
+              if (pr.head.sha !== run.head_sha) {
+                core.info(`Skip PR #${pr.number}: head moved (${pr.head.sha} != ${run.head_sha})`);
+                continue;
+              }
+
+              const labels = pr.labels.map(l => l.name.toLowerCase());
+              if (labels.includes('hold') || labels.includes('do-not-merge')) {
+                core.info(`Skip PR #${pr.number}: labeled hold/do-not-merge`);
+                continue;
+              }
+
+              const files = await github.paginate(github.rest.pulls.listFiles, {
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                pull_number: pr.number,
+                per_page: 100,
+              });
+              const riskyFiles = files
+                .map(f => f.filename)
+                .filter(name => highRiskPatterns.some(re => re.test(name)));
+
+              if (riskyFiles.length > 0) {
+                await ensureLabel('needs-human', 'd93f0b', 'Touches sensitive files; requires manual or agent review before merge');
+                if (!labels.includes('needs-human')) {
+                  await github.rest.issues.addLabels({
+                    owner: context.repo.owner,
+                    repo: context.repo.repo,
+                    issue_number: pr.number,
+                    labels: ['needs-human'],
+                  });
+                }
+                const body = [
+                  '此 PR 触及以下高危/关键路径，已自动拦截并打上 `needs-human` 标签，不会自动合并：',
+                  '',
+                  ...riskyFiles.map(f => `- \`${f}\``),
+                  '',
+                  '请确认审查通过后再手动合并。',
+                ].join('\n');
+                await github.rest.issues.createComment({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: pr.number,
+                  body,
+                });
+                core.info(`Flagged PR #${pr.number} as needs-human (${riskyFiles.length} risky files).`);
+                continue;
+              }
+
+              const isFeature =
+                labels.includes('feature') ||
+                labels.includes('enhancement') ||
+                /^feat(\(|:|\s)/i.test(pr.title);
+
+              await ensureLabel('auto-merged', '0e8a16', 'Passed CI and risk checks; merged automatically');
+              if (isFeature) {
+                await ensureLabel('release-now', '1d76db', 'Trigger immediate signed APK release');
+              }
+              await github.rest.pulls.merge({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                pull_number: pr.number,
+                merge_method: 'squash',
+                sha: run.head_sha,
+                commit_title: `${pr.title} (#${pr.number})`,
+              });
+              await github.rest.issues.addLabels({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: pr.number,
+                labels: isFeature ? ['auto-merged', 'release-now'] : ['auto-merged'],
+              });
+              core.info(`Auto-merged PR #${pr.number} (isFeature=${isFeature}).`);
+
+              // Merges performed with GITHUB_TOKEN do not trigger push workflows, so explicitly dispatch release.yml.
+              await github.rest.actions.createWorkflowDispatch({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                workflow_id: 'release.yml',
+                ref: 'master',
+                inputs: {
+                  force: 'false',
+                  pr_number: String(pr.number),
+                },
+              });
+              core.info(`Dispatched release.yml check for merged PR #${pr.number}.`);
+            }
