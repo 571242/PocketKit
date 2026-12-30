@@ -1639,7 +1639,8 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
         workers.execute(() -> {
             ProxyRulesStore store = new ProxyRulesStore(this);
             try {
-                int entries = store.downloadAdsRuleSet();
+                int entries = store.downloadAdsRuleSet(
+                        (rules, dnsFilter) -> PocketVpnService.candidateAccepted(this, rules, dnsFilter));
                 handler.post(() -> {
                     btnDnsFilterUpdate.setEnabled(true);
                     btnDnsFilterUpdate.setText("拉取增强包");

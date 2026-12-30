@@ -157,15 +157,8 @@ public final class StampStudioActivity extends Activity {
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(base);
         root.setOnApplyWindowInsetsListener((v, insets) -> {
-            int l, t, r, b;
-            if (Build.VERSION.SDK_INT >= 30) {
-                android.graphics.Insets bars = insets.getInsets(WindowInsets.Type.systemBars());
-                l = bars.left; t = bars.top; r = bars.right; b = bars.bottom;
-            } else {
-                l = insets.getSystemWindowInsetLeft(); t = insets.getSystemWindowInsetTop();
-                r = insets.getSystemWindowInsetRight(); b = insets.getSystemWindowInsetBottom();
-            }
-            v.setPadding(l, t, r, b);
+            WindowInsetsHelper.EdgeInsets edge = WindowInsetsHelper.edgeInsets(insets, false);
+            v.setPadding(edge.left, edge.top, edge.right, edge.bottom);
             return insets;
         });
         if (Build.VERSION.SDK_INT >= 30) getWindow().setDecorFitsSystemWindows(false);
@@ -207,10 +200,8 @@ public final class StampStudioActivity extends Activity {
         }
 
         setContentView(root);
-        if (Build.VERSION.SDK_INT >= 30 && getWindow().getInsetsController() != null) {
-            getWindow().getInsetsController().setSystemBarsAppearance(dark ? 0 :
-                            android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS,
-                    android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS);
+        if (Build.VERSION.SDK_INT >= 30) {
+            WindowInsetsHelper.applySystemBarAppearance(getWindow().getInsetsController(), !dark);
         }
         root.requestApplyInsets();
     }

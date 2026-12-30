@@ -35,7 +35,7 @@ for f in media/ImageConvertTool media/ImageCompressTool media/MediaIo media/Imag
          media/ImgSizing media/EditCore media/Cancel media/Host media/Tool local/LocalStore; do
   FILES+=("$(win_path "$SRC/$f.java")")
 done
-FILES+=("$(win_path "$SRC/BaseToolActivity.java")" "$(win_path "$SRC/ToolUi.java")")
+FILES+=("$(win_path "$SRC/BaseToolActivity.java")" "$(win_path "$SRC/ToolUi.java")" "$(win_path "$SRC/WindowInsetsHelper.java")")
 while IFS= read -r f; do FILES+=("$(win_path "$f")"); done < <(find "$SRC/core" -name '*.java' | sort)
 rm -rf "$OUT/main"; mkdir -p "$OUT/main"
 "$JAVAC" -nowarn -J-Duser.language=en -encoding UTF-8 -source 17 -target 17 \

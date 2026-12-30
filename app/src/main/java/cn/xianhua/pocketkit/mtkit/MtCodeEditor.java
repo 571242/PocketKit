@@ -11,7 +11,6 @@ import android.text.Spanned;
 import android.text.TextWatcher;
 import android.text.style.BackgroundColorSpan;
 import android.view.Gravity;
-import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
@@ -296,18 +295,15 @@ public final class MtCodeEditor {
 
         codeView.loadContent(initialDecoded.text, detectedLang, editableNow[0]);
 
-        Dialog dialog = theme.createFullscreenDialog(host, root, ioWorker::shutdownNow);
-        dialog.setOnKeyListener((d, keyCode, event) -> {
-            if (keyCode == KeyEvent.KEYCODE_BACK && event.getAction() == KeyEvent.ACTION_UP) {
-                if (searchPanel.getVisibility() == View.VISIBLE) {
-                    searchPanel.setVisibility(View.GONE);
-                    clearSearchSpans(codeView.editText().getText());
-                    return true;
-                }
-                if (dirty[0]) {
-                    tryClose.run();
-                    return true;
-                }
+        Dialog dialog = theme.createFullscreenDialog(host, root, ioWorker::shutdownNow, () -> {
+            if (searchPanel.getVisibility() == View.VISIBLE) {
+                searchPanel.setVisibility(View.GONE);
+                clearSearchSpans(codeView.editText().getText());
+                return true;
+            }
+            if (dirty[0]) {
+                tryClose.run();
+                return true;
             }
             return false;
         });

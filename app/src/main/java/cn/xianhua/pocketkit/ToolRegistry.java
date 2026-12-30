@@ -7,15 +7,17 @@ import java.lang.reflect.Method;
 import java.util.*;
 import org.json.*;
 
-/** 工具目录注册表：解析内置工具清单并通过反射探测各模块实现就绪状态，提供进程内缓存避免重复反射开销。 */
+/** 工具目录注册表：解析内置工具清单并按需反射探测各模块实现就绪状态，提供进程内缓存避免启动期与重复反射开销。 */
 public final class ToolRegistry {
     private static volatile List<Entry> cached;
 
     public static final class Entry {
-        public final String id, name, category, module;
+        public final String id, name, category, module, searchText;
         public final List<String> enhancements = new ArrayList<>();
-        public boolean ready;
+        public boolean ready = true;
         public String limitation = "";
+        private volatile boolean verified;
+        private Class<?> resolvedActivityClass;
 
         Entry(JSONObject json) throws JSONException {
             id = json.getString("id");
@@ -24,10 +26,26 @@ public final class ToolRegistry {
             module = "048".equals(id) ? "AiVoiceToolsActivity" : json.getString("module");
             JSONArray extras = json.optJSONArray("enhancements");
             if (extras != null) for (int i = 0; i < extras.length(); i++) enhancements.add(extras.getString(i));
+            searchText = (name + " " + id + " " + category + " " + ToolDescriptions.get(this) + " " + ToolCatalog.keywords(id)).toLowerCase(Locale.ROOT);
         }
 
         public Class<?> activityClass() throws ClassNotFoundException {
-            return Class.forName("cn.xianhua.pocketkit." + module);
+            Class<?> type = resolvedActivityClass;
+            if (type != null) return type;
+            type = Class.forName("cn.xianhua.pocketkit." + module);
+            resolvedActivityClass = type;
+            return type;
+        }
+
+        public boolean ensureReady() {
+            if (!verified) {
+                synchronized (this) {
+                    if (!verified) {
+                        refresh();
+                    }
+                }
+            }
+            return ready;
         }
 
         void refresh() {
@@ -46,6 +64,7 @@ public final class ToolRegistry {
             } catch (ReflectiveOperationException ex) {
                 ready = false; limitation = "模块接口异常：" + ex.getClass().getSimpleName();
             }
+            verified = true;
         }
     }
 
@@ -67,7 +86,6 @@ public final class ToolRegistry {
             for (int i = 0; i < array.length(); i++) {
                 Entry e = new Entry(array.getJSONObject(i));
                 if (!ids.add(e.id)) throw new IOException("目录编号重复：" + e.id);
-                e.refresh();
                 result.add(e);
             }
             cached = Collections.unmodifiableList(result);

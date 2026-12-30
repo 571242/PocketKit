@@ -73,6 +73,12 @@ rm -rf "$CONFIGS"
 run_java -cp "$(join_cp "$OUT" "$SNAKEYAML" "$JSON")" cn.xianhua.pocketkit.proxy.RuntimeConfigExport "$(win_path "$CONFIGS")" "$(win_path "$ROOT")"
 "$PYTHON" -B "$ROOT/tools/proxy-selftest/schema-check.py" "$CONFIGS"/*.json
 
+# --- 7. NetworkHandoffCoordinator 纯 Java 弱网切网与 TUN 重绑定自测（零 Android / libbox 依赖）
+"$JAVAC" -encoding UTF-8 -nowarn -d "$(win_path "$OUT")" \
+  "$(win_path "$PROXY_SRC/NetworkHandoffCoordinator.java")" \
+  "$(win_path "$TEST_SRC/NetworkHandoffSelfTest.java")"
+run_java -cp "$(win_path "$OUT")" cn.xianhua.pocketkit.proxy.NetworkHandoffSelfTest
+
 SINGBOX_DEFAULT="$ROOT/.scratch/proxy-repair/sing-box"
 [ "$IS_WINDOWS" = "1" ] && SINGBOX_DEFAULT="$ROOT/.scratch/proxy-repair/sing-box.exe"
 SINGBOX_BIN="${SINGBOX_BIN:-$SINGBOX_DEFAULT}"

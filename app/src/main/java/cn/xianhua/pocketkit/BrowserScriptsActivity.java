@@ -40,9 +40,11 @@ import java.text.DateFormat;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -70,11 +72,13 @@ public final class BrowserScriptsActivity extends BaseToolActivity {
     private String currentTitle = "";
     private boolean resumed;
     private boolean dialogOpen;
+    private boolean storeReady;
+    private boolean uiCounted;
 
     private final Runnable poll = new Runnable() {
         @Override public void run() {
             if (!resumed || isFinishing() || isDestroyed()) return;
-            if (!dialogOpen && (tab == TAB_TASKS || tab == TAB_LOGS)) {
+            if (store != null && storeReady && !dialogOpen && (tab == TAB_TASKS || tab == TAB_LOGS)) {
                 JSONObject rt = store.readRuntimeState();
                 if (rt.optBoolean("running", false)) {
                     render();
@@ -87,6 +91,8 @@ public final class BrowserScriptsActivity extends BaseToolActivity {
     @Override protected void onCreate(Bundle state) {
         getIntent().putExtra("title", "脚本与后台挂机").putExtra("tool_id", "N05");
         super.onCreate(null);
+        BrowserProcessLock.uiOpened();
+        uiCounted = true;
         outline = Color.parseColor(dark ? "#40516C" : "#D7E0ED");
         currentUrl = safeExtra(EXTRA_CURRENT_URL);
         currentTitle = safeExtra(EXTRA_CURRENT_TITLE);
@@ -94,11 +100,25 @@ public final class BrowserScriptsActivity extends BaseToolActivity {
         if ("scripts".equals(initial)) tab = TAB_SCRIPTS;
         else if ("logs".equals(initial)) tab = TAB_LOGS;
         try {
-            store = new BrowserScriptStore(this);
+            store = BrowserScriptStore.getInstance(this);
         } catch (Exception ex) {
             fail(ex);
             return;
         }
+        if (store.isHydrated()) {
+            onStoreReady();
+        } else {
+            store.initializeAsync(() -> ticker.post(() -> {
+                if (!isFinishing() && !isDestroyed()) {
+                    onStoreReady();
+                }
+            }));
+        }
+    }
+
+    private void onStoreReady() {
+        if (storeReady) return;
+        storeReady = true;
         render();
         if (getIntent().getBooleanExtra(EXTRA_QUICK_ADD_TASK, false) && BrowserUrls.allowed(currentUrl)) {
             editTaskDialog(null, currentUrl, currentTitle);
@@ -108,15 +128,28 @@ public final class BrowserScriptsActivity extends BaseToolActivity {
     @Override protected void onResume() {
         super.onResume();
         resumed = true;
-        if (store != null && !dialogOpen) render();
+        if (store != null && storeReady && !dialogOpen) render();
         ticker.removeCallbacks(poll);
         ticker.postDelayed(poll, 2500L);
     }
 
     @Override protected void onPause() {
         resumed = false;
-        ticker.removeCallbacks(poll);
+        ticker.removeCallbacksAndMessages(null);
         super.onPause();
+    }
+
+    @Override protected void onDestroy() {
+        resumed = false;
+        ticker.removeCallbacksAndMessages(null);
+        if (uiCounted) {
+            uiCounted = false;
+            BrowserProcessLock.uiClosed();
+        }
+        if (isFinishing()) {
+            BrowserProcessLock.requestIdleShutdown(this);
+        }
+        super.onDestroy();
     }
 
     private String safeExtra(String key) {
@@ -127,7 +160,7 @@ public final class BrowserScriptsActivity extends BaseToolActivity {
     // ---------------------------------------------------------------- render
 
     private void render() {
-        if (store == null) return;
+        if (store == null || isFinishing() || isDestroyed()) return;
         body.removeAllViews();
         addTabBar();
         addGuideAndImportBar();
@@ -252,6 +285,11 @@ public final class BrowserScriptsActivity extends BaseToolActivity {
             note("暂无后台任务。可点击上方按钮新建，绑定内置脚本或直接粘贴 AI 生成的脚本即可挂机。");
             return;
         }
+        List<BrowserScript> scripts = store.listScripts();
+        Map<String, BrowserScript> scriptsById = new HashMap<>(scripts.size() * 2);
+        for (BrowserScript s : scripts) {
+            if (s != null && s.id != null) scriptsById.put(s.id, s);
+        }
         for (BrowserTask t : tasks) {
             boolean isTaskRunning = running && activeIds.contains(t.id);
             LinearLayout card = card();
@@ -270,7 +308,7 @@ public final class BrowserScriptsActivity extends BaseToolActivity {
 
             StringBuilder meta = new StringBuilder(t.modeLabel());
             if (t.scriptId != null && !t.scriptId.isEmpty()) {
-                BrowserScript linked = store.findScript(t.scriptId);
+                BrowserScript linked = scriptsById.get(t.scriptId);
                 meta.append(" · 脚本: ").append(linked == null ? "已删除" : linked.name);
             } else if (t.inlineCode != null && !t.inlineCode.trim().isEmpty()) {
                 meta.append(" · 内联脚本");
