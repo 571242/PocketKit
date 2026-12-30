@@ -70,6 +70,7 @@ public final class BrowserScriptsActivity extends BaseToolActivity {
     private String currentTitle = "";
     private boolean resumed;
     private boolean dialogOpen;
+    private boolean uiCounted;
 
     private final Runnable poll = new Runnable() {
         @Override public void run() {
@@ -87,6 +88,8 @@ public final class BrowserScriptsActivity extends BaseToolActivity {
     @Override protected void onCreate(Bundle state) {
         getIntent().putExtra("title", "脚本与后台挂机").putExtra("tool_id", "N05");
         super.onCreate(null);
+        BrowserProcessLock.uiOpened();
+        uiCounted = true;
         outline = Color.parseColor(dark ? "#40516C" : "#D7E0ED");
         currentUrl = safeExtra(EXTRA_CURRENT_URL);
         currentTitle = safeExtra(EXTRA_CURRENT_TITLE);
@@ -115,8 +118,21 @@ public final class BrowserScriptsActivity extends BaseToolActivity {
 
     @Override protected void onPause() {
         resumed = false;
-        ticker.removeCallbacks(poll);
+        ticker.removeCallbacksAndMessages(null);
         super.onPause();
+    }
+
+    @Override protected void onDestroy() {
+        resumed = false;
+        ticker.removeCallbacksAndMessages(null);
+        if (uiCounted) {
+            uiCounted = false;
+            BrowserProcessLock.uiClosed();
+        }
+        if (isFinishing()) {
+            BrowserProcessLock.requestIdleShutdown(this);
+        }
+        super.onDestroy();
     }
 
     private String safeExtra(String key) {
@@ -127,7 +143,7 @@ public final class BrowserScriptsActivity extends BaseToolActivity {
     // ---------------------------------------------------------------- render
 
     private void render() {
-        if (store == null) return;
+        if (store == null || isFinishing() || isDestroyed()) return;
         body.removeAllViews();
         addTabBar();
         addGuideAndImportBar();
