@@ -21,6 +21,7 @@ import java.util.concurrent.atomic.AtomicReference;
 public final class BrowserProcessLock {
     public static final String SCRIPT_PROFILE_SUFFIX = "script_browser";
     private static final long IDLE_GRACE_MS = 400L;
+    private static final long STORE_FLUSH_TIMEOUT_MS = 1500L;
     private static final long COOKIE_SETTLE_DEADLINE_MS = 1200L;
     private static final long COOKIE_STABLE_WINDOW_MS = 200L;
     private static final long COOKIE_POLL_INTERVAL_MS = 100L;
@@ -77,8 +78,8 @@ public final class BrowserProcessLock {
 
     /**
      * Schedules a cancellable idle shutdown of {@code :script_browser} when no UI activity
-     * is active and {@link BrowserTaskService} is not running. Flushes and settles WebView
-     * cookies on disk before exiting if the persistent WebView profile was initialized.
+     * is active and {@link BrowserTaskService} is not running. Flushes pending
+     * {@link BrowserScriptStore} writes and settles WebView cookies on disk before exiting.
      */
     public static void requestIdleShutdown(Context context) {
         if (!COORDINATOR.isIdle()) {
@@ -120,7 +121,9 @@ public final class BrowserProcessLock {
             if (cancelled.get() || !COORDINATOR.isIdle()) {
                 return;
             }
-            if (profile == null || !profile.isDirectory()) {
+            boolean hasCookies = profile != null && profile.isDirectory();
+            boolean hasStore = BrowserScriptStore.hasActiveInstance();
+            if (!hasCookies && !hasStore) {
                 killRunnable.run();
                 return;
             }
@@ -128,11 +131,16 @@ public final class BrowserProcessLock {
                 if (cancelled.get()) {
                     return;
                 }
-                settledCookies(profile, cancelled);
+                if (hasStore) {
+                    BrowserScriptStore.flushActiveInstanceIfPresent(STORE_FLUSH_TIMEOUT_MS);
+                }
+                if (!cancelled.get() && hasCookies) {
+                    settledCookies(profile, cancelled);
+                }
                 if (!cancelled.get() && !Thread.currentThread().isInterrupted()) {
                     MAIN_HANDLER.post(killRunnable);
                 }
-            }, "script-browser-cookie-settle");
+            }, "script-browser-idle-settle");
             settleThread.setDaemon(true);
             settleThreadRef.set(settleThread);
             if (cancelled.get()) {

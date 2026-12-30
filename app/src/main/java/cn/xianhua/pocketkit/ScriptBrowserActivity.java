@@ -120,7 +120,7 @@ public final class ScriptBrowserActivity extends Activity {
     private TextView backGlyph, forwardGlyph, actionGlyph, scriptGlyph, tabCount, menuGlyph, findCount;
     private ProgressBar progress;
     private int ink, muted, surface, accent, base, outline;
-    private boolean leaving, resumed, uiCounted;
+    private boolean leaving, resumed, uiCounted, storeInitialized;
     private Object backCallback;
 
     private final Runnable scriptIntervalTick = new Runnable() {
@@ -139,16 +139,22 @@ public final class ScriptBrowserActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 33) backCallback = Api33Back.register(this);
         try {
             BrowserProcessLock.ensureWebViewProfile();
-            store = new BrowserScriptStore(this);
+            store = BrowserScriptStore.getInstance(this);
             scriptBridge = new BrowserScriptBridge(this, store, handler, taskId -> {
                 Tab t = current();
                 if (t != null && t.view != null) t.view.reload();
             });
-            reloadScriptsCache();
             BrowserProcessLock.uiOpened();
             uiCounted = true;
-            restoreTabs();
-            maybeAutoResumeTasks();
+            if (store.isHydrated()) {
+                onStoreReady();
+            } else {
+                store.initializeAsync(() -> handler.post(() -> {
+                    if (!leaving && !isFinishing() && !isDestroyed()) {
+                        onStoreReady();
+                    }
+                }));
+            }
         } catch (Exception | LinkageError ex) {
             startPage.removeAllViews();
             TextView text = new TextView(this);
@@ -160,6 +166,14 @@ public final class ScriptBrowserActivity extends Activity {
             startPage.bringToFront();
             startPage.setVisibility(View.VISIBLE);
         }
+    }
+
+    private void onStoreReady() {
+        if (storeInitialized) return;
+        storeInitialized = true;
+        reloadScriptsCache();
+        restoreTabs();
+        maybeAutoResumeTasks();
     }
 
     private void maybeAutoResumeTasks() {
@@ -566,7 +580,7 @@ public final class ScriptBrowserActivity extends Activity {
     }
 
     private void persistTabs() {
-        if (store == null) return;
+        if (store == null || !storeInitialized) return;
         JSONArray arr = new JSONArray();
         for (Tab t : tabs) {
             if (!BrowserUrls.allowed(t.url)) continue;
@@ -1426,7 +1440,7 @@ public final class ScriptBrowserActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         resumed = true;
-        if (store != null) {
+        if (store != null && storeInitialized) {
             reloadScriptsCache();
             for (Tab t : tabs) attachStartScripts(t);
             Tab cur = current();

@@ -99,7 +99,7 @@ public final class BrowserTaskService extends Service {
         createChannel();
         try {
             BrowserProcessLock.ensureWebViewProfile();
-            store = new BrowserScriptStore(this);
+            store = BrowserScriptStore.getInstance(this);
             bridge = new BrowserScriptBridge(this, store, handler, taskId -> {
                 TaskRunner runner = runners.get(taskId);
                 if (runner != null) runner.reloadNow();
