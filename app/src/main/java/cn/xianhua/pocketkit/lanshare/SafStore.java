@@ -31,10 +31,8 @@ final class SafStore implements LanServer.Store {
     private final ContentResolver resolver;
     private final Uri tree;
     private final Uri directory;
-    /** 本次会话新建的文档：文件名 → 文档 URI。 */
-    private final Map<String, Uri> uploads = new LinkedHashMap<>();
-    /** 文件名 → 给浏览器看的 id。id 必须是纯 ASCII：路径里的百分号编码不做解码，中文名对不上。 */
-    private final Map<String, String> ids = new LinkedHashMap<>();
+    /** 本次会话新建的文档：文件名 → 已缓存元数据的共享条目（含纯 ASCII id 与精确大小）。 */
+    private final Map<String, LanServer.SharedFile> uploads = new LinkedHashMap<>();
     private int nextId;
 
     SafStore(ContentResolver resolver, Uri tree) {
@@ -75,7 +73,7 @@ final class SafStore implements LanServer.Store {
         return names;
     }
 
-    @Override public LanServer.Sink create(final String uniqueName, long expectedBytes) throws IOException {
+    @Override public LanServer.Sink create(final String uniqueName, final long expectedBytes) throws IOException {
         final Uri document;
         try {
             document = DocumentsContract.createDocument(resolver, directory, mime(uniqueName), uniqueName);
@@ -86,20 +84,32 @@ final class SafStore implements LanServer.Store {
             throw new IOException("系统没有在接收目录里创建成功，可能空间不足");
         }
         return new LanServer.Sink() {
-            private OutputStream stream;
+            private CountingOutputStream stream;
+            private boolean opened;
 
             @Override public OutputStream open() throws IOException {
-                stream = resolver.openOutputStream(document, "w");
-                if (stream == null) {
+                OutputStream raw = resolver.openOutputStream(document, "w");
+                if (raw == null) {
                     throw new IOException("无法写入接收目录");
                 }
+                stream = new CountingOutputStream(raw);
+                opened = true;
                 return stream;
             }
 
             @Override public void commit() {
+                long resolvedSize;
+                if (opened && stream != null) {
+                    resolvedSize = stream.bytesWritten();
+                } else if (expectedBytes >= 0) {
+                    resolvedSize = expectedBytes;
+                } else {
+                    resolvedSize = size(document);
+                }
                 synchronized (uploads) {
-                    uploads.put(uniqueName, document);
-                    ids.put(uniqueName, "u" + (++nextId));
+                    String id = "u" + (++nextId);
+                    uploads.put(uniqueName, new LanServer.SharedFile(
+                            id, uniqueName, resolvedSize, true, document, null));
                 }
             }
 
@@ -122,18 +132,9 @@ final class SafStore implements LanServer.Store {
     }
 
     @Override public List<LanServer.SharedFile> uploaded() {
-        List<LanServer.SharedFile> result = new ArrayList<>();
         synchronized (uploads) {
-            for (Map.Entry<String, Uri> entry : uploads.entrySet()) {
-                String id = ids.get(entry.getKey());
-                if (id == null) {
-                    continue;
-                }
-                result.add(new LanServer.SharedFile(
-                        id, entry.getKey(), size(entry.getValue()), true, entry.getValue(), null));
-            }
+            return new ArrayList<>(uploads.values());
         }
-        return result;
     }
 
     @Override public InputStream open(LanServer.SharedFile file) throws IOException {
@@ -160,8 +161,10 @@ final class SafStore implements LanServer.Store {
             throw new IOException("删除被系统拒绝，授权可能已失效", ex);
         }
         synchronized (uploads) {
-            uploads.remove(file.name);
-            ids.remove(file.name);
+            LanServer.SharedFile existing = uploads.get(file.name);
+            if (existing != null && document.equals(existing.handle)) {
+                uploads.remove(file.name);
+            }
         }
         return true;
     }
