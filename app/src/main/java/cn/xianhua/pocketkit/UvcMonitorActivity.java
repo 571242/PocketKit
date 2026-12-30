@@ -228,8 +228,21 @@ public final class UvcMonitorActivity extends Activity {
         if (usbHostSupported) {
             usbHelper = new UvcUsbHelper(this, usbListener);
         }
-        audioPassthrough = new UacAudioPassthrough(this, (status, detail) ->
-                mainHandler.post(() -> onAudioStatusChanged(status, detail)));
+        audioPassthrough = new UacAudioPassthrough(this, new UacAudioPassthrough.Listener() {
+            @Override
+            public void onStateChanged(UacAudioPassthrough.State state, UacAudioPassthrough.PcmFormat activeFormat) {
+                mainHandler.post(() -> onAudioStateChanged(state, activeFormat));
+            }
+
+            @Override
+            public void onRoutingFallbackBlocked(int routedDeviceType) {
+                mainHandler.post(() -> {
+                    audioStatusText = "已拦截非 USB 音频";
+                    updateAudioButton();
+                    updateBadges();
+                });
+            }
+        });
 
         buildUi();
         setupGestures();
@@ -736,13 +749,17 @@ public final class UvcMonitorActivity extends Activity {
 
     /* ---------------- 音频透传 ---------------- */
 
+    private boolean hasRecordAudioPermission() {
+        return checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
+    }
+
     private void startAudioIfPermitted() {
         if (audioPassthrough.isMuted()) {
             audioStatusText = "已静音";
             updateAudioButton();
             return;
         }
-        if (!UacAudioPassthrough.hasRecordPermission(this)) {
+        if (!hasRecordAudioPermission()) {
             audioStatusText = "点声音授权";
             updateAudioButton();
             return;
@@ -752,42 +769,50 @@ public final class UvcMonitorActivity extends Activity {
     }
 
     private void toggleAudioMute() {
+        if (!hasRecordAudioPermission()) {
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_RECORD_AUDIO);
+            return;
+        }
         if (audioPassthrough.isMuted()) {
-            if (!UacAudioPassthrough.hasRecordPermission(this)) {
-                requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_RECORD_AUDIO);
-                return;
-            }
             audioPassthrough.setMuted(false);
-            if (streaming) {
+            if (streaming && !audioPassthrough.isStreaming()) {
                 audioPassthrough.start();
             }
+            onAudioStateChanged(audioPassthrough.getState(), audioPassthrough.getActiveFormat());
         } else {
             audioPassthrough.setMuted(true);
+            audioStatusText = "已静音";
+            updateAudioButton();
+            updateBadges();
         }
-        updateAudioButton();
-        updateBadges();
     }
 
-    private void onAudioStatusChanged(UacAudioPassthrough.Status status, String detail) {
-        switch (status) {
-            case STREAMING:
-                audioStatusText = "音频 " + detail;
-                break;
-            case MUTED:
-                audioStatusText = "已静音";
-                break;
-            case NEED_PERMISSION:
-                audioStatusText = "需录音权限";
-                break;
-            case NO_USB_AUDIO:
-                audioStatusText = "无 USB 音频";
-                break;
-            case ERROR:
-                audioStatusText = "音频异常";
-                break;
-            default:
-                audioStatusText = "";
-                break;
+    private void onAudioStateChanged(UacAudioPassthrough.State state, UacAudioPassthrough.PcmFormat activeFormat) {
+        if (audioPassthrough.isMuted()) {
+            audioStatusText = "已静音";
+        } else {
+            switch (state) {
+                case STREAMING:
+                    if (activeFormat != null) {
+                        String rateLabel = (activeFormat.sampleRate % 1000 == 0)
+                                ? (activeFormat.sampleRate / 1000) + "kHz"
+                                : String.format(Locale.US, "%.1fkHz", activeFormat.sampleRate / 1000.0);
+                        String chLabel = activeFormat.channelCount == 2 ? "立体声" : "单声道";
+                        audioStatusText = "音频 " + rateLabel + " " + chLabel;
+                    } else {
+                        audioStatusText = "音频透传中";
+                    }
+                    break;
+                case PERMISSION_DENIED:
+                    audioStatusText = "需录音权限";
+                    break;
+                case WAITING_FOR_USB_AUDIO:
+                    audioStatusText = "无 USB 音频";
+                    break;
+                default:
+                    audioStatusText = "";
+                    break;
+            }
         }
         updateAudioButton();
         updateBadges();

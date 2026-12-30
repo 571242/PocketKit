@@ -14,6 +14,23 @@ This is not a distribution of the complete Legado application.
 
 Reading dependency and distribution notes: docs/reading-licenses.md
 Original SDK and dataset notices remain bundled in app/src/main/assets/.
+
+UVC Monitor third-party library notices (GitHub issue #3):
+- cptskippy/UVCCamera (Android UVC wrapper)
+  Source: https://github.com/cptskippy/UVCCamera
+  License: Apache License 2.0 (LICENSES/Apache-2.0.txt)
+- libusb (bundled native library: libusb100.so)
+  Source: https://github.com/libusb/libusb
+  License: GNU Lesser General Public License v2.1 or later (LICENSES/LGPL-2.1.txt)
+- libuvc (bundled native library: libuvc.so)
+  Source: https://github.com/libuvc/libuvc
+  License: BSD 3-Clause License (LICENSES/BSD-3-Clause.txt)
+- libjpeg-turbo (bundled native library: libjpeg-turbo1500.so)
+  Source: https://github.com/libjpeg-turbo/libjpeg-turbo
+  Licenses: Independent JPEG Group (IJG) License, Modified BSD 3-Clause License,
+  and zlib License (LICENSES/IJG.txt, LICENSES/BSD-3-Clause.txt)
+  This software is based in part on the work of the Independent JPEG Group.
+
 A GPL license for project source is not a certification that all bundled SDKs
 or content can be redistributed together under GPL. No public binary release
 or complete third-party legal compliance review is implied by this development build.

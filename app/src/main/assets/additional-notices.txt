@@ -168,15 +168,25 @@ GPL-3.0 许可原文：https://raw.githubusercontent.com/MetaCubeX/meta-rules-da
 随包快照提取自上游固定 commit：7b9e1a337e03bd83af470c044c72521ff0be6076（总计 627,956 B，141,422 条）。
 不含任何可执行的内核代码或节点配置；GPL-3.0 完整许可文本保留于 assets/GPL-3.0.txt。
 
-UVCCamera 1.0.0 (USB Video Class native bridge for U01)
+UVC Monitor native capture dependencies (cptskippy/UVCCamera 1.0.0 for U01)
 Upstream source: https://github.com/cptskippy/UVCCamera/tree/v1.0.0 (commit 05633fead14a41a16e1f9f9eab798e51542556db)
 Hard fork of https://github.com/alexey-pelykh/UVCCamera and original https://github.com/saki4510t/UVCCamera
 Copyright (c) 2014-2017 saki t_saki@serenegiant.com; contributors to Alexey Pelykh's UVCCamera and cptskippy/UVCCamera.
-License: Apache License, Version 2.0 (full text included in bundled dependency notices).
 Native libraries built with Android NDK r28 (16 KiB ELF page alignment, arm64-v8a & armeabi-v7a):
-- libusb (LGPL-2.1)
-- libuvc (BSD-3-Clause)
-- libjpeg-turbo 1.5.0 (IJG / Modified BSD-3-Clause / zlib)
-- rapidjson (MIT)
+- cptskippy/UVCCamera (Android UVC wrapper, libUVCCamera.so)
+  Source: https://github.com/cptskippy/UVCCamera
+  License: Apache License 2.0 (see LICENSES/Apache-2.0.txt and bundled Apache-2.0 notice).
+- libusb (libusb100.so)
+  Source: https://github.com/libusb/libusb
+  License: GNU Lesser General Public License, version 2.1 or later (LGPL-2.1+, see LICENSES/LGPL-2.1.txt).
+- libuvc (libuvc.so)
+  Source: https://github.com/libuvc/libuvc
+  License: BSD 3-Clause License (see LICENSES/BSD-3-Clause.txt).
+- libjpeg-turbo 1.5.0 (libjpeg-turbo1500.so)
+  Source: https://github.com/libjpeg-turbo/libjpeg-turbo
+  Licenses: Independent JPEG Group (IJG) License, Modified 3-clause BSD License, and zlib License
+  (see LICENSES/IJG.txt and LICENSES/BSD-3-Clause.txt).
+  This software is based in part on the work of the Independent JPEG Group.
+- rapidjson
+  License: MIT License.
 AAR SHA256: 625a0454b6d15851e2596ea57de8fdbaa101567c8672ab67a5a3f1e36f89241f
-

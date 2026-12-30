@@ -1,11 +1,25 @@
 package cn.xianhua.pocketkit.remote;
 
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 
 /** Opens the client that matches a session's protocol. */
 public final class RemoteClients {
 
+    public static final int COPY_BUFFER_SIZE = 64 * 1024;
+
     private RemoteClients() {}
+
+    /** Copies until the stream ends in 64 KiB chunks. 0-byte reads are legal and do not mean EOF. */
+    public static void copy(InputStream in, OutputStream out) throws IOException {
+        byte[] buffer = new byte[COPY_BUFFER_SIZE];
+        int n;
+        while ((n = in.read(buffer)) != -1) {
+            if (n == 0) continue;
+            out.write(buffer, 0, n);
+        }
+    }
 
     public static RemoteClient open(RemoteSession session, String password) throws IOException {
         if (session == null) throw new IOException("没有选择连接");

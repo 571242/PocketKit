@@ -1,9 +1,9 @@
 package cn.xianhua.pocketkit.remote;
 
 import java.io.Closeable;
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.OutputStream;
 import java.util.List;
 
 /**
@@ -30,8 +30,8 @@ public interface RemoteClient extends Closeable {
     /** Opens a file for reading. The caller closes it. */
     InputStream open(String path) throws IOException;
 
-    /** Creates or truncates a file for writing. The caller closes it. */
-    OutputStream create(String path) throws IOException;
+    /** Uploads a complete local file, finalizing the remote transaction before returning. */
+    void upload(String path, File source) throws IOException;
 
     void delete(String path, boolean directory) throws IOException;
 
