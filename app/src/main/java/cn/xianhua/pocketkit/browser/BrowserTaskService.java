@@ -103,7 +103,7 @@ public final class BrowserTaskService extends Service {
         createChannel();
         try {
             BrowserProcessLock.ensureWebViewProfile();
-            store = new BrowserScriptStore(this);
+            store = BrowserScriptStore.getInstance(this);
             bridge = new BrowserScriptBridge(this, store, handler, taskId -> {
                 TaskRunner runner = runners.get(taskId);
                 if (runner != null) runner.reloadNow();
@@ -342,7 +342,11 @@ public final class BrowserTaskService extends Service {
 
         if (BrowserProcessLock.isIdle()) {
             final File profile = new File(getApplicationInfo().dataDir, "app_webview_" + BrowserProcessLock.SCRIPT_PROFILE_SUFFIX);
+            final BrowserScriptStore currentStore = store;
             workers.execute(() -> {
+                if (currentStore != null) {
+                    currentStore.flushPendingWrites(1500L);
+                }
                 settledCookies(profile);
                 handler.post(() -> {
                     if (BrowserProcessLock.isIdle()) {
