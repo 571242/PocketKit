@@ -62,10 +62,11 @@ def main():
     files.extend(str(proxy / name) for name in ('SrsRuleSet.java', 'ProxyConfig.java', 'ProxyRules.java', 'ProxyProfileManager.java'))
     files.append(str(ROOT / 'tools/proxy-selftest/stub/cn/xianhua/pocketkit/proxy/ProxyState.java'))
     files.append(str(test / 'SubscriptionCompatibilitySelfTest.java'))
+    exe = '.exe' if os.name == 'nt' else ''
     cp = os.pathsep.join(map(str, (JSON, YAML)))
-    subprocess.run([str(JDK / 'bin/javac.exe'), '-encoding', 'UTF-8', '-cp', cp,
+    subprocess.run([str(JDK / f'bin/javac{exe}'), '-encoding', 'UTF-8', '-cp', cp,
                     '-d', str(classes), *files], check=True)
-    subprocess.run([str(JDK / 'bin/java.exe'), '-Dfile.encoding=UTF-8',
+    subprocess.run([str(JDK / f'bin/java{exe}'), '-Dfile.encoding=UTF-8',
                     '-Djava.io.tmpdir=' + str(OUT), '-cp', os.pathsep.join((str(classes), cp)),
                     'cn.xianhua.pocketkit.proxy.SubscriptionCompatibilitySelfTest'], check=True)
 

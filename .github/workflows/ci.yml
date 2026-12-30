@@ -1,0 +1,182 @@
+name: PocketKit CI
+
+on:
+  pull_request:
+    branches: [master]
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  SING_BOX_VERSION: v1.14.3
+  LIBBOX_RELEASE_TAG: deps-libbox-1.14.3
+  LIBBOX_AAR_PATH: app/libs/libbox-1.14.3.aar
+
+jobs:
+  build-and-verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Ensure Android SDK 36 and build-tools 36.0.0
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDKMANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+          yes | "${SDKMANAGER}" --licenses >/dev/null || true
+          "${SDKMANAGER}" "platforms;android-36" "build-tools;36.0.0"
+
+      - name: Restore cached libbox AAR
+        id: cache-libbox
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.LIBBOX_AAR_PATH }}
+          key: libbox-1.14.3-v1
+
+      - name: Fetch libbox AAR from repository dependency release
+        id: fetch-libbox
+        if: steps.cache-libbox.outputs.cache-hit != 'true'
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set +e
+          python3 tools/fetch-libbox.py --repo "${GITHUB_REPOSITORY}" --tag "${LIBBOX_RELEASE_TAG}"
+          rc=$?
+          set -e
+          if [ "$rc" -eq 0 ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          elif [ "$rc" -eq 2 ]; then
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Release ${LIBBOX_RELEASE_TAG} is not published yet; bootstrapping libbox from SagerNet/sing-box ${SING_BOX_VERSION}."
+          else
+            exit "$rc"
+          fi
+
+      - name: Set up Go (bootstrap fallback)
+        if: steps.cache-libbox.outputs.cache-hit != 'true' && steps.fetch-libbox.outputs.ready != 'true'
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.5'
+          check-latest: true
+
+      - name: Build libbox-1.14.3.aar from SagerNet/sing-box (bootstrap fallback)
+        id: build-libbox
+        if: steps.cache-libbox.outputs.cache-hit != 'true' && steps.fetch-libbox.outputs.ready != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          NDK_VER="28.0.13004108"
+          SDKMANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+          "${SDKMANAGER}" "ndk;${NDK_VER}"
+          export ANDROID_NDK_HOME="${ANDROID_HOME}/ndk/${NDK_VER}"
+          export NDK="${ANDROID_NDK_HOME}"
+          export PATH="$(go env GOPATH)/bin:${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin:${PATH}"
+
+          go install -v github.com/sagernet/gomobile/cmd/gomobile@v0.1.13
+          go install -v github.com/sagernet/gomobile/cmd/gobind@v0.1.13
+          gomobile init
+
+          rm -rf /tmp/sing-box
+          git clone --depth=1 --branch "${SING_BOX_VERSION}" https://github.com/SagerNet/sing-box.git /tmp/sing-box
+          cd /tmp/sing-box
+
+          VERSION="${SING_BOX_VERSION#v}"
+          LDFLAGS="-X github.com/sagernet/sing-box/constant.Version=${VERSION} -X runtime.godebugDefault=multipathtcp=0,tlssha1=1 -checklinkname=0 -s -w -buildid="
+          TAGS="with_gvisor,with_quic,with_wireguard,with_utls,with_naive_outbound,with_clash_api,with_usbip,with_openvpn,with_openconnect,badlinkname,tfogo_checklinkname0,with_tailscale,ts_omit_logtail,ts_omit_ssh,ts_omit_drive,ts_omit_taildrop,ts_omit_webclient,ts_omit_doctor,ts_omit_capture,ts_omit_kube,ts_omit_aws,ts_omit_synology,ts_omit_bird"
+
+          CGO_LDFLAGS="-Wl,-z,max-page-size=16384" gomobile bind -v \
+            -o "${GITHUB_WORKSPACE}/${LIBBOX_AAR_PATH}" \
+            -target android/arm64,android/arm,android/amd64 \
+            -androidapi 24 \
+            -javapkg=io.nekohasekai \
+            -libname=box \
+            -trimpath \
+            -buildvcs=false \
+            -ldflags "${LDFLAGS}" \
+            -tags "${TAGS}" \
+            ./experimental/libbox
+
+          sha256sum "${GITHUB_WORKSPACE}/${LIBBOX_AAR_PATH}" | awk '{print $1}' > "${GITHUB_WORKSPACE}/.scratch-libbox.sha256"
+          echo "built=true" >> "$GITHUB_OUTPUT"
+
+      - name: Verify libbox AAR integrity and 16 KiB ELF alignment
+        shell: bash
+        run: python3 tools/fetch-libbox.py --verify-only
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build Debug APK and run unit tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .scratch
+          chmod +x gradlew
+          ./gradlew --console=plain :app:resolveToolDependencies :app:assembleDebug :app:testDebugUnitTest
+
+      - name: Run startup and proxy self-tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tools/startup-selftest/run.py
+          python3 tools/startup-selftest/insets_order.py
+          pwsh -NoLogo -NoProfile -File tools/proxy-selftest/run.ps1
+          pwsh -NoLogo -NoProfile -File tools/proxy-bypass-selftest/run.ps1
+
+      - name: Run APK release verification gates
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+          MANIFEST="app/build/intermediates/merged_manifest/debug/processDebugMainManifest/AndroidManifest.xml"
+          CLASSES="app/build/intermediates/javac/debug/compileDebugJavaWithJavac/classes"
+          COV=".scratch/ci-coverage.json"
+
+          VERSION_NAME="$(sed -n "s/.*versionName '\([^']*\)'.*/\1/p" app/build.gradle | head -n 1)"
+          VERSION_CODE="$(sed -n "s/.*versionCode \([0-9]*\).*/\1/p" app/build.gradle | head -n 1)"
+          echo "Verifying PocketKit ${VERSION_NAME} (versionCode=${VERSION_CODE})"
+
+          "${ANDROID_HOME}/build-tools/36.0.0/aapt2" dump badging "${APK}" | head -n 3
+          python3 tools/release-coverage.py --classes "${CLASSES}" --catalog app/src/main/assets/selected-tools.json --out "${COV}"
+          python3 tools/release-verify.py --apk "${APK}" --manifest "${MANIFEST}" --catalog app/src/main/assets/selected-tools.json --coverage "${COV}" --version-name "${VERSION_NAME}" --version-code "${VERSION_CODE}"
+          python3 tools/verify-proxy-apk.py "${APK}"
+          python3 tools/verify-manager-release.py --apk "${APK}" --manifest "${MANIFEST}" --root .
+
+      - name: Upload Debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PocketKit-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 14
+
+      - name: Upload freshly built libbox AAR artifact
+        if: steps.build-libbox.outputs.built == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: libbox-1.14.3-aar
+          path: |
+            app/libs/libbox-1.14.3.aar
+            .scratch-libbox.sha256
+          retention-days: 7

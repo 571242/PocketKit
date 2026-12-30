@@ -1,0 +1,107 @@
+name: Publish libbox Dependency Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      sing_box_version:
+        description: 'Upstream SagerNet/sing-box tag to build'
+        required: true
+        default: 'v1.14.3'
+      release_tag:
+        description: 'Target GitHub Release tag (always marked prerelease, never Latest)'
+        required: true
+        default: 'deps-libbox-1.14.3'
+
+permissions:
+  contents: write
+
+jobs:
+  publish-libbox:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Set up Go 1.25.5
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.5'
+          check-latest: true
+
+      - name: Build libbox AAR from SagerNet/sing-box
+        shell: bash
+        env:
+          SING_BOX_VERSION: ${{ inputs.sing_box_version }}
+        run: |
+          set -euo pipefail
+          NDK_VER="28.0.13004108"
+          SDKMANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+          yes | "${SDKMANAGER}" --licenses >/dev/null || true
+          "${SDKMANAGER}" "platforms;android-36" "build-tools;36.0.0" "ndk;${NDK_VER}"
+
+          export ANDROID_NDK_HOME="${ANDROID_HOME}/ndk/${NDK_VER}"
+          export NDK="${ANDROID_NDK_HOME}"
+          export PATH="$(go env GOPATH)/bin:${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin:${PATH}"
+
+          go install -v github.com/sagernet/gomobile/cmd/gomobile@v0.1.13
+          go install -v github.com/sagernet/gomobile/cmd/gobind@v0.1.13
+          gomobile init
+
+          rm -rf /tmp/sing-box
+          git clone --depth=1 --branch "${SING_BOX_VERSION}" https://github.com/SagerNet/sing-box.git /tmp/sing-box
+          cd /tmp/sing-box
+
+          VERSION="${SING_BOX_VERSION#v}"
+          ASSET_NAME="libbox-${VERSION}.aar"
+          LDFLAGS="-X github.com/sagernet/sing-box/constant.Version=${VERSION} -X runtime.godebugDefault=multipathtcp=0,tlssha1=1 -checklinkname=0 -s -w -buildid="
+          TAGS="with_gvisor,with_quic,with_wireguard,with_utls,with_naive_outbound,with_clash_api,with_usbip,with_openvpn,with_openconnect,badlinkname,tfogo_checklinkname0,with_tailscale,ts_omit_logtail,ts_omit_ssh,ts_omit_drive,ts_omit_taildrop,ts_omit_webclient,ts_omit_doctor,ts_omit_capture,ts_omit_kube,ts_omit_aws,ts_omit_synology,ts_omit_bird"
+
+          CGO_LDFLAGS="-Wl,-z,max-page-size=16384" gomobile bind -v \
+            -o "${GITHUB_WORKSPACE}/app/libs/${ASSET_NAME}" \
+            -target android/arm64,android/arm,android/amd64 \
+            -androidapi 24 \
+            -javapkg=io.nekohasekai \
+            -libname=box \
+            -trimpath \
+            -buildvcs=false \
+            -ldflags "${LDFLAGS}" \
+            -tags "${TAGS}" \
+            ./experimental/libbox
+
+          cd "${GITHUB_WORKSPACE}"
+          python3 tools/fetch-libbox.py --verify-only --out "app/libs/${ASSET_NAME}"
+          sha256sum "app/libs/${ASSET_NAME}" | awk '{print $1}' > "app/libs/${ASSET_NAME}.sha256"
+          echo "ASSET_NAME=${ASSET_NAME}" >> "$GITHUB_ENV"
+
+      - name: Publish prerelease dependency asset (never replaces Latest APK release)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          SING_BOX_VERSION: ${{ inputs.sing_box_version }}
+        run: |
+          set -euo pipefail
+          NOTES="Prebuilt \`${ASSET_NAME}\` compiled from \`SagerNet/sing-box@${SING_BOX_VERSION}\` (android/arm64, android/arm, android/amd64, API 24, 16 KiB ELF aligned) for PocketKit CI and cloud sandboxes. Marked as prerelease so in-app \`RepositoryUpdater\` (\`/releases/latest\`) is unaffected."
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            gh release upload "${RELEASE_TAG}" "app/libs/${ASSET_NAME}" "app/libs/${ASSET_NAME}.sha256" --clobber
+            gh release edit "${RELEASE_TAG}" --prerelease --latest=false --notes "${NOTES}"
+          else
+            gh release create "${RELEASE_TAG}" "app/libs/${ASSET_NAME}" "app/libs/${ASSET_NAME}.sha256" \
+              --title "Build dependency: ${ASSET_NAME}" \
+              --notes "${NOTES}" \
+              --prerelease \
+              --latest=false
+          fi

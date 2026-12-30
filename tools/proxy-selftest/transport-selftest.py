@@ -374,13 +374,14 @@ def main():
     classes = OUT / 'classes'
     classes.mkdir(exist_ok=True)
     source_dir = ROOT / 'app/src/main/java/cn/xianhua/pocketkit/proxy'
+    exe = '.exe' if os.name == 'nt' else ''
     cp = os.pathsep.join([str(JSON), str(ANDROID)])
-    subprocess.run([str(JDK / 'bin/javac.exe'), '-encoding', 'UTF-8', '-cp', cp,
+    subprocess.run([str(JDK / f'bin/javac{exe}'), '-encoding', 'UTF-8', '-cp', cp,
                     '-d', str(classes), *sources,
                     str(source_dir / 'SrsRuleSet.java'),
                     str(source_dir / 'ProxyRules.java'),
                     str(source_dir / 'ProxyRulesStore.java')], check=True)
-    subprocess.run([str(JDK / 'bin/java.exe'), '-Dfile.encoding=UTF-8',
+    subprocess.run([str(JDK / f'bin/java{exe}'), '-Dfile.encoding=UTF-8',
                     '-Djava.io.tmpdir=' + str(OUT),
                     '-cp', os.pathsep.join([str(classes), cp]),
                     'cn.xianhua.pocketkit.proxy.CloudTransportSelfTest', str(ROOT)], check=True)
