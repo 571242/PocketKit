@@ -351,7 +351,15 @@ public final class ProxyConfigSelfTest {
             JSONArray rules = route.getJSONArray("rules");
             check(hasAction(rules, "hijack-dns"), mode + ": hijack-dns rule");
             check(hasAction(rules, "sniff"), mode + ": sniff rule");
-            check(hasAction(rules, "reject"), mode + ": local quic reject rule");
+            boolean foundQuicRejectNoDrop = false;
+            for (int i = 0; i < rules.length(); i++) {
+                JSONObject r = rules.getJSONObject(i);
+                if ("quic".equals(r.optString("protocol")) && "reject".equals(r.optString("action"))) {
+                    check(r.optBoolean("no_drop", false), mode + ": quic reject sets no_drop=true");
+                    foundQuicRejectNoDrop = true;
+                }
+            }
+            check(foundQuicRejectNoDrop, mode + ": local quic reject rule with no_drop=true");
             check(hasRoute(rules, "direct", "ip_is_private"), mode + ": private ip direct");
             boolean hasCn = hasRoute(rules, "direct", "domain_suffix");
             check(hasCn == "Rule".equals(mode), mode + ": .cn direct only in RULE mode");
@@ -393,15 +401,16 @@ public final class ProxyConfigSelfTest {
         check(containsTag(rules.getJSONObject(4).getJSONArray("rule_set"), ProxyRules.TAG_GEOSITE_CN)
                 && "direct".equals(rules.getJSONObject(4).getString("outbound")),
                 "srs route[4]=geosite-cn direct");
-        check("quic".equals(rules.getJSONObject(5).optString("protocol"))
-                && "reject".equals(rules.getJSONObject(5).getString("action")),
-                "srs route[5]=quic reject after direct rules");
-        check(containsTag(rules.getJSONObject(6).getJSONArray("rule_set"), ProxyRules.TAG_GEOSITE_GEOLOCATION_NOT_CN)
-                && "proxy".equals(rules.getJSONObject(6).getString("outbound")),
-                "srs route[6]=geosite-geolocation-!cn proxy");
-        check(containsTag(rules.getJSONObject(7).getJSONArray("rule_set"), ProxyRules.TAG_GEOIP_CN)
-                && "direct".equals(rules.getJSONObject(7).getString("outbound")),
-                "srs route[7]=geoip-cn direct without blocking direct-dns resolve");
+        check(containsTag(rules.getJSONObject(5).getJSONArray("rule_set"), ProxyRules.TAG_GEOIP_CN)
+                && "direct".equals(rules.getJSONObject(5).getString("outbound")),
+                "srs route[5]=geoip-cn direct before quic reject");
+        check("quic".equals(rules.getJSONObject(6).optString("protocol"))
+                && "reject".equals(rules.getJSONObject(6).getString("action"))
+                && rules.getJSONObject(6).optBoolean("no_drop", false),
+                "srs route[6]=quic reject with no_drop=true after geoip-cn");
+        check(containsTag(rules.getJSONObject(7).getJSONArray("rule_set"), ProxyRules.TAG_GEOSITE_GEOLOCATION_NOT_CN)
+                && "proxy".equals(rules.getJSONObject(7).getString("outbound")),
+                "srs route[7]=geosite-geolocation-!cn proxy after quic reject");
 
         JSONArray dnsRules = cfg.getJSONObject("dns").getJSONArray("rules");
         check(dnsRules.length() >= 6, "srs dns.rules has local bypass + direct bypass + private + cn + HTTPS/SVCB + fakeip rules");
@@ -463,10 +472,16 @@ public final class ProxyConfigSelfTest {
             JSONObject r = routeRules.getJSONObject(i);
             if ("Direct".equals(r.optString("clash_mode")) && "direct".equals(r.optString("outbound"))) directIdx = i;
             if ("logical".equals(r.optString("type")) && "reject".equals(r.optString("action"))
-                    && r.toString().contains("\"Global\"") && r.toString().contains("\"quic\"")) globalQuicRejectIdx = i;
+                    && r.toString().contains("\"Global\"") && r.toString().contains("\"quic\"")) {
+                check(r.optBoolean("no_drop", false), "unified Global quic reject sets no_drop=true");
+                globalQuicRejectIdx = i;
+            }
             if ("Global".equals(r.optString("clash_mode")) && "proxy".equals(r.optString("outbound"))) globalIdx = i;
             if (r.has("domain_suffix") && "direct".equals(r.optString("outbound"))) cnIdx = i;
-            if ("quic".equals(r.optString("protocol")) && "reject".equals(r.optString("action"))) ruleQuicRejectIdx = i;
+            if ("quic".equals(r.optString("protocol")) && "reject".equals(r.optString("action"))) {
+                check(r.optBoolean("no_drop", false), "unified fallback quic reject sets no_drop=true");
+                ruleQuicRejectIdx = i;
+            }
         }
         check(directIdx >= 0 && globalQuicRejectIdx > directIdx && globalIdx > globalQuicRejectIdx,
                 "unified keeps Direct bypassing QUIC reject and Global rejecting QUIC");
@@ -485,6 +500,20 @@ public final class ProxyConfigSelfTest {
         JSONObject unifiedBinary = new JSONObject(ProxyConfig.buildUnifiedRuntimeConfig(
                 pool, ProxyConfig.AUTO_SELECT_TAG, "Global", "sec", srsRules, 19093));
         checkUnifiedGlobalDnsOrder(unifiedBinary.getJSONObject("dns").getJSONArray("rules"), "unified-binary", ProxyRules.TAG_GEOSITE_CN);
+        JSONArray unifiedBinaryRoute = unifiedBinary.getJSONObject("route").getJSONArray("rules");
+        int uBinGeoipCn = -1, uBinQuicReject = -1, uBinNotCn = -1;
+        for (int i = 0; i < unifiedBinaryRoute.length(); i++) {
+            JSONObject r = unifiedBinaryRoute.getJSONObject(i);
+            if ("reject".equals(r.optString("action")) && r.toString().contains("\"quic\"")) {
+                check(r.optBoolean("no_drop", false), "unified-binary quic reject sets no_drop=true");
+            }
+            JSONArray rs = r.optJSONArray("rule_set");
+            if (rs != null && containsTag(rs, ProxyRules.TAG_GEOIP_CN)) uBinGeoipCn = i;
+            if ("quic".equals(r.optString("protocol")) && "reject".equals(r.optString("action"))) uBinQuicReject = i;
+            if (rs != null && containsTag(rs, ProxyRules.TAG_GEOSITE_GEOLOCATION_NOT_CN)) uBinNotCn = i;
+        }
+        check(uBinGeoipCn >= 0 && uBinQuicReject > uBinGeoipCn && uBinNotCn > uBinQuicReject,
+                "unified-binary orders geoip-cn < quic reject < geosite-geolocation-!cn");
 
         ProxyRules legacyRules = ProxyRules.parse("{\"schemaVersion\":1,\"rules\":{"
                 + "\"direct\":{\"domain\":[\"probe.douyin.com\"],\"domain_suffix\":[\".qq.com\"]},"
@@ -492,6 +521,16 @@ public final class ProxyConfigSelfTest {
         JSONObject unifiedLegacy = new JSONObject(ProxyConfig.buildUnifiedRuntimeConfig(
                 pool, "node_0", "Rule", "sec", legacyRules, 19094));
         checkUnifiedGlobalDnsOrder(unifiedLegacy.getJSONObject("dns").getJSONArray("rules"), "unified-legacy", "probe.douyin.com");
+        JSONArray unifiedLegacyRoute = unifiedLegacy.getJSONObject("route").getJSONArray("rules");
+        int uLegacyQuicCount = 0;
+        for (int i = 0; i < unifiedLegacyRoute.length(); i++) {
+            JSONObject r = unifiedLegacyRoute.getJSONObject(i);
+            if ("reject".equals(r.optString("action")) && r.toString().contains("\"quic\"")) {
+                check(r.optBoolean("no_drop", false), "unified-legacy quic reject sets no_drop=true");
+                uLegacyQuicCount++;
+            }
+        }
+        check(uLegacyQuicCount == 2, "unified-legacy emits 2 quic reject rules with no_drop=true");
     }
 
     /** 验证六参 buildRuntimeConfigWithPool：自定义 Clash API 端口、端口回退与坏候选节点容错。 */
