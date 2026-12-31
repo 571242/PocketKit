@@ -32,6 +32,7 @@ import cn.xianhua.pocketkit.voice.PcmTrackStore;
 import cn.xianhua.pocketkit.voice.StreamingAudioPlayer;
 import cn.xianhua.pocketkit.voice.VoiceProcessor;
 import cn.xianhua.pocketkit.voice.VoiceStorage;
+import cn.xianhua.pocketkit.voice.VoiceTeardownCoordinator;
 import cn.xianhua.pocketkit.voice.WaveformPeaks;
 import cn.xianhua.pocketkit.voice.WaveformView;
 
@@ -61,6 +62,7 @@ public class VoiceToolsActivity extends BaseToolActivity {
     private final DspVoiceProcessor processor = new DspVoiceProcessor();
     private final AudioWorkbenchEngine workbench = new AudioWorkbenchEngine();
     private final StreamingAudioPlayer streamingPlayer = new StreamingAudioPlayer();
+    private final VoiceTeardownCoordinator teardownCoordinator = new VoiceTeardownCoordinator();
 
     private volatile AudioRecord recorder;
     private PcmTrackStore recordedAudio;
@@ -106,7 +108,7 @@ public class VoiceToolsActivity extends BaseToolActivity {
 
     private EditText textInput;
     private TtsHelper ttsHelper;
-    private File synthesizedInput;
+    private volatile File synthesizedInput;
     private String inputMode;
     private Spinner inputModeSpinner;
     private boolean updatingInputSpinner;
@@ -590,6 +592,11 @@ public class VoiceToolsActivity extends BaseToolActivity {
     }
 
     private void recordLoop(AudioRecord local, int sampleRate, boolean appendToTimeline) {
+        if (!teardownCoordinator.tryEnterWorker()) {
+            recordingRequested.set(false);
+            finishOperation();
+            return;
+        }
         PcmTrackStore store = null;
         boolean kept = false;
         short[] chunk = new short[RECORD_CHUNK_SAMPLES];
@@ -616,11 +623,11 @@ public class VoiceToolsActivity extends BaseToolActivity {
                 }
             }
             if (!cancelled.get() && store.totalFrames() > 0) {
-                recordedAudio = store;
-                kept = true;
                 String label = "录音 #" + (workbench.clipCount() + 1);
                 if (appendToTimeline) workbench.addClip(store, label);
                 else workbench.replaceWithSingleClip(store, label);
+                recordedAudio = store;
+                kept = true;
                 clearProcessedOutput();
                 rebuildOriginalPeaksAndUi(String.format(Locale.ROOT,
                         "录音已停止：%.1f 秒，%d Hz。可试听、裁剪或渲染效果。",
@@ -636,6 +643,7 @@ public class VoiceToolsActivity extends BaseToolActivity {
             releaseRecorder();
             finishOperation();
             runOnUiThread(() -> { if (stopRecording != null) stopRecording.setEnabled(false); });
+            teardownCoordinator.exitWorker();
         }
     }
 
@@ -667,10 +675,10 @@ public class VoiceToolsActivity extends BaseToolActivity {
                             }
                         }, cancellation());
                 cancellation().throwIfCancelled();
-                importedAudio = decoded;
-                kept = true;
                 if (append) workbench.addClip(decoded, name);
                 else workbench.replaceWithSingleClip(decoded, name);
+                importedAudio = decoded;
+                kept = true;
                 clearProcessedOutput();
                 String chLabel = decoded.channels() == 2 ? "立体声" : "单声道";
                 rebuildOriginalPeaksAndUi(String.format(Locale.ROOT,
@@ -708,10 +716,10 @@ public class VoiceToolsActivity extends BaseToolActivity {
                                     decoded = AndroidAudioIo.decodeToStore(VoiceToolsActivity.this,
                                             Uri.fromFile(audioFile), getCacheDir(), null, cancellation());
                                     cancellation().throwIfCancelled();
-                                    kept = true;
                                     String label = "配音 #" + (workbench.clipCount() + 1);
                                     if (appendOnly) workbench.addClip(decoded, label);
                                     else workbench.replaceWithSingleClip(decoded, label);
+                                    kept = true;
                                     clearProcessedOutput();
                                     if (appendOnly) {
                                         rebuildOriginalPeaksAndUi("文字配音已追加到时间线。");
@@ -984,18 +992,25 @@ public class VoiceToolsActivity extends BaseToolActivity {
             });
             return;
         }
-        workers.execute(() -> {
-            try {
-                rebuildOriginalPeaksAndUi(message);
-            } catch (Exception e) {
-                runOnUiThread(() -> fail(e));
-            }
-        });
+        try {
+            workers.execute(() -> {
+                if (!teardownCoordinator.tryEnterWorker()) return;
+                try {
+                    rebuildOriginalPeaksAndUi(message);
+                } catch (VoiceProcessor.CancelledException ignored) {
+                    // Activity cancelled or destroyed while rebuilding waveform peaks.
+                } catch (Exception e) {
+                    if (!cancelled.get()) runOnUiThread(() -> fail(e));
+                } finally {
+                    teardownCoordinator.exitWorker();
+                }
+            });
+        } catch (RejectedExecutionException ignored) {}
     }
 
     private void rebuildOriginalPeaksAndUi(String message) throws Exception {
         PcmFrameSource edl = workbench.asFrameSource();
-        WaveformPeaks peaks = WaveformPeaks.buildFromSource(edl, () -> false);
+        WaveformPeaks peaks = WaveformPeaks.buildFromSource(edl, cancellation());
         originalPeaks = peaks;
         playheadFrame = 0;
         runOnUiThread(() -> {
@@ -1036,7 +1051,7 @@ public class VoiceToolsActivity extends BaseToolActivity {
         syncTrimSlidersToSelectedClip();
     }
 
-    private void clearProcessedOutput() {
+    private synchronized void clearProcessedOutput() {
         PcmTrackStore old = processedAudio;
         processedAudio = null;
         if (old != null) old.close();
@@ -1163,9 +1178,14 @@ public class VoiceToolsActivity extends BaseToolActivity {
     private void submit(Work work) {
         try {
             workers.execute(() -> {
+                if (!teardownCoordinator.tryEnterWorker()) {
+                    finishOperation();
+                    return;
+                }
                 try { work.run(); }
                 catch (VoiceProcessor.CancelledException cancelledEx) { runOnUiThread(() -> show("任务已取消。")); }
-                catch (Exception | LinkageError failure) { runOnUiThread(() -> fail(failure)); }
+                catch (Exception | LinkageError failure) { if (!cancelled.get()) runOnUiThread(() -> fail(failure)); }
+                finally { teardownCoordinator.exitWorker(); }
             });
         } catch (RejectedExecutionException rejected) {
             finishOperation();
@@ -1238,13 +1258,19 @@ public class VoiceToolsActivity extends BaseToolActivity {
         cancelled.set(true);
         stopRecording(true);
         streamingPlayer.stop();
-        releaseRecorder();
         if (ttsHelper != null) ttsHelper.shutdown();
-        if (synthesizedInput != null) synthesizedInput.delete();
+        super.onDestroy();
+        teardownCoordinator.requestDestroy(this::releaseOwnedResources);
+    }
+
+    private void releaseOwnedResources() {
+        releaseRecorder();
+        File synth = synthesizedInput;
+        synthesizedInput = null;
+        if (synth != null) synth.delete();
         clearProcessedOutput();
         workbench.close();
         try { processor.close(); } catch (RuntimeException ignored) {}
-        super.onDestroy();
     }
 
     @Override
