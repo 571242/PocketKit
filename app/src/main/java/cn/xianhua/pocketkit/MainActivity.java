@@ -443,8 +443,8 @@ public final class MainActivity extends BaseToolActivity {
             if (e.searchText.contains(query)) filtered.add(e);
         }
         filtered.sort(Comparator.comparingInt((ToolRegistry.Entry e) -> ToolCatalog.order(e.category))
-                .thenComparingInt(e -> pinned.contains(e.id) ? 0 : 1));
-        resultCount.setText("找到 " + filtered.size() + " 个工具 · " + (includeLabsInSearch ? "含归档工具" : "搜索全部分类"));
+                .thenComparingInt(e -> pinned.contains(ToolCatalog.canonicalId(e.id)) ? 0 : 1));
+        resultCount.setText("找到 " + filtered.size() + " 个工具 · 搜索全部分类");
         if (filtered.isEmpty()) {
             section("没有找到匹配工具", "试试名称、用途或编号，例如：图片、录音、PDF、代理");
             desiredResults.add(acquireAction("清除搜索", () -> search.setText("")));
@@ -815,7 +815,8 @@ public final class MainActivity extends BaseToolActivity {
         card.setOnClickListener(v -> { if (holder.entry != null) open(holder.entry); });
         card.setOnLongClickListener(v -> {
             if (holder.entry == null) return true;
-            boolean added = pinned.add(holder.entry.id); if (!added) pinned.remove(holder.entry.id);
+            String pinId = ToolCatalog.canonicalId(holder.entry.id);
+            boolean added = pinned.add(pinId); if (!added) pinned.remove(pinId);
             prefs.edit().putStringSet("pinned", new HashSet<>(pinned)).apply();
             Toast.makeText(this, added ? "已置顶到常用" : "已取消置顶", Toast.LENGTH_SHORT).show(); renderNow(); return true;
         });
@@ -832,7 +833,7 @@ public final class MainActivity extends BaseToolActivity {
             holder.lastTintColor = tintColor;
             holder.iconBg.setColor(tintColor);
         }
-        boolean isPinned = pinned.contains(e.id);
+        boolean isPinned = pinned.contains(ToolCatalog.canonicalId(e.id));
         holder.star.setText(isPinned ? "★  ⋯" : "⋯");
         holder.star.setContentDescription(e.name + "更多操作，置顶或添加桌面快捷方式");
         holder.name.setText(e.name);
@@ -842,10 +843,11 @@ public final class MainActivity extends BaseToolActivity {
     }
 
     private void toolOptions(ToolRegistry.Entry entry) {
+        String pinId = ToolCatalog.canonicalId(entry.id);
         new android.app.AlertDialog.Builder(this).setTitle(entry.name)
-                .setItems(new String[]{pinned.contains(entry.id) ? "取消置顶" : "置顶到常用", "添加桌面快捷方式"}, (dialog, which) -> {
+                .setItems(new String[]{pinned.contains(pinId) ? "取消置顶" : "置顶到常用", "添加桌面快捷方式"}, (dialog, which) -> {
                     if (which == 1) { pinToLauncher(entry); return; }
-                    if (!pinned.add(entry.id)) pinned.remove(entry.id);
+                    if (!pinned.add(pinId)) pinned.remove(pinId);
                     prefs.edit().putStringSet("pinned", new HashSet<>(pinned)).apply(); renderNow();
                 }).setNegativeButton("关闭", null).show();
     }
