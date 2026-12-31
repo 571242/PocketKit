@@ -443,6 +443,18 @@ public final class VaultStore {
         }
     }
 
+    /**
+     * Reads the raw encrypted {@code PKV1} envelope bytes from local storage after validating
+     * the {@code PKV1} header magic and bounds, without decrypting or requiring the master password.
+     */
+    public byte[] readEncryptedEnvelopeBytes() throws VaultException {
+        synchronized (pathLock) {
+            byte[] raw = readLocalEnvelope();
+            Pkv1Envelope.inspectHeader(raw);
+            return raw;
+        }
+    }
+
     public void delete() throws VaultException {
         synchronized (pathLock) {
             try {
