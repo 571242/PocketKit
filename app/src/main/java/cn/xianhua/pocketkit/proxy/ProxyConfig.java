@@ -484,10 +484,10 @@ public final class ProxyConfig {
                 // 统一配置下 Global 分流先于 rule_set，必须在此显式保留 Global 模式拦截 QUIC
                 routeRules.add(map("type", "logical", "mode", "and",
                         "rules", list(map("clash_mode", "Global"), map("protocol", "quic")),
-                        "action", "reject"));
+                        "action", "reject", "no_drop", true));
                 routeRules.add(map("clash_mode", "Global", "action", "route", "outbound", "proxy"));
             } else if (globalOnly) {
-                routeRules.add(map("protocol", "quic", "action", "reject"));
+                routeRules.add(map("protocol", "quic", "action", "reject", "no_drop", true));
             }
             if (binaryRules) {
                 Map<String, String> paths = rules.ruleSetPaths();
@@ -507,14 +507,14 @@ public final class ProxyConfig {
                 if (paths.containsKey(ProxyRules.TAG_GEOSITE_CN)) {
                     routeRules.add(map("rule_set", list(ProxyRules.TAG_GEOSITE_CN), "action", "route", "outbound", "direct"));
                 }
-                // 直连域名放行后再拦截剩余 QUIC，避免误杀国内与微信 UDP 443，同时促使海外站点快速回退 TCP
-                routeRules.add(map("protocol", "quic", "action", "reject"));
-                if (paths.containsKey(ProxyRules.TAG_GEOSITE_GEOLOCATION_NOT_CN)) {
-                    routeRules.add(map("rule_set", list(ProxyRules.TAG_GEOSITE_GEOLOCATION_NOT_CN), "action", "route", "outbound", "proxy"));
-                }
                 if (paths.containsKey(ProxyRules.TAG_GEOIP_CN)) {
                     // 仅直接匹配 IP 字面量，不再对未知海外域名强行同步查国内 DNS，彻底消除解析阻塞与 DNS 污染拖慢
                     routeRules.add(map("rule_set", list(ProxyRules.TAG_GEOIP_CN), "action", "route", "outbound", "direct"));
+                }
+                // 直连域名与国内 IP 放行后再拦截剩余 QUIC，避免误杀国内与微信 UDP 443，同时促使海外站点快速回退 TCP
+                routeRules.add(map("protocol", "quic", "action", "reject", "no_drop", true));
+                if (paths.containsKey(ProxyRules.TAG_GEOSITE_GEOLOCATION_NOT_CN)) {
+                    routeRules.add(map("rule_set", list(ProxyRules.TAG_GEOSITE_GEOLOCATION_NOT_CN), "action", "route", "outbound", "proxy"));
                 }
             } else if (legacyRules) {
                 // Exact hosts precede suffixes: preserve Chinese Apple service exceptions.
@@ -522,15 +522,15 @@ public final class ProxyConfig {
                 addDomainRule(routeRules, rules.proxyDomain, Collections.emptyList(), "proxy");
                 addDomainRule(routeRules, rules.directDomain, Collections.emptyList(), "direct");
                 routeRules.addAll(routeSuffixRules);
-                routeRules.add(map("protocol", "quic", "action", "reject"));
                 if (!rules.directCidr.isEmpty()) {
                     routeRules.add(map("ip_cidr", new ArrayList<Object>(rules.directCidr),
                             "action", "route", "outbound", "direct"));
                 }
+                routeRules.add(map("protocol", "quic", "action", "reject", "no_drop", true));
             } else if (!globalOnly) {
                 // No cloud rules yet: keep the original .cn-only split.
                 routeRules.add(map("domain_suffix", list(".cn"), "action", "route", "outbound", "direct"));
-                routeRules.add(map("protocol", "quic", "action", "reject"));
+                routeRules.add(map("protocol", "quic", "action", "reject", "no_drop", true));
             }
         }
 
