@@ -451,8 +451,9 @@ public final class ProxyConfigSelfTest {
                 "unified[1]=selector proxy defaulting to auto");
         check("urltest".equals(outs.getJSONObject(2).getString("type"))
                 && ProxyConfig.AUTO_SELECT_TAG.equals(outs.getJSONObject(2).getString("tag"))
-                && "http://www.gstatic.com/generate_204".equals(outs.getJSONObject(2).getString("url")),
-                "unified[2]=urltest auto using http 204");
+                && "http://www.gstatic.com/generate_204".equals(outs.getJSONObject(2).getString("url"))
+                && "15m".equals(outs.getJSONObject(2).getString("idle_timeout")),
+                "unified[2]=urltest auto using http 204 with 15m idle_timeout");
         check("127.0.0.1:19092".equals(unified.getJSONObject("experimental")
                 .getJSONObject("clash_api").getString("external_controller")), "unified port 19092");
         JSONArray routeRules = unified.getJSONObject("route").getJSONArray("rules");
