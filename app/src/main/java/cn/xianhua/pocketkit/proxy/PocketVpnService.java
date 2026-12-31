@@ -15,6 +15,7 @@ import android.os.*;
 import android.system.OsConstants;
 import android.widget.Toast;
 import cn.xianhua.pocketkit.R;
+import cn.xianhua.pocketkit.ServiceStartGuard;
 import cn.xianhua.pocketkit.update.UpdateManager;
 import io.nekohasekai.libbox.*;
 import java.io.BufferedReader;
@@ -170,17 +171,24 @@ public final class PocketVpnService extends VpnService {
     /** Newest startId seen, so a delayed shutdown cannot stop a start that arrived later. */
     private volatile int lastStartId;
 
-    public static void start(Context context) {
-        context.startForegroundService(new Intent(context, PocketVpnService.class).setAction(ACTION_START));
+    public static boolean start(Context context) {
+        if (context == null) return false;
+        return ServiceStartGuard.startForegroundService(
+                context, new Intent(context, PocketVpnService.class).setAction(ACTION_START)).succeeded();
     }
-    public static void stop(Context context) {
-        context.startService(new Intent(context, PocketVpnService.class).setAction(ACTION_STOP));
+    public static boolean stop(Context context) {
+        if (context == null) return false;
+        return ServiceStartGuard.startService(
+                context, new Intent(context, PocketVpnService.class).setAction(ACTION_STOP)).succeeded();
     }
-    public static void reload(Context context) {
+    public static boolean reload(Context context) {
+        if (context == null) return false;
         ProxyState.Status status = ProxyState.get().getStatus();
         if (status == ProxyState.Status.CONNECTED || status == ProxyState.Status.CONNECTING) {
-            context.startService(new Intent(context, PocketVpnService.class).setAction(ACTION_RELOAD));
+            return ServiceStartGuard.startService(
+                    context, new Intent(context, PocketVpnService.class).setAction(ACTION_RELOAD)).succeeded();
         }
+        return false;
     }
 
     static boolean shouldReloadForRuleMode(
