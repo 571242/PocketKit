@@ -66,18 +66,18 @@ run_java -cp "$(join_cp "$OUT" "$SNAKEYAML" "$JSON" "$ANDROID_JAR")" cn.xianhua.
 PARALLEL_OUT="$ROOT/.scratch/proxy-repair/parallel-srs-selftest-classes"
 STUB_ANDROID="$ROOT/tools/proxy-selftest/stub-android"
 mkdir -p "$PARALLEL_OUT"
-"$JAVAC" -encoding UTF-8 -nowarn -cp "$JSON" -d "$PARALLEL_OUT" \
-  "$STUB_ANDROID/android/content/SharedPreferences.java" \
-  "$STUB_ANDROID/android/content/res/AssetManager.java" \
-  "$STUB_ANDROID/android/content/Context.java" \
-  "$STUB_ANDROID/android/net/Network.java" \
-  "$STUB_ANDROID/android/net/NetworkCapabilities.java" \
-  "$STUB_ANDROID/android/net/ConnectivityManager.java" \
-  "$PROXY_SRC/SrsRuleSet.java" \
-  "$PROXY_SRC/ProxyRules.java" \
-  "$PROXY_SRC/ProxyRulesStore.java" \
-  "$TEST_SRC/ParallelSrsSyncSelfTest.java"
-run_java -cp "$PARALLEL_OUT;$JSON" cn.xianhua.pocketkit.proxy.ParallelSrsSyncSelfTest "$ROOT"
+"$JAVAC" -encoding UTF-8 -nowarn -cp "$(win_path "$JSON")" -d "$(win_path "$PARALLEL_OUT")" \
+  "$(win_path "$STUB_ANDROID/android/content/SharedPreferences.java")" \
+  "$(win_path "$STUB_ANDROID/android/content/res/AssetManager.java")" \
+  "$(win_path "$STUB_ANDROID/android/content/Context.java")" \
+  "$(win_path "$STUB_ANDROID/android/net/Network.java")" \
+  "$(win_path "$STUB_ANDROID/android/net/NetworkCapabilities.java")" \
+  "$(win_path "$STUB_ANDROID/android/net/ConnectivityManager.java")" \
+  "$(win_path "$PROXY_SRC/SrsRuleSet.java")" \
+  "$(win_path "$PROXY_SRC/ProxyRules.java")" \
+  "$(win_path "$PROXY_SRC/ProxyRulesStore.java")" \
+  "$(win_path "$TEST_SRC/ParallelSrsSyncSelfTest.java")"
+run_java -cp "$(join_cp "$PARALLEL_OUT" "$JSON")" cn.xianhua.pocketkit.proxy.ParallelSrsSyncSelfTest "$(win_path "$ROOT")"
 
 # --- 6. 导出真实运行配置并通过 sing-box schema（及可选原生 sing-box check）验证
 "$JAVAC" -encoding UTF-8 -nowarn -cp "$(join_cp "$SNAKEYAML" "$JSON")" -d "$(win_path "$OUT")" \
