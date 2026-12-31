@@ -118,7 +118,7 @@ public final class MainActivity extends BaseToolActivity {
         if (!"cn.xianhua.pocketkit.OPEN_TOOL".equals(intent.getAction())) return;
         String id = intent.getStringExtra("tool_id");
         intent.setAction(Intent.ACTION_MAIN); intent.removeExtra("tool_id");
-        if (id != null) openId(ToolCatalog.canonicalId(id));
+        if (id != null) openId(ToolCatalog.canonicalId(id), id);
     }
 
     private void createHome(Bundle state) {
@@ -557,12 +557,18 @@ public final class MainActivity extends BaseToolActivity {
         if (keyboard != null) keyboard.hideSoftInputFromWindow(search.getWindowToken(), 0);
     }
     private void openId(String id) {
+        openId(id, null);
+    }
+    private void openId(String id, String legacyId) {
         for (ToolRegistry.Entry e : tools) {
-            if (id.equals(e.id)) { open(e); return; }
+            if (id.equals(e.id)) { open(e, legacyId); return; }
         }
         Toast.makeText(this, "工具暂不可用，请重新打开应用后重试", Toast.LENGTH_SHORT).show();
     }
     private void open(ToolRegistry.Entry e) {
+        open(e, null);
+    }
+    private void open(ToolRegistry.Entry e, String legacyId) {
         if (!e.ensureReady()) {
             String message = e.limitation == null || e.limitation.trim().isEmpty() ? "该功能尚未接通，暂不可用。" : e.limitation;
             Toast.makeText(this, message, Toast.LENGTH_LONG).show();
@@ -570,7 +576,12 @@ public final class MainActivity extends BaseToolActivity {
             return;
         }
         try {
-            hideKeyboard(); startActivity(new Intent(this, e.activityClass()).putExtra("tool_id", e.id).putExtra("title", e.name));
+            hideKeyboard();
+            Intent launch = new Intent(this, e.activityClass()).putExtra("tool_id", e.id).putExtra("title", e.name);
+            if (legacyId != null && !legacyId.isEmpty() && !legacyId.equals(e.id)) {
+                launch.putExtra("legacy_tool_id", legacyId);
+            }
+            startActivity(launch);
             recent.remove(e.id); recent.add(0, e.id); if (recent.size() > 20) recent.remove(recent.size() - 1);
             prefs.edit().putString("recent", String.join(",", recent)).apply();
         } catch (Exception ex) { fail(ex); }

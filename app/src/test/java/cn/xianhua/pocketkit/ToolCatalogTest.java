@@ -30,8 +30,10 @@ public final class ToolCatalogTest {
             if (!ToolCatalog.visible(id)) hidden++;
         }
         require(found.size() > 80, "catalog did not load");
-        require(hidden == 3, "only merged voice and watermark aliases should be hidden");
-        require(ToolCatalog.canonicalId("048").equals("V01") && ToolCatalog.canonicalId("V02").equals("V01"), "legacy voice pins");
+        require(hidden == 6, "only merged AV workbench (5) and watermark (1) aliases should be hidden, got " + hidden);
+        require(ToolCatalog.canonicalId("048").equals("V01") && ToolCatalog.canonicalId("V02").equals("V01")
+                && ToolCatalog.canonicalId("080").equals("V01") && ToolCatalog.canonicalId("A08").equals("V01")
+                && ToolCatalog.canonicalId("V03").equals("V01"), "legacy AV pins redirect to V01");
         require(ToolCatalog.canonicalId("015").equals("I03"), "legacy watermark pin redirects to unified stamp studio");
         require(ToolCatalog.keywords("I03").contains("水印") && ToolCatalog.keywords("I03").contains("加密"), "unified stamp/watermark/PDF security searchable");
         require(ToolCatalog.canonicalId("034").equals("034"), "normal pin preserved");
@@ -46,11 +48,16 @@ public final class ToolCatalogTest {
         String manifest = new String(Files.readAllBytes(root.resolve("app/src/main/AndroidManifest.xml")), java.nio.charset.StandardCharsets.UTF_8);
         require(manifest.contains("android:name=\".PatchEditorActivity\""), "picture text repair activity registered");
         require(manifest.contains("android:name=\".ScreenTestActivity\""), "screen test activity registered");
-        require(ToolCatalog.keywords("V01").contains("文字转语音"), "merged voice search alias");
+        require(manifest.contains("android:name=\".AvWorkbenchActivity\"") && manifest.contains("android:exported=\"false\""),
+                "AV workbench activity registered");
+        String v01Keywords = ToolCatalog.keywords("V01");
+        for (String kw : new String[]{"文字转语音", "视频压缩", "视频提取音频", "悬浮录音变声", "048", "V02", "080", "A08", "V03"}) {
+            require(v01Keywords.contains(kw), "merged AV search alias missing: " + kw);
+        }
         String main = new String(Files.readAllBytes(root.resolve("app/src/main/java/cn/xianhua/pocketkit/MainActivity.java")), java.nio.charset.StandardCharsets.UTF_8);
         require(main.contains("ToolCatalog.canonicalId(id)") && main.contains("putStringSet(\"pinned\""), "pin migration/persistence");
         require(main.contains("out.putString(\"category\"") && main.contains("out.putString(\"query\""), "rotation restores search/category");
-        System.out.println("ToolCatalogTest PASS: " + found.size() + " tools, " + ToolCatalog.CATEGORIES.size() + " purpose groups, 2 voice aliases");
+        System.out.println("ToolCatalogTest PASS: " + found.size() + " tools, " + ToolCatalog.CATEGORIES.size() + " purpose groups, 5 AV aliases");
     }
     private static void require(boolean ok, String message) { if (!ok) throw new AssertionError(message); }
 }

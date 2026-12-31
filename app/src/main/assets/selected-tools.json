@@ -272,7 +272,7 @@
     "id": "048",
     "name": "文字转语音",
     "category": "文字与编码",
-    "module": "LocalToolsActivity",
+    "module": "AvWorkbenchActivity",
     "enhancements": []
   },
   {
@@ -486,7 +486,7 @@
     "id": "080",
     "name": "视频提取音频",
     "category": "文件与设备",
-    "module": "MediaToolsActivity",
+    "module": "AvWorkbenchActivity",
     "enhancements": []
   },
   {
@@ -633,7 +633,7 @@
     "id": "A08",
     "name": "视频压缩与裁剪",
     "category": "文档与隐私",
-    "module": "MediaToolsActivity",
+    "module": "AvWorkbenchActivity",
     "enhancements": []
   },
   {
@@ -696,21 +696,21 @@
     "id": "V01",
     "name": "录音变声",
     "category": "声音与音频",
-    "module": "AiVoiceToolsActivity",
+    "module": "AvWorkbenchActivity",
     "enhancements": []
   },
   {
     "id": "V02",
     "name": "音频变声转换",
     "category": "声音与音频",
-    "module": "AiVoiceToolsActivity",
+    "module": "AvWorkbenchActivity",
     "enhancements": []
   },
   {
     "id": "V03",
     "name": "悬浮录音变声",
     "category": "声音与音频",
-    "module": "VoiceOverlayActivity",
+    "module": "AvWorkbenchActivity",
     "enhancements": []
   },
   {

@@ -23,7 +23,7 @@ public final class ToolRegistry {
             id = json.getString("id");
             name = ToolCatalog.name(id, json.getString("name"));
             category = ToolCatalog.category(id, json.getString("category"));
-            module = "048".equals(id) ? "AiVoiceToolsActivity" : json.getString("module");
+            module = json.getString("module");
             JSONArray extras = json.optJSONArray("enhancements");
             if (extras != null) for (int i = 0; i < extras.length(); i++) enhancements.add(extras.getString(i));
             searchText = (name + " " + id + " " + category + " " + ToolDescriptions.get(this) + " " + ToolCatalog.keywords(id)).toLowerCase(Locale.ROOT);

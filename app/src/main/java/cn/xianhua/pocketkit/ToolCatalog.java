@@ -33,7 +33,7 @@ public final class ToolCatalog {
     }
     public static String category(String id, String fallback) { return GROUPS.getOrDefault(id, fallback); }
     public static String canonicalId(String id) {
-        if ("048".equals(id) || "V02".equals(id)) return "V01";
+        if ("048".equals(id) || "V02".equals(id) || "080".equals(id) || "A08".equals(id) || "V03".equals(id)) return "V01";
         if ("015".equals(id)) return "I03";
         return id;
     }
@@ -44,7 +44,7 @@ public final class ToolCatalog {
     }
     public static String name(String id, String fallback) {
         switch (id) {
-            case "V01": return "声音工作台";
+            case "V01": return "影音工作台";
             case "A01": return "PDF 页面编辑";
             case "A02": return "图片与 PDF 互转";
             case "A03": return "文档扫描";
@@ -80,7 +80,7 @@ public final class ToolCatalog {
             case "M05": return "Hex 十六进制 字节编辑 二进制 偏移 搜索 多进制检查器";
             case "M06": return "哈希 校验 hash MD5 SHA1 SHA256 SHA512 CRC32 校验和 一致性";
             // 原有专项工具
-            case "V01": return "文字转语音 朗读 TTS 录音变声 音频变声转换 048 V02";
+            case "V01": return "声音工作台 影音工作台 文字转语音 朗读 TTS 录音变声 音频变声转换 悬浮录音变声 视频压缩 视频裁剪 视频剪辑 视频提取音频 音轨 提取 MP3 AAC M4A WAV MP4 波形 时间轴 格式转换 批量导出 048 V02 080 A08 V03";
             case "R01": return "阅读 Markdown MD TXT HTML EPUB PDF DOCX XLSX PPTX 文档 电子书 代码 预览";
             case "I01": return "截图 贴屏 悬浮图 参考图 钉图 对照";
             case "I02": return "图片修字 修图 去字 消字 补字 复制 取样 修补";

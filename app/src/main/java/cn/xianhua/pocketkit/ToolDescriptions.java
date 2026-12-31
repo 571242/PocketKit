@@ -20,7 +20,7 @@ public final class ToolDescriptions {
         COPY.put("F03", "创建 ZIP，解压 ZIP、7z 与 RAR");
         COPY.put("V03", "悬浮录音与变声，拖到侧边收起，点击小球展开");
         COPY.put("C02", "本机识别开屏跳过按钮，支持排除应用");
-        COPY.put("V01", "文字配音、录音与导入音频，共用音色试听导出");
+        COPY.put("V01", "音视频时间轴预览、裁剪压缩、音轨提取、文字配音、录音变声与批量导出");
         COPY.put("V02", "导入音频，在本机转换音效并导出新文件");
         COPY.put("M01", "MT 风格双窗管理本地、压缩包免解压、APK 透视与远程目录");
         COPY.put("M02", "免解压直览 ZIP/7z/RAR/APK，支持增删改提取与加密解密");

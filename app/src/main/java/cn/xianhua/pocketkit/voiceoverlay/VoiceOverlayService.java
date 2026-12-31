@@ -11,9 +11,9 @@ import android.os.*;
 import android.provider.Settings;
 import android.view.*;
 import android.widget.*;
-import cn.xianhua.pocketkit.ManagerShareProvider;
+import cn.xianhua.pocketkit.AvWorkbenchActivity;
 import cn.xianhua.pocketkit.ToolUi;
-import cn.xianhua.pocketkit.VoiceOverlayActivity;
+import cn.xianhua.pocketkit.av.AvMediaExporter;
 import cn.xianhua.pocketkit.voice.DspVoiceProcessor;
 import cn.xianhua.pocketkit.voice.VoiceProcessor;
 import java.io.*;
@@ -31,6 +31,8 @@ public final class VoiceOverlayService extends Service {
     private volatile boolean destroyed, stopCapture;
     private boolean busy, capturing;
     private int preset=1;
+    private float pitchSemitones=0f;
+    private float speed=1f;
     private WindowManager manager;
     private WindowManager.LayoutParams position;
     private LinearLayout panel, expanded, controls;
@@ -38,7 +40,7 @@ public final class VoiceOverlayService extends Service {
     private int dockSide = -1;
     private Button record, preview, share;
     private MediaPlayer player;
-    private File output;
+    private Uri outputUri;
     private boolean collapsed;
     @Override public void onCreate(){
         super.onCreate();
@@ -47,9 +49,15 @@ public final class VoiceOverlayService extends Service {
     @Override public int onStartCommand(Intent intent,int flags,int startId){
         if(intent!=null&&STOP.equals(intent.getAction())){stopSelf();return START_NOT_STICKY;}
         try {
-            if(intent!=null&&!busy)preset=Math.max(0,Math.min(3,intent.getIntExtra("preset",1)));
+            if(intent!=null&&!busy){
+                preset=Math.max(0,Math.min(3,intent.getIntExtra("preset",1)));
+                float p=intent.getFloatExtra("pitch",0f);
+                pitchSemitones=Float.isFinite(p)?Math.max(-8f,Math.min(8f,p)):0f;
+                float s=intent.getFloatExtra("speed",1f);
+                speed=Float.isFinite(s)?Math.max(0.75f,Math.min(1.25f,s)):1f;
+            }
             PendingIntent close=PendingIntent.getService(this,NOTIFY,new Intent(this,VoiceOverlayService.class).setAction(STOP),PendingIntent.FLAG_IMMUTABLE);
-            PendingIntent open=PendingIntent.getActivity(this,NOTIFY,new Intent(this,VoiceOverlayActivity.class).putExtra("tool_id","V03").putExtra("title","悬浮录音变声"),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
+            PendingIntent open=PendingIntent.getActivity(this,NOTIFY,new Intent(this,AvWorkbenchActivity.class).putExtra("tool_id","V01").putExtra("legacy_tool_id","V03").putExtra("title","影音工作台"),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
             Notification notification=new Notification.Builder(this,CHANNEL).setSmallIcon(android.R.drawable.ic_btn_speak_now).setContentTitle("拾用 · 悬浮录音")
                 .setContentText("悬浮控制已开启").setContentIntent(open).setOngoing(true).addAction(new Notification.Action.Builder(null,"关闭",close).build()).build();
             if(Build.VERSION.SDK_INT>=30)startForeground(NOTIFY,notification,ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE|ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
@@ -120,6 +128,8 @@ public final class VoiceOverlayService extends Service {
         if(busy)return;
         releasePlayer();stopCapture=false;busy=true;capturing=true;refresh();status.setText("录音中");
         final int chosen=preset;
+        final float chosenPitch=pitchSemitones;
+        final float chosenSpeed=speed;
         worker.execute(()->{
             AudioRecord recorder=null;
             try{
@@ -142,13 +152,22 @@ public final class VoiceOverlayService extends Service {
                 double power=0;for(int i=0;i<count;i++)power+=samples[i]*samples[i];
                 if(power/count<1e-9)throw new IOException("录音近乎静音；其他应用可能占用麦克风，请结束游戏语音后重试");
                 main.post(()->{if(!destroyed){capturing=false;refresh();status.setText("转换中…");}});
-                VoiceProcessor.Params params=new VoiceProcessor.Params(VoiceProcessor.Preset.values()[chosen],0f,1f);
+                VoiceProcessor.Params params=new VoiceProcessor.Params(VoiceProcessor.Preset.values()[chosen],chosenPitch,chosenSpeed);
                 float[] converted=new DspVoiceProcessor().process(Arrays.copyOf(samples,count),RATE,params,()->destroyed);
                 if(destroyed)return;
-                File dir=new File(getCacheDir(),"manager-exports");if(!dir.isDirectory()&&!dir.mkdirs())throw new IOException("无法创建分享缓存");
-                File next=new File(dir,"voice-"+UUID.randomUUID()+".wav");
-                try{writeWav(next,converted);if(destroyed){next.delete();return;}}catch(Exception e){next.delete();throw e;}
-                main.post(()->{if(destroyed){next.delete();return;}output=next;busy=false;capturing=false;refresh();status.setText("已完成");});
+                File tmp=File.createTempFile("overlay-voice-",".wav",getCacheDir());
+                Uri exportedUri;
+                try{
+                    writeWav(tmp,converted);
+                    if(destroyed)return;
+                    String displayName="PocketKit-overlay-"+UUID.randomUUID().toString().substring(0,8)+".wav";
+                    exportedUri=AvMediaExporter.exportToMediaStore(this,tmp,displayName,"audio/wav",false);
+                    AvMediaExporter.cleanupLegacyCacheExports(this);
+                }finally{
+                    tmp.delete();
+                }
+                final Uri readyUri=exportedUri;
+                main.post(()->{if(destroyed)return;outputUri=readyUri;busy=false;capturing=false;refresh();status.setText("已存入媒体库");});
             }catch(Exception e){main.post(()->{if(!destroyed){busy=false;capturing=false;refresh();status.setText("未完成："+e.getMessage());}});}
             catch(Error e){
                 // An OutOfMemoryError from the sample buffer or the DSP used to leave busy and
@@ -167,24 +186,21 @@ public final class VoiceOverlayService extends Service {
     }
     private static void le(OutputStream stream,int value,int bytes)throws IOException{for(int i=0;i<bytes;i++)stream.write((value>>>(i*8))&255);}
     private void preview(){
-        if(busy||output==null)return;
+        if(busy||outputUri==null)return;
         if(player!=null){releasePlayer();refresh();return;}
         try{
             player=new MediaPlayer();player.setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build());
-            player.setDataSource(output.getAbsolutePath());player.setOnCompletionListener(p->{releasePlayer();refresh();});player.setOnErrorListener((p,w,e)->{releasePlayer();refresh();status.setText("试听失败："+w);return true;});
+            player.setDataSource(this,outputUri);player.setOnCompletionListener(p->{releasePlayer();refresh();});player.setOnErrorListener((p,w,e)->{releasePlayer();refresh();status.setText("试听失败："+w);return true;});
             player.setOnPreparedListener(p->{if(!destroyed&&player==p){p.start();refresh();}});player.prepareAsync();refresh();
         }catch(IOException|RuntimeException e){releasePlayer();refresh();status.setText("试听失败："+e.getMessage());}
     }
     private void share(){
-        if(busy||output==null)return;
+        if(busy||outputUri==null)return;
         releasePlayer();refresh();
-        Uri uri=ManagerShareProvider.uri(this,output);
-        Intent send=new Intent(Intent.ACTION_SEND).setType("audio/wav").putExtra(Intent.EXTRA_STREAM,uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        send.setClipData(ClipData.newUri(getContentResolver(),"变声音频",uri));
-        try{startActivity(Intent.createChooser(send,"分享音频").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));}
-        catch(RuntimeException e){status.setText("无法打开分享面板，请返回工具箱导出");}
+        try{AvMediaExporter.shareUri(this,outputUri,"audio/wav","分享音频");}
+        catch(RuntimeException e){status.setText("无法打开分享面板，音频已保存至系统媒体库");}
     }
-    private void refresh(){if(record==null)return;record.setText(capturing?"停止录音":"录音");record.setEnabled(!busy||capturing);preview.setEnabled(!busy&&output!=null);share.setEnabled(!busy&&output!=null);preview.setText(player==null?"试听":"停止试听");if(ball!=null){ball.setText(capturing?"录音":busy?"转换":player!=null?"试听":"变声");ball.setTextColor(capturing?Color.rgb(255,180,170):Color.WHITE);}}
+    private void refresh(){if(record==null)return;record.setText(capturing?"停止录音":"录音");record.setEnabled(!busy||capturing);preview.setEnabled(!busy&&outputUri!=null);share.setEnabled(!busy&&outputUri!=null);preview.setText(player==null?"试听":"停止试听");if(ball!=null){ball.setText(capturing?"录音":busy?"转换":player!=null?"试听":"变声");ball.setTextColor(capturing?Color.rgb(255,180,170):Color.WHITE);}}
     private void releasePlayer(){if(player!=null){player.release();player=null;}}
     private int dp(int n){return Math.round(n*getResources().getDisplayMetrics().density);}
     private TextView text(String value,int size){TextView v=new TextView(this);v.setText(value);v.setTextSize(size);v.setTextColor(Color.WHITE);return v;}
