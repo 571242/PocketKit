@@ -579,14 +579,18 @@ public final class ProxyConfig {
                 // 必须在 fakeip-dns 和 clash_mode Direct/Global 之前拦截，避免广告域名被 Fake-IP 秒回或漏拦
                 dnsRules.add(buildFilterRejectRule(filter));
             }
+            if (binaryRules) {
+                Map<String, String> paths = rules.ruleSetPaths();
+                if (paths.containsKey(ProxyRules.TAG_GEOSITE_PRIVATE)) {
+                    // 必须在 clash_mode Direct 之前路由至 local-dns，避免直连模式下内网域名发往公共 direct-dns (223.5.5.5)
+                    dnsRules.add(map("rule_set", list(ProxyRules.TAG_GEOSITE_PRIVATE), "action", "route", "server", "local-dns"));
+                }
+            }
             if (unifiedSelector) {
                 dnsRules.add(map("clash_mode", "Direct", "action", "route", "server", "direct-dns"));
             }
             if (binaryRules) {
                 Map<String, String> paths = rules.ruleSetPaths();
-                if (paths.containsKey(ProxyRules.TAG_GEOSITE_PRIVATE)) {
-                    dnsRules.add(map("rule_set", list(ProxyRules.TAG_GEOSITE_PRIVATE), "action", "route", "server", "local-dns"));
-                }
                 if (unifiedSelector) {
                     addUnifiedGlobalDnsRules(dnsRules);
                 }
