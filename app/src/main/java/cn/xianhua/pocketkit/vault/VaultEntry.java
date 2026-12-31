@@ -18,9 +18,15 @@ import java.util.UUID;
  */
 public final class VaultEntry {
 
+    public static final String FIELD_TOTP_DIGITS = "totp_digits";
+    public static final String FIELD_TOTP_PERIOD = "totp_period";
+    public static final String FIELD_TOTP_ALGORITHM = "totp_algorithm";
+    public static final String FIELD_TAGS = "tags";
+
     public enum Type {
         CREDENTIAL("credential"),
-        SECURE_NOTE("secure_note");
+        SECURE_NOTE("secure_note"),
+        TOTP("totp");
 
         private final String wireValue;
 
@@ -38,6 +44,9 @@ public final class VaultEntry {
             }
             if ("secure_note".equals(value)) {
                 return SECURE_NOTE;
+            }
+            if ("totp".equals(value)) {
+                return TOTP;
             }
             throw new VaultException(VaultException.ErrorCode.CORRUPT_PAYLOAD, "Unknown vault entry type");
         }
@@ -77,6 +86,13 @@ public final class VaultEntry {
 
     public static Builder newSecureNote(String title) {
         return new Builder(Type.SECURE_NOTE, title);
+    }
+
+    public static Builder newTotp(String issuer) {
+        return new Builder(Type.TOTP, issuer)
+                .totpDigits(TotpEngine.DEFAULT_DIGITS)
+                .totpPeriodSeconds(TotpEngine.DEFAULT_PERIOD_SECONDS)
+                .totpAlgorithm(TotpEngine.Algorithm.SHA1);
     }
 
     public Builder toBuilder() {
@@ -140,6 +156,53 @@ public final class VaultEntry {
 
     public long getRevision() {
         return revision;
+    }
+
+    public String getIssuer() {
+        return title;
+    }
+
+    public String getAccountName() {
+        return username;
+    }
+
+    public String getTotpSecret() {
+        return password;
+    }
+
+    public int getTotpDigits() {
+        String raw = customFields.get(FIELD_TOTP_DIGITS);
+        if (raw == null || raw.isEmpty()) {
+            return TotpEngine.DEFAULT_DIGITS;
+        }
+        try {
+            int parsed = Integer.parseInt(raw.trim());
+            return (parsed == 6 || parsed == 8) ? parsed : TotpEngine.DEFAULT_DIGITS;
+        } catch (NumberFormatException ex) {
+            return TotpEngine.DEFAULT_DIGITS;
+        }
+    }
+
+    public int getTotpPeriodSeconds() {
+        String raw = customFields.get(FIELD_TOTP_PERIOD);
+        if (raw == null || raw.isEmpty()) {
+            return TotpEngine.DEFAULT_PERIOD_SECONDS;
+        }
+        try {
+            int parsed = Integer.parseInt(raw.trim());
+            return parsed > 0 ? parsed : TotpEngine.DEFAULT_PERIOD_SECONDS;
+        } catch (NumberFormatException ex) {
+            return TotpEngine.DEFAULT_PERIOD_SECONDS;
+        }
+    }
+
+    public TotpEngine.Algorithm getTotpAlgorithm() {
+        return TotpEngine.Algorithm.fromNameOrDefault(customFields.get(FIELD_TOTP_ALGORITHM));
+    }
+
+    public String getTags() {
+        String raw = customFields.get(FIELD_TAGS);
+        return raw == null ? "" : raw;
     }
 
     JSONObject toJson() throws JSONException {
@@ -323,6 +386,34 @@ public final class VaultEntry {
 
         public Builder revision(long revision) {
             this.revision = Math.max(1L, revision);
+            return this;
+        }
+
+        public Builder totpSecret(String base32Secret) {
+            return password(base32Secret);
+        }
+
+        public Builder totpDigits(int digits) {
+            int normalized = (digits == 8) ? 8 : TotpEngine.DEFAULT_DIGITS;
+            return customField(FIELD_TOTP_DIGITS, Integer.toString(normalized));
+        }
+
+        public Builder totpPeriodSeconds(int periodSeconds) {
+            int normalized = periodSeconds > 0 ? periodSeconds : TotpEngine.DEFAULT_PERIOD_SECONDS;
+            return customField(FIELD_TOTP_PERIOD, Integer.toString(normalized));
+        }
+
+        public Builder totpAlgorithm(TotpEngine.Algorithm algorithm) {
+            TotpEngine.Algorithm resolved = algorithm == null ? TotpEngine.Algorithm.SHA1 : algorithm;
+            return customField(FIELD_TOTP_ALGORITHM, resolved.name());
+        }
+
+        public Builder tags(String tags) {
+            if (tags == null || tags.trim().isEmpty()) {
+                this.customFields.remove(FIELD_TAGS);
+            } else {
+                this.customFields.put(FIELD_TAGS, tags.trim());
+            }
             return this;
         }
 

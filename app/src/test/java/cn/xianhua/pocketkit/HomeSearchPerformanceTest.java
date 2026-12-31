@@ -57,13 +57,13 @@ public final class HomeSearchPerformanceTest {
     public static void main(String[] args) throws Exception {
         Path root = args.length == 0 ? TestPaths.repoRoot() : Path.of(args[0]);
         List<ToolRegistry.Entry> entries = loadEntries(root);
-        require(entries.size() == 123, "Expected 123 catalog tools, got " + entries.size());
+        require(entries.size() == 125, "Expected 125 catalog tools, got " + entries.size());
 
         List<ToolRegistry.Entry> visible = new ArrayList<>();
         for (ToolRegistry.Entry e : entries) {
             if (ToolCatalog.visible(e.id)) visible.add(e);
         }
-        require(visible.size() == 120, "Expected 120 visible tools, got " + visible.size());
+        require(visible.size() == 122, "Expected 122 visible tools, got " + visible.size());
 
         verifySearchEquivalence(visible);
         benchmarkSearch(visible);
@@ -130,6 +130,14 @@ public final class HomeSearchPerformanceTest {
         for (String n06Query : new String[]{"wol", "wake", "cidr", "subnet", "唤醒", "子网"}) {
             List<String> hits = filterIndexed(entries, n06Query);
             require(hits.contains("N06"), "Expected N06 to match query '" + n06Query + "', got " + hits);
+        }
+        for (String totpQuery : new String[]{"totp", "2fa", "otpauth", "验证器", "动态口令"}) {
+            List<String> hits = filterIndexed(entries, totpQuery);
+            require(hits.contains("S02"), "Expected S02 to match query '" + totpQuery + "', got " + hits);
+        }
+        for (String vaultQuery : new String[]{"vault", "密码库", "pkv1"}) {
+            List<String> hits = filterIndexed(entries, vaultQuery);
+            require(hits.contains("S01"), "Expected S01 to match query '" + vaultQuery + "', got " + hits);
         }
         // Also verify every tool's own ID, name, and category match via searchText.
         for (ToolRegistry.Entry e : entries) {

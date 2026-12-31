@@ -43,9 +43,13 @@ public final class ToolCatalogTest {
         require(ToolCatalog.keywords("D04").contains("坏点") && ToolCatalog.keywords("D04").contains("gamepad"), "screen and input test searchable");
         require(found.contains("I02") && ToolCatalog.category("I02", "").equals("图片编辑"), "picture text repair entry");
         require(ToolCatalog.keywords("I02").contains("去字"), "picture text repair searchable");
+        require(found.contains("S01") && ToolCatalog.category("S01", "").equals("文字处理"), "encrypted vault entry");
+        require(found.contains("S02") && ToolCatalog.category("S02", "").equals("文字处理"), "TOTP authenticator shortcut entry");
+        require(ToolCatalog.keywords("S02").contains("totp") && ToolCatalog.keywords("S02").contains("动态口令"), "TOTP shortcut searchable");
         String manifest = new String(Files.readAllBytes(root.resolve("app/src/main/AndroidManifest.xml")), java.nio.charset.StandardCharsets.UTF_8);
         require(manifest.contains("android:name=\".PatchEditorActivity\""), "picture text repair activity registered");
         require(manifest.contains("android:name=\".ScreenTestActivity\""), "screen test activity registered");
+        require(manifest.contains("android:name=\".VaultActivity\""), "vault activity registered");
         require(ToolCatalog.keywords("V01").contains("文字转语音"), "merged voice search alias");
         String main = new String(Files.readAllBytes(root.resolve("app/src/main/java/cn/xianhua/pocketkit/MainActivity.java")), java.nio.charset.StandardCharsets.UTF_8);
         require(main.contains("ToolCatalog.canonicalId(id)") && main.contains("putStringSet(\"pinned\""), "pin migration/persistence");

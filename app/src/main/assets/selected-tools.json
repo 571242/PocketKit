@@ -895,5 +895,23 @@
     "enhancements": [
       "Wake-on-LAN 设备档案管理、102 字节 UDP 魔术包发送、Wi-Fi 定向广播推导、唤醒后在线检测与历史记录，以及 IPv4/IPv6 CIDR 子网计算与网段拆分"
     ]
+  },
+  {
+    "id": "S01",
+    "name": "加密密码库",
+    "category": "文字处理",
+    "module": "VaultActivity",
+    "enhancements": [
+      "主密码离线 Argon2id + AES-256-GCM 加密存储、密码与安全笔记、统一 TOTP 动态口令标签页、分类标签即时检索与 .pkv1 加密备份"
+    ]
+  },
+  {
+    "id": "S02",
+    "name": "TOTP 验证器",
+    "category": "文字处理",
+    "module": "VaultActivity",
+    "enhancements": [
+      "直达统一加密密码库 TOTP 标签页，支持 6/8 位动态口令、Canvas 30 秒倒计时环、单击复制自动清空剪贴板及扫码/otpauth 链接/手动密钥录入"
+    ]
   }
 ]
