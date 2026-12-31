@@ -4,6 +4,7 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.IOException;
+import java.io.UnsupportedEncodingException;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
@@ -204,8 +205,12 @@ public final class GitHubVaultSyncTransport implements VaultSyncTransport {
         return sb.toString();
     }
 
-    private static String encodeSegment(String value) {
-        return URLEncoder.encode(value, StandardCharsets.UTF_8).replace("+", "%20");
+    static String encodeSegment(String value) {
+        try {
+            return URLEncoder.encode(value, StandardCharsets.UTF_8.name()).replace("+", "%20");
+        } catch (UnsupportedEncodingException ex) {
+            throw new AssertionError("UTF-8 must be supported", ex);
+        }
     }
 
     private static String requireNonEmpty(String value, String name) {

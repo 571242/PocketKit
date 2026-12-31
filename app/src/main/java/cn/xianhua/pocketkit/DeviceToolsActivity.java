@@ -22,6 +22,7 @@ import cn.xianhua.pocketkit.device.LevelTool;
 import cn.xianhua.pocketkit.device.MetalTool;
 import cn.xianhua.pocketkit.device.NetDiagTool;
 import cn.xianhua.pocketkit.device.NoiseTool;
+import cn.xianhua.pocketkit.device.RulerTool;
 import cn.xianhua.pocketkit.device.TicketAssistantTool;
 import cn.xianhua.pocketkit.device.StorageCleanTool;
 import cn.xianhua.pocketkit.device.Ui;
@@ -120,6 +121,7 @@ public class DeviceToolsActivity extends BaseToolActivity implements Ui {
             case "069": MetalTool.build(this); return;
             case "070": NoiseTool.build(this); return;
             case "071": TicketAssistantTool.build(this); return;
+            case "072": RulerTool.build(this); return;
             case "073": VibrateTool.build(this); return;
             case "074": StorageCleanTool.build(this, id); return;
             case "075": AppInfoTool.build(this); return;
@@ -151,7 +153,7 @@ public class DeviceToolsActivity extends BaseToolActivity implements Ui {
      */
     private static final java.util.Set<String> SUPPORTED = new java.util.LinkedHashSet<>(java.util.Arrays.asList(
             // 传感器与测量
-            "067", "068", "069", "070", "071", "073",
+            "067", "068", "069", "070", "071", "072", "073",
             // 文件与设备
             "074", "075", "076", "077", "078", "079", "081",
             // 联网查询
@@ -181,6 +183,7 @@ public class DeviceToolsActivity extends BaseToolActivity implements Ui {
         }
         // 已实现的编号也要如实说明其能力边界。
         if ("071".equals(id)) return TicketAssistantTool.limitation(id);
+        if ("072".equals(id)) return RulerTool.limitation(id);
         if ("N04".equals(id)) return NetDiagTool.limitation(id);
         if ("N06".equals(id)) return WolSubnetTool.limitation(id);
         String detail = WebQueryTools.limitation(id);

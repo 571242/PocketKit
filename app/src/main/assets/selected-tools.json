@@ -413,6 +413,13 @@
     ]
   },
   {
+    "id": "072",
+    "name": "尺子",
+    "category": "设备与系统",
+    "module": "DeviceToolsActivity",
+    "enhancements": []
+  },
+  {
     "id": "073",
     "name": "震动器",
     "category": "设备与系统",

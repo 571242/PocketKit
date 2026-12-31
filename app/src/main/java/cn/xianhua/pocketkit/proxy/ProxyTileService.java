@@ -1,5 +1,6 @@
 package cn.xianhua.pocketkit.proxy;
 
+import android.annotation.SuppressLint;
 import android.app.PendingIntent;
 import android.content.ComponentName;
 import android.content.Context;
@@ -146,8 +147,14 @@ public final class ProxyTileService extends TileService {
                     this, 2049, intent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
             startActivityAndCollapse(pi);
         } else {
-            startActivityAndCollapse(intent);
+            startActivityAndCollapseLegacy(intent);
         }
+    }
+
+    @SuppressWarnings("deprecation")
+    @SuppressLint("StartActivityAndCollapseDeprecated")
+    private void startActivityAndCollapseLegacy(Intent intent) {
+        startActivityAndCollapse(intent);
     }
 
     private static ProxyProfileManager.Node firstUsable(java.util.List<ProxyProfileManager.Node> list) {
