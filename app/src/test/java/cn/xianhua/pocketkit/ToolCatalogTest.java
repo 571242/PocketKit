@@ -113,14 +113,16 @@ public final class ToolCatalogTest {
             require(found.contains(archivedId), "archived id absent from selected-tools.json: " + archivedId);
             require(!ToolCatalog.isAlias(archivedId), "archived id must not collide with alias: " + archivedId);
         }
-        require(found.size() == 116, "catalog did not load expected 116 tools, got " + found.size());
+        require(found.size() == 117, "catalog did not load expected 117 tools, got " + found.size());
         require(aliases == 56, "expected 3 legacy aliases + 53 consolidated tools = 56 aliases, got " + aliases);
         require(archived == 0, "expected 0 archived tools in unified catalog, got " + archived);
         require(hidden == aliases && hidden == 56,
                 "expected only 56 aliases hidden in unified catalog, got " + hidden);
-        require(found.size() - hidden == 60, "expected 60 visible tools in unified catalog, got " + (found.size() - hidden));
-        require(searchCanonicalFalse.size() == 60 && searchCanonicalTrue.size() == 60,
-                "expected 60 unique searchable tools regardless of Labs toggle");
+        require(found.size() - hidden == 61, "expected 61 visible tools in unified catalog, got " + (found.size() - hidden));
+        require(searchCanonicalFalse.size() == 61 && searchCanonicalTrue.size() == 61,
+                "expected 61 unique searchable tools regardless of Labs toggle");
+        require(found.contains("D05") && ToolCatalog.category("D05", "").equals("开发与文本"), "AI chat and API tester entry");
+        require(ToolCatalog.keywords("D05").contains("openai") && ToolCatalog.keywords("D05").contains("sse"), "AI chat and API tester searchable");
         String[][] legacyWorkbenchNames = {
                 {"图片拼接", "013"},
                 {"计时器", "064"},

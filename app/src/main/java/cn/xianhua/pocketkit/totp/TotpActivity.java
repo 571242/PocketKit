@@ -29,11 +29,9 @@ import android.widget.Toast;
 
 import cn.xianhua.pocketkit.ToolUi;
 import cn.xianhua.pocketkit.WindowInsetsHelper;
-import cn.xianhua.pocketkit.vault.Pkv1Header;
 import cn.xianhua.pocketkit.vault.VaultDocument;
 import cn.xianhua.pocketkit.vault.VaultEntry;
 import cn.xianhua.pocketkit.vault.VaultException;
-import cn.xianhua.pocketkit.vault.VaultKeyDerivation;
 import cn.xianhua.pocketkit.vault.VaultStore;
 
 import java.util.ArrayList;
@@ -105,9 +103,6 @@ public final class TotpActivity extends Activity {
 
     private boolean busy;
     private long sessionGeneration;
-    private Runnable pendingClipboardClear;
-    private String deferredClipboardClearCode;
-    private long deferredClipboardClearDueElapsedMs;
 
     private final Runnable totpTickRunnable = new Runnable() {
         @Override
@@ -177,7 +172,7 @@ public final class TotpActivity extends Activity {
             mainHandler.removeCallbacks(lockTimeoutRunnable);
         }
         if (sessionState.checkTimeoutOnForeground(SystemClock.elapsedRealtime())) {
-            showLockedUi("后台超时，已自动锁定并清空内存密钥");
+            clearSensitiveViewsAndLockUi("后台超时，已自动锁定并清空内存密钥");
         } else if (sessionState.isUnlocked()) {
             renderAccountCards();
             startTicker();
@@ -187,12 +182,8 @@ public final class TotpActivity extends Activity {
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
-        if (hasFocus && deferredClipboardClearCode != null
-                && SystemClock.elapsedRealtime() >= deferredClipboardClearDueElapsedMs) {
-            String codeToCheck = deferredClipboardClearCode;
-            deferredClipboardClearCode = null;
-            deferredClipboardClearDueElapsedMs = 0L;
-            clearClipboardIfMatches(codeToCheck, false);
+        if (hasFocus) {
+            TotpClipboardClearScheduler.getInstance().flushDeferredClearIfDue(this);
         }
     }
 
@@ -215,11 +206,9 @@ public final class TotpActivity extends Activity {
     protected void onDestroy() {
         sessionGeneration++;
         if (mainHandler != null) {
-            mainHandler.removeCallbacksAndMessages(null);
+            mainHandler.removeCallbacks(totpTickRunnable);
+            mainHandler.removeCallbacks(lockTimeoutRunnable);
         }
-        pendingClipboardClear = null;
-        deferredClipboardClearCode = null;
-        deferredClipboardClearDueElapsedMs = 0L;
         sessionState.lock();
         clearPasswordInputs();
         workers.shutdownNow();
@@ -434,18 +423,11 @@ public final class TotpActivity extends Activity {
         final long generation = ++sessionGeneration;
 
         workers.execute(() -> {
-            byte[] derivedMasterKey = null;
             List<TotpAccount> decryptedAccounts = null;
             VaultDocument document = null;
             String errorMessage = null;
             try {
-                if (creating) {
-                    document = vaultStore.create(VaultDocument.createEmpty(), passwordChars);
-                } else {
-                    document = vaultStore.unlock(passwordChars);
-                }
-                Pkv1Header header = vaultStore.inspectLocalHeader();
-                derivedMasterKey = VaultKeyDerivation.deriveMasterKey(passwordChars, header);
+                document = unlockOrCreateVault(vaultStore, creating, passwordChars);
                 decryptedAccounts = extractTotpAccounts(document);
             } catch (VaultException ex) {
                 if (ex.getErrorCode() == VaultException.ErrorCode.AUTHENTICATION_FAILED) {
@@ -457,7 +439,6 @@ public final class TotpActivity extends Activity {
                 errorMessage = "解锁失败：" + ex.getMessage();
             }
 
-            final byte[] finalMasterKey = derivedMasterKey;
             final List<TotpAccount> finalAccounts = decryptedAccounts;
             final VaultDocument finalDocument = document;
             final String finalError = errorMessage;
@@ -467,33 +448,37 @@ public final class TotpActivity extends Activity {
                 unlockButton.setEnabled(true);
                 if (isDestroyed() || isFinishing() || generation != sessionGeneration) {
                     Arrays.fill(passwordChars, '\0');
-                    if (finalMasterKey != null) {
-                        Arrays.fill(finalMasterKey, (byte) 0);
-                    }
                     TotpSessionState.wipeAccounts(finalAccounts);
                     return;
                 }
-                if (finalError != null || finalMasterKey == null || finalDocument == null) {
+                if (finalError != null || finalDocument == null) {
                     Arrays.fill(passwordChars, '\0');
-                    if (finalMasterKey != null) {
-                        Arrays.fill(finalMasterKey, (byte) 0);
-                    }
                     TotpSessionState.wipeAccounts(finalAccounts);
                     lockStatusText.setText(finalError == null ? "解锁失败" : finalError);
                     return;
                 }
-                sessionState.unlock(finalMasterKey, passwordChars, finalDocument, finalAccounts);
+                sessionState.unlock(passwordChars, finalDocument, finalAccounts);
                 showUnlockedUi();
             });
         });
     }
 
-    private static List<TotpAccount> extractTotpAccounts(VaultDocument document) {
+    static VaultDocument unlockOrCreateVault(
+            VaultStore store,
+            boolean creating,
+            char[] passwordChars) throws VaultException {
+        if (creating) {
+            return store.create(VaultDocument.createEmpty(), passwordChars);
+        }
+        return store.unlock(passwordChars);
+    }
+
+    static List<TotpAccount> extractTotpAccounts(VaultDocument document) {
         List<TotpAccount> result = new ArrayList<>();
         if (document == null) {
             return result;
         }
-        for (VaultEntry entry : document.getEntries()) {
+        for (VaultEntry entry : document.getActiveEntries()) {
             if (TotpAccount.isTotpEntry(entry)) {
                 try {
                     result.add(TotpAccount.fromVaultEntry(entry));
@@ -672,7 +657,7 @@ public final class TotpActivity extends Activity {
 
     /**
      * Copies a TOTP code to the Android clipboard with {@link ClipDescription#EXTRA_IS_SENSITIVE}
-     * on API 33+ and schedules a 30-second conditional clear on the main-looper {@link Handler}.
+     * on API 33+ and schedules a 30-second conditional clear on the application-scoped scheduler.
      */
     void copyTotpCode(String code) {
         if (code == null || code.isEmpty()) {
@@ -690,66 +675,11 @@ public final class TotpActivity extends Activity {
         }
         cm.setPrimaryClip(clip);
 
-        if (mainHandler != null && pendingClipboardClear != null) {
-            mainHandler.removeCallbacks(pendingClipboardClear);
-        }
-        deferredClipboardClearCode = null;
-        deferredClipboardClearDueElapsedMs = 0L;
-
-        final String expectedCode = code;
-        pendingClipboardClear = () -> {
-            pendingClipboardClear = null;
-            clearClipboardIfMatches(expectedCode, true);
-        };
-        if (mainHandler != null) {
-            mainHandler.postDelayed(pendingClipboardClear, TotpClipboardPolicy.DEFAULT_CLEAR_DELAY_MS);
-        }
+        TotpClipboardClearScheduler.getInstance().scheduleClear(
+                getApplicationContext(),
+                code,
+                TotpClipboardPolicy.DEFAULT_CLEAR_DELAY_MS);
         Toast.makeText(this, "已复制动态口令（30 秒后自动清理）", Toast.LENGTH_SHORT).show();
-    }
-
-    private void clearClipboardIfMatches(String expectedCode, boolean allowDeferOnBackground) {
-        ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
-        if (cm == null) {
-            return;
-        }
-        CharSequence currentText = readPrimaryClipText(cm);
-        TotpClipboardPolicy.ClearAction action =
-                TotpClipboardPolicy.decideClearAction(currentText, expectedCode, Build.VERSION.SDK_INT);
-        switch (action) {
-            case CLEAR_PRIMARY_CLIP:
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    cm.clearPrimaryClip();
-                }
-                break;
-            case OVERWRITE_EMPTY_TEXT:
-                cm.setPrimaryClip(ClipData.newPlainText("", ""));
-                break;
-            case SKIP_UNVERIFIABLE:
-                // Android 10+ (API 29+) returns null when unfocused; never overwrite an unknown clip.
-                if (allowDeferOnBackground) {
-                    deferredClipboardClearCode = expectedCode;
-                    deferredClipboardClearDueElapsedMs = SystemClock.elapsedRealtime();
-                }
-                break;
-            case SKIP_MISMATCH:
-            default:
-                break;
-        }
-    }
-
-    private static CharSequence readPrimaryClipText(ClipboardManager cm) {
-        try {
-            if (!cm.hasPrimaryClip()) {
-                return null;
-            }
-            ClipData current = cm.getPrimaryClip();
-            if (current == null || current.getItemCount() == 0) {
-                return null;
-            }
-            return current.getItemAt(0).getText();
-        } catch (RuntimeException ex) {
-            return null;
-        }
     }
 
     /**
@@ -919,13 +849,8 @@ public final class TotpActivity extends Activity {
             List<TotpAccount> updatedAccounts = null;
             String error = null;
             try {
-                List<VaultEntry> remaining = new ArrayList<>();
-                for (VaultEntry e : baseDoc.getEntries()) {
-                    if (!entryId.equals(e.getId())) {
-                        remaining.add(e);
-                    }
-                }
-                savedDoc = vaultStore.save(baseDoc.withEntries(remaining), passwordCopy);
+                VaultDocument updatedDoc = markEntryDeleted(baseDoc, entryId, System.currentTimeMillis());
+                savedDoc = vaultStore.save(updatedDoc, passwordCopy);
                 updatedAccounts = extractTotpAccounts(savedDoc);
             } catch (Exception ex) {
                 error = ex.getMessage();
@@ -951,6 +876,10 @@ public final class TotpActivity extends Activity {
                 Toast.makeText(this, "已删除", Toast.LENGTH_SHORT).show();
             });
         });
+    }
+
+    static VaultDocument markEntryDeleted(VaultDocument baseDoc, String entryId, long deletedAtEpochMs) {
+        return baseDoc.withDeletedEntry(entryId, deletedAtEpochMs);
     }
 
     private void showLockTimeoutDialog() {

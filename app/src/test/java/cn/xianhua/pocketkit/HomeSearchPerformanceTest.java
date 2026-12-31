@@ -57,13 +57,13 @@ public final class HomeSearchPerformanceTest {
     public static void main(String[] args) throws Exception {
         Path root = args.length == 0 ? TestPaths.repoRoot() : Path.of(args[0]);
         List<ToolRegistry.Entry> entries = loadEntries(root);
-        require(entries.size() == 116, "Expected 116 catalog tools, got " + entries.size());
+        require(entries.size() == 117, "Expected 117 catalog tools, got " + entries.size());
 
         List<ToolRegistry.Entry> visible = new ArrayList<>();
         for (ToolRegistry.Entry e : entries) {
             if (ToolCatalog.visible(e.id)) visible.add(e);
         }
-        require(visible.size() == 60, "Expected 60 visible tools in unified catalog, got " + visible.size());
+        require(visible.size() == 61, "Expected 61 visible tools in unified catalog, got " + visible.size());
 
         verifySearchEquivalence(visible);
         benchmarkSearch(visible);
@@ -132,6 +132,10 @@ public final class HomeSearchPerformanceTest {
         for (String n06Query : new String[]{"wol", "wake", "cidr", "subnet", "唤醒", "子网"}) {
             List<String> hits = filterIndexed(entries, n06Query);
             require(hits.contains("N06"), "Expected N06 to match query '" + n06Query + "', got " + hits);
+        }
+        for (String d05Query : new String[]{"openai", "llm", "sse", "对话", "api"}) {
+            List<String> hits = filterIndexed(entries, d05Query);
+            require(hits.contains("D05"), "Expected D05 to match query '" + d05Query + "', got " + hits);
         }
         String[][] mergedQueries = {
                 {"九格切图", "013"},
