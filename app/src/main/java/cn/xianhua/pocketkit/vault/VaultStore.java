@@ -170,17 +170,27 @@ public final class VaultStore {
 
     /**
      * Unlocks and decrypts the local vault using only the master password.
+     *
+     * <p>If any legacy {@code category="totp"} custom-field entries are present, they are
+     * normalized to canonical {@link VaultEntry.Type#TOTP} entries and persisted atomically
+     * before returning. Canonical-only vaults perform zero disk writes and keep their revision.
      */
     public VaultDocument unlock(char[] masterPassword) throws VaultException {
         synchronized (pathLock) {
             byte[] raw = readLocalEnvelope();
             byte[] plaintext = null;
+            VaultDocument document;
             try {
                 plaintext = Pkv1Envelope.decrypt(raw, masterPassword);
-                return VaultDocument.fromJsonBytes(plaintext);
+                document = VaultDocument.fromJsonBytes(plaintext);
             } finally {
                 VaultKeyDerivation.wipe(plaintext);
             }
+            VaultDocument normalized = document.normalizeLegacyTotpEntries();
+            if (normalized != document) {
+                return save(normalized, masterPassword);
+            }
+            return document;
         }
     }
 
