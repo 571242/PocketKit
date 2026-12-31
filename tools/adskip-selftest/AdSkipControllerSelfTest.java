@@ -79,8 +79,8 @@ public final class AdSkipControllerSelfTest {
         @Override
         public AccessibilityNodeInfo getRootInActiveWindow() {
             if (Looper.myLooper() == Looper.getMainLooper()) {
-                AccessibilityNodeInfo.MAIN_THREAD_IPC_CALLS.incrementAndGet();
                 mainThreadRootQueries.incrementAndGet();
+                AccessibilityNodeInfo.MAIN_THREAD_IPC_CALLS.incrementAndGet();
             }
             rootQueryThreads.add(Thread.currentThread());
             rootQueries.incrementAndGet();

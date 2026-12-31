@@ -162,4 +162,146 @@ public final class ProxyConfigTest {
         }
         return false;
     }
+
+    @Test
+    public void runtimeConfigModesConfigureOutboundsDnsAndRoutes() throws Exception {
+        // RULE mode
+        JSONObject ruleCfg = new JSONObject(ProxyConfig.buildRuntimeConfig(SAMPLE_OUTBOUND, "RULE", "sec"));
+        assertEquals("Rule", ruleCfg.getJSONObject("experimental").getJSONObject("clash_api").getString("default_mode"));
+        assertEquals("proxy", ruleCfg.getJSONObject("route").getString("final"));
+        assertEquals("proxy-dns", ruleCfg.getJSONObject("dns").getString("final"));
+        assertEquals("ipv4_only", ruleCfg.getJSONObject("dns").getString("strategy"));
+        assertEquals(2, ruleCfg.getJSONArray("outbounds").length());
+
+        // GLOBAL mode
+        JSONObject globalCfg = new JSONObject(ProxyConfig.buildRuntimeConfig(SAMPLE_OUTBOUND, "global", "sec"));
+        assertEquals("Global", globalCfg.getJSONObject("experimental").getJSONObject("clash_api").getString("default_mode"));
+        assertEquals("proxy", globalCfg.getJSONObject("route").getString("final"));
+        JSONArray globalRouteRules = globalCfg.getJSONObject("route").getJSONArray("rules");
+        boolean hasCnDirect = false;
+        boolean hasQuicReject = false;
+        for (int i = 0; i < globalRouteRules.length(); i++) {
+            JSONObject r = globalRouteRules.getJSONObject(i);
+            if ("direct".equals(r.optString("outbound")) && r.has("domain_suffix")) hasCnDirect = true;
+            if ("quic".equals(r.optString("protocol")) && "reject".equals(r.optString("action"))) hasQuicReject = true;
+        }
+        assertTrue("GLOBAL mode rejects QUIC", hasQuicReject);
+        assertEquals("GLOBAL mode omits .cn direct split rule", false, hasCnDirect);
+
+        // DIRECT mode
+        JSONObject directCfg = new JSONObject(ProxyConfig.buildRuntimeConfig(null, "Direct", null));
+        assertEquals("Direct", directCfg.getJSONObject("experimental").getJSONObject("clash_api").getString("default_mode"));
+        assertEquals("direct", directCfg.getJSONObject("route").getString("final"));
+        assertEquals("direct-dns", directCfg.getJSONObject("dns").getString("final"));
+        assertEquals("prefer_ipv4", directCfg.getJSONObject("dns").getString("strategy"));
+        assertEquals(1, directCfg.getJSONArray("outbounds").length());
+        assertEquals(2, directCfg.getJSONObject("route").getJSONArray("rules").length());
+    }
+
+    @Test(expected = IllegalArgumentException.class)
+    public void ruleModeRequiresValidOutbound() {
+        ProxyConfig.buildRuntimeConfig(null, "Rule", "sec");
+    }
+
+    @Test
+    public void routeFilterRejectRuleExemptsBypassSuffixesWithEmptyWhitelist() throws Exception {
+        ProxyRules.DnsFilterOptions filter = new ProxyRules.DnsFilterOptions(
+                true, Collections.emptyList(), "");
+
+        for (String mode : new String[]{"Rule", "Global", "Direct"}) {
+            String outbound = "Direct".equals(mode) ? null : SAMPLE_OUTBOUND;
+            JSONObject root = new JSONObject(ProxyConfig.buildRuntimeConfigWithPool(
+                    outbound, null, mode, "sec", null, 19090, filter));
+            JSONArray routeRules = root.getJSONObject("route").getJSONArray("rules");
+
+            // Route rule[2] must be the logical AND filter reject rule with inverted bypass suffixes
+            JSONObject reject = routeRules.getJSONObject(2);
+            assertEquals(mode + ": route reject action", "reject", reject.getString("action"));
+            assertTrue(mode + ": route reject sets no_drop=true", reject.getBoolean("no_drop"));
+            assertEquals(mode + ": route reject must be logical", "logical", reject.getString("type"));
+            assertEquals(mode + ": route reject must use mode=and", "and", reject.getString("mode"));
+
+            JSONArray subRules = reject.getJSONArray("rules");
+            assertEquals(mode + ": logical reject has match + invert clauses", 2, subRules.length());
+            JSONObject invertClause = subRules.getJSONObject(1);
+            assertTrue(mode + ": second clause is inverted", invertClause.getBoolean("invert"));
+            JSONArray exempted = invertClause.getJSONArray("domain_suffix");
+            for (String expected : new String[]{
+                    ".ntp.org", "time.apple.com", "time.windows.com", "time.cloudflare.com",
+                    "weixin.qq.com", "wechat.com", "qpic.cn", "servicewechat.com"}) {
+                assertTrue(mode + ": route reject must exempt " + expected, containsString(exempted, expected));
+            }
+
+            // Ensure no hardcoded direct outbound route rule was injected for bypass suffixes
+            for (int i = 0; i < routeRules.length(); i++) {
+                JSONObject r = routeRules.getJSONObject(i);
+                if ("route".equals(r.optString("action")) && r.has("domain_suffix")) {
+                    assertEquals(mode + ": bypass suffixes must not override outbound routing",
+                            false, containsString(r.getJSONArray("domain_suffix"), "wechat.com"));
+                }
+            }
+        }
+    }
+
+    @Test
+    public void routeFilterRejectRuleMergesBypassSuffixesAndWhitelistWithRuleSet() throws Exception {
+        ProxyRules.DnsFilterOptions filter = new ProxyRules.DnsFilterOptions(
+                true,
+                java.util.Arrays.asList("allowed.example.com", "wechat.com", "https://sub.ok.test/path"),
+                "/tmp/geosite-category-ads-all.srs");
+
+        JSONObject root = new JSONObject(ProxyConfig.buildRuntimeConfigWithPool(
+                SAMPLE_OUTBOUND, null, "Rule", "sec", null, 19090, filter));
+
+        // Verify route-layer reject rule merges bypass suffixes + normalized whitelist without duplicates
+        JSONObject routeReject = root.getJSONObject("route").getJSONArray("rules").getJSONObject(2);
+        assertEquals("logical", routeReject.getString("type"));
+        assertEquals("and", routeReject.getString("mode"));
+        assertEquals("reject", routeReject.getString("action"));
+        assertTrue(routeReject.getBoolean("no_drop"));
+
+        JSONArray subRules = routeReject.getJSONArray("rules");
+        JSONObject matchClause = subRules.getJSONObject(0);
+        assertEquals("logical", matchClause.getString("type"));
+        assertEquals("or", matchClause.getString("mode"));
+        assertEquals(2, matchClause.getJSONArray("rules").length());
+
+        JSONObject invertClause = subRules.getJSONObject(1);
+        assertTrue(invertClause.getBoolean("invert"));
+        JSONArray exempted = invertClause.getJSONArray("domain_suffix");
+        assertTrue(containsString(exempted, "weixin.qq.com"));
+        assertTrue(containsString(exempted, "allowed.example.com"));
+        assertTrue(containsString(exempted, "sub.ok.test"));
+        assertEquals("duplicate wechat.com should appear only once", 1, countOccurrences(exempted, "wechat.com"));
+
+        // Verify DNS-layer reject rule still uses whitelist inversion and sits after DIRECT_DNS_BYPASS_SUFFIXES
+        JSONArray dnsRules = root.getJSONObject("dns").getJSONArray("rules");
+        JSONObject dnsBypass = dnsRules.getJSONObject(1);
+        assertEquals("direct-dns", dnsBypass.getString("server"));
+        assertTrue(containsString(dnsBypass.getJSONArray("domain_suffix"), "wechat.com"));
+
+        JSONObject dnsReject = dnsRules.getJSONObject(2);
+        assertEquals("reject", dnsReject.getString("action"));
+        assertEquals("logical", dnsReject.getString("type"));
+        assertEquals("and", dnsReject.getString("mode"));
+        JSONObject dnsInvert = dnsReject.getJSONArray("rules").getJSONObject(1);
+        assertTrue(dnsInvert.getBoolean("invert"));
+        assertTrue(containsString(dnsInvert.getJSONArray("domain_suffix"), "allowed.example.com"));
+    }
+
+    private static boolean containsString(JSONArray arr, String expected) {
+        if (arr == null) return false;
+        for (int i = 0; i < arr.length(); i++) {
+            if (expected.equals(arr.optString(i))) return true;
+        }
+        return false;
+    }
+
+    private static int countOccurrences(JSONArray arr, String expected) {
+        int count = 0;
+        for (int i = 0; i < arr.length(); i++) {
+            if (expected.equals(arr.optString(i))) count++;
+        }
+        return count;
+    }
 }

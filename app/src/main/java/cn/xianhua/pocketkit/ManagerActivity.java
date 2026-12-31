@@ -2039,7 +2039,7 @@ public final class ManagerActivity extends BaseToolActivity {
                     try (OutputStream out = store.output(meta)) {
                         String text = "应用：" + app.loadLabel(getPackageManager())
                                 + "\n包名：" + app.packageName
-                                + "\n版本：" + ver + " (" + info.getLongVersionCode() + ")"
+                                + "\n版本：" + ver + " (" + packageVersionCode(info) + ")"
                                 + "\n路径：" + app.sourceDir
                                 + "\n拆分包数：" + (app.splitSourceDirs == null ? 0 : app.splitSourceDirs.length) + "\n";
                         out.write(text.getBytes(java.nio.charset.StandardCharsets.UTF_8));
@@ -2064,5 +2064,10 @@ public final class ManagerActivity extends BaseToolActivity {
                 }))
                 .setNegativeButton("取消", null)
                 .show();
+    }
+
+    @SuppressWarnings("deprecation")
+    private static long packageVersionCode(PackageInfo info) {
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.P ? info.getLongVersionCode() : info.versionCode;
     }
 }

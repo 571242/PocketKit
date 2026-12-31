@@ -344,6 +344,36 @@ public class VaultSyncTest {
         assertTrue(defaultClientCleartext.isCleartextHttpAllowed());
     }
 
+    @Test
+    public void gitHubVaultSyncEncodesUtf8AndSpacesAsPercent20() throws Exception {
+        assertEquals("my%20vault%20file.pkv1", GitHubVaultSyncTransport.encodeSegment("my vault file.pkv1"));
+        assertEquals("a%2Bb", GitHubVaultSyncTransport.encodeSegment("a+b"));
+        assertEquals("%E4%BF%9D%E9%99%A9%E5%BA%93%20v1", GitHubVaultSyncTransport.encodeSegment("保险库 v1"));
+
+        AtomicReference<String> requestedPath = new AtomicReference<>(null);
+        OkHttpClient mockHttp = new OkHttpClient.Builder()
+                .addInterceptor(chain -> {
+                    Request req = chain.request();
+                    requestedPath.set(req.url().encodedPath());
+                    return response(req, 404, null, new byte[0], JSON);
+                })
+                .build();
+
+        GitHubVaultSyncTransport transport = new GitHubVaultSyncTransport(
+                mockHttp,
+                "https://api.github.test",
+                "alice",
+                "my vault",
+                "保险库 folder/my+vault 1.pkv1",
+                "main",
+                "ghp_test_token_123",
+                "Sync encrypted vault");
+        transport.download();
+        assertEquals(
+                "/repos/alice/my%20vault/contents/%E4%BF%9D%E9%99%A9%E5%BA%93%20folder/my%2Bvault%201.pkv1",
+                requestedPath.get());
+    }
+
     private static byte[] readBody(RequestBody body) throws IOException {
         if (body == null) {
             return new byte[0];
