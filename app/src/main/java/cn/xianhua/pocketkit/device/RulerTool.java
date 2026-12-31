@@ -50,12 +50,46 @@ public final class RulerTool {
 
     private static final String PREF_NAME = "pocketkit_ruler";
     private static final String KEY_PX_PER_MM = "px_per_mm";
+    private static final String KEY_SCALE_MODE = "scale_mode";
+    private static final String KEY_CALIPER_MODE = "caliper_mode";
+
+    static final float MM_PER_INCH = 25.4f;
 
     private static final float MIN_PX_PER_MM = 8.0f;
     private static final float MAX_PX_PER_MM = 32.0f;
 
     // 标准银行卡物理尺寸（ISO/IEC 7810 ID-1）
     private static final float CARD_WIDTH_MM = 85.60f;
+
+    /** 刻度模式：公制（cm/mm）、英制（in，1/16" 细分）、双边（左 cm/mm + 右 in）。 */
+    enum ScaleMode {
+        METRIC("metric", "刻度: cm/mm"),
+        IMPERIAL("imperial", "刻度: in"),
+        DUAL("dual", "刻度: cm+in");
+
+        final String prefValue;
+        final String buttonLabel;
+
+        ScaleMode(String prefValue, String buttonLabel) {
+            this.prefValue = prefValue;
+            this.buttonLabel = buttonLabel;
+        }
+
+        ScaleMode next() {
+            ScaleMode[] all = values();
+            return all[(ordinal() + 1) % all.length];
+        }
+
+        static ScaleMode fromPref(String value) {
+            if (value == null) return METRIC;
+            for (ScaleMode mode : values()) {
+                if (mode.prefValue.equalsIgnoreCase(value.trim())) {
+                    return mode;
+                }
+            }
+            return METRIC;
+        }
+    }
 
     private RulerTool() {
     }
@@ -87,9 +121,12 @@ public final class RulerTool {
         final float hwDefault = detectHardwarePxPerMm(act);
         final float stored = sp.getFloat(KEY_PX_PER_MM, hwDefault);
         final float[] pxPerMm = { clampPxPerMm(stored) };
+        final ScaleMode[] scaleMode = { ScaleMode.fromPref(sp.getString(KEY_SCALE_MODE, ScaleMode.METRIC.prefValue)) };
+        final boolean[] caliperMode = { sp.getBoolean(KEY_CALIPER_MODE, false) };
         final SeekBar bar = new SeekBar(act);
         final RulerPreviewView rulerView = new RulerPreviewView(act, ui.accent(), ui.ink(), ui.muted());
         rulerView.setPxPerMm(pxPerMm[0]);
+        rulerView.setScaleMode(scaleMode[0]);
 
         // 只注册一次：Activity 销毁或离开可见时，自动关掉当前打开的全屏对话框
         final DialogHolder dialogHolder = new DialogHolder();
@@ -101,7 +138,16 @@ public final class RulerTool {
         // 顶层操作区：直接进入最实用的「全屏贴边直尺」与「全屏交互量角器」
         final Runnable openProtractor = () -> showProtractorDialog(dialogHolder, act, ui.accent());
         ui.button("📐 进入全屏贴边直尺（贴紧显示区边缘测量 + 水平仪）", () -> {
-            showEdgeRulerDialog(dialogHolder, act, pxPerMm[0], ui.accent(), openProtractor);
+            showEdgeRulerDialog(dialogHolder, act, pxPerMm[0], ui.accent(),
+                    scaleMode[0], caliperMode[0], (newScale, newCaliper) -> {
+                        scaleMode[0] = newScale;
+                        caliperMode[0] = newCaliper;
+                        rulerView.setScaleMode(newScale);
+                        sp.edit()
+                                .putString(KEY_SCALE_MODE, newScale.prefValue)
+                                .putBoolean(KEY_CALIPER_MODE, newCaliper)
+                                .apply();
+                    }, openProtractor);
         });
 
         ui.button("🧭 打开全屏交互量角器（拖动射线 / 零位参考 / 重力线）", openProtractor);
@@ -213,9 +259,184 @@ public final class RulerTool {
         return b;
     }
 
+    private static float dpF(Context context, float value) {
+        return TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value,
+                context.getResources().getDisplayMetrics());
+    }
+
+    private static float spF(Context context, float value) {
+        return TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, value,
+                context.getResources().getDisplayMetrics());
+    }
+
     private static int dp(Context context, float value) {
-        return Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value,
-                context.getResources().getDisplayMetrics()));
+        return Math.round(dpF(context, value));
+    }
+
+    // ---- 纯 Java 刻度换算、1/16" 格式化与卡尺定位辅助（供宿主 JVM 单元测试直接验证） ----
+
+    static float mmToInches(float mm) {
+        if (!Float.isFinite(mm) || mm <= 0f) return 0f;
+        return mm / MM_PER_INCH;
+    }
+
+    /** 计算第 sixteenths 个 1/16 英寸刻度的像素坐标，确保 16 个刻度精确等于 25.4 * pxPerMm。 */
+    static float inchSixteenthPx(int sixteenths, float pxPerMm) {
+        if (sixteenths <= 0 || !Float.isFinite(pxPerMm) || pxPerMm <= 0f) return 0f;
+        return (float) ((sixteenths * (double) MM_PER_INCH / 16.0d) * pxPerMm);
+    }
+
+    /** 将英寸数值四舍五入到最近的 1/16" 并化简分数，例如 0"、3/16"、1/4"、1 1/2"、2"。 */
+    static String formatNearestSixteenth(float inches) {
+        if (!Float.isFinite(inches) || inches <= 0f) {
+            return "0\"";
+        }
+        long totalSixteenths = Math.round(inches * 16.0d);
+        if (totalSixteenths <= 0L) {
+            return "0\"";
+        }
+        long whole = totalSixteenths / 16L;
+        int rem = (int) (totalSixteenths % 16L);
+        if (rem == 0) {
+            return whole + "\"";
+        }
+        int g = gcd(rem, 16);
+        int num = rem / g;
+        int den = 16 / g;
+        if (whole == 0L) {
+            return num + "/" + den + "\"";
+        }
+        return whole + " " + num + "/" + den + "\"";
+    }
+
+    private static int gcd(int a, int b) {
+        int x = Math.abs(a);
+        int y = Math.abs(b);
+        while (y != 0) {
+            int t = x % y;
+            x = y;
+            y = t;
+        }
+        return x == 0 ? 1 : x;
+    }
+
+    static String formatReadoutPrimary(float mm, ScaleMode mode) {
+        float safeMm = (!Float.isFinite(mm) || mm < 0f) ? 0f : mm;
+        ScaleMode m = mode == null ? ScaleMode.METRIC : mode;
+        switch (m) {
+            case IMPERIAL:
+                return String.format(Locale.US, "%.2f in", mmToInches(safeMm));
+            case DUAL:
+                return String.format(Locale.US, "%.1f mm · %.2f cm", safeMm, safeMm / 10f);
+            case METRIC:
+            default:
+                return String.format(Locale.US, "%.1f mm", safeMm);
+        }
+    }
+
+    static String formatReadoutSecondary(float mm, ScaleMode mode) {
+        float safeMm = (!Float.isFinite(mm) || mm < 0f) ? 0f : mm;
+        ScaleMode m = mode == null ? ScaleMode.METRIC : mode;
+        switch (m) {
+            case IMPERIAL:
+                return String.format(Locale.US, "≈ %s", formatNearestSixteenth(mmToInches(safeMm)));
+            case DUAL: {
+                float inches = mmToInches(safeMm);
+                return String.format(Locale.US, "%.2f in (%s)", inches, formatNearestSixteenth(inches));
+            }
+            case METRIC:
+            default:
+                return String.format(Locale.US, "( %.2f cm )", safeMm / 10f);
+        }
+    }
+
+    static float clampCursorY(float y, float usableHeight) {
+        if (!Float.isFinite(usableHeight) || usableHeight <= 0f) return 0f;
+        if (!Float.isFinite(y) || y < 0f) return 0f;
+        return Math.min(usableHeight, y);
+    }
+
+    /** 计算两条竖直卡尺游标线在可测量区域内夹取后的物理距离（mm）。 */
+    static float caliperDeltaMm(float y1, float y2, float usableHeight, float pxPerMm) {
+        if (!Float.isFinite(usableHeight) || usableHeight <= 0f
+                || !Float.isFinite(pxPerMm) || pxPerMm <= 0f) {
+            return 0f;
+        }
+        float c1 = clampCursorY(y1, usableHeight);
+        float c2 = clampCursorY(y2, usableHeight);
+        return Math.abs(c2 - c1) / pxPerMm;
+    }
+
+    /** 根据触摸纵坐标选择离得更近的卡尺游标（1 或 2）；两线重合时按上下方向分离。 */
+    static int selectCaliperHandle(float touchY, float y1, float y2) {
+        float d1 = Math.abs(touchY - y1);
+        float d2 = Math.abs(touchY - y2);
+        if (Math.abs(d1 - d2) <= 0.5f) {
+            if (y1 <= y2) {
+                return touchY < y1 ? 1 : 2;
+            }
+            return touchY < y2 ? 2 : 1;
+        }
+        return d1 < d2 ? 1 : 2;
+    }
+
+    /**
+     * 为读数卡片挑选尽量不遮挡活动游标线的中心 Y 坐标。
+     * 单线模式下避开 y1；双线卡尺模式下同时避开 y1 与 y2。
+     */
+    static float pickCardCenterY(float usableHeight, float cardH, float margin,
+                                 boolean caliperMode, float y1, float y2) {
+        if (!Float.isFinite(usableHeight) || usableHeight <= 0f) return 0f;
+        float safeCardH = Math.max(0f, cardH);
+        float safeMargin = Math.max(0f, margin);
+        float half = safeCardH / 2f;
+        float minCenter = half + safeMargin;
+        float maxCenter = usableHeight - half - safeMargin;
+        if (minCenter >= maxCenter) {
+            return usableHeight * 0.5f;
+        }
+        float clearance = half + safeMargin;
+        if (!caliperMode) {
+            float cy = clampBetween(usableHeight * 0.48f, minCenter, maxCenter);
+            if (Math.abs(cy - y1) >= clearance) {
+                return cy;
+            }
+            float upper = clampBetween(usableHeight * 0.22f, minCenter, maxCenter);
+            float lower = clampBetween(usableHeight * 0.74f, minCenter, maxCenter);
+            return Math.abs(upper - y1) >= Math.abs(lower - y1) ? upper : lower;
+        }
+
+        float topLine = Math.min(y1, y2);
+        float bottomLine = Math.max(y1, y2);
+        float[] candidates = {
+                clampBetween((topLine + bottomLine) * 0.5f, minCenter, maxCenter),
+                clampBetween(topLine - clearance, minCenter, maxCenter),
+                clampBetween(bottomLine + clearance, minCenter, maxCenter),
+                minCenter,
+                maxCenter
+        };
+        float best = candidates[0];
+        float bestScore = -1f;
+        for (float c : candidates) {
+            float dist = Math.min(Math.abs(c - topLine), Math.abs(c - bottomLine));
+            if (dist >= clearance) {
+                return c;
+            }
+            if (dist > bestScore) {
+                bestScore = dist;
+                best = c;
+            }
+        }
+        return best;
+    }
+
+    private static float clampBetween(float value, float min, float max) {
+        return Math.max(min, Math.min(max, value));
+    }
+
+    /** 全屏尺子状态回写通道：切换刻度制式或卡尺模式时同步持久化与预览画布。 */
+    private interface RulerStateSink {
+        void onStateChanged(ScaleMode scaleMode, boolean caliperMode);
     }
 
     /** 校准结果回写通道：只有用户点了「保存校准」才会调用。 */
@@ -280,10 +501,12 @@ public final class RulerTool {
      * 全屏 layout/insets 一律在 show() 之后设置。
      */
     private static void showEdgeRulerDialog(DialogHolder holder, Activity act, float pxPerMm,
-                                            int accentColor, Runnable onOpenProtractor) {
+                                            int accentColor, ScaleMode initialScale,
+                                            boolean initialCaliper, RulerStateSink stateSink,
+                                            Runnable onOpenProtractor) {
         final Dialog dialog = new Dialog(act, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
         final EdgeRulerView edgeView = new EdgeRulerView(act, pxPerMm, accentColor,
-                dialog::dismiss, onOpenProtractor);
+                initialScale, initialCaliper, stateSink, dialog::dismiss, onOpenProtractor);
         holder.hold(dialog, edgeView::stopSensor);
         dialog.setOnDismissListener(d -> {
             edgeView.stopSensor();
@@ -298,7 +521,7 @@ public final class RulerTool {
         // 只在 attached 之后才碰 window / insets
         Window window = dialog.getWindow();
         if (window != null) {
-            window.setBackgroundDrawable(new ColorDrawable(Color.parseColor("#0F1718")));
+            window.setBackgroundDrawable(new ColorDrawable(0xFF0F1718));
             window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
             applyFullscreenAfterAttach(window);
         }
@@ -430,7 +653,7 @@ public final class RulerTool {
         }
     }
 
-    /** 全屏贴边直尺视图：刻度贴显示区边缘（最接近玻璃外沿的可绘制边界），带手指游标读数与可开关水平仪 HUD。 */
+    /** 全屏贴边直尺视图：支持公制/英制/双边刻度、单线/双线竖直卡尺测量与可开关水平仪 HUD。 */
     static final class EdgeRulerView extends FrameLayout {
         private static final float LEVEL_LOCK_TOLERANCE_DEG = 0.5f;
         private static final float BUBBLE_MAX_DEG = 15f;
@@ -438,19 +661,36 @@ public final class RulerTool {
 
         private final float pxPerMm;
         private final int accentColor;
+        private final RulerStateSink stateSink;
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Path triPath = new Path();
+        private final RectF cardRect = new RectF();
+        private final RectF handleRect = new RectF();
         private final LinearLayout bar;
+        private final Button scaleBtn;
+        private final Button caliperBtn;
+        private final Button flipBtn;
         private final Button levelBtn;
         private final Button zeroBtn;
         private final SensorSession sensorSession;
         private final boolean hasLevelSensor;
         private final boolean usingAccelerometer;
 
-        private float cursorY = 0f;
-        private boolean cursorInit = false;
+        private ScaleMode scaleMode;
+        private boolean caliperMode;
         private boolean rightEdge = false;
         private int safeTopInset = 0;
+
+        private float cursorY = 0f;
+        private boolean cursorInit = false;
+
+        private float caliperY1 = 0f;
+        private float caliperY2 = 0f;
+        private boolean caliperInit = false;
+        private int activeCaliperHandle = 0; // 0=无, 1=游标1, 2=游标2
+        private float dragOffset = 0f;
+        private boolean singleDragging = false;
 
         // 水平仪状态：默认关闭，不注册任何传感器
         private boolean levelEnabled = false;
@@ -461,12 +701,18 @@ public final class RulerTool {
         private String sensorNotice = null;
 
         EdgeRulerView(Context context, float pxPerMm, int accentColor,
-                      Runnable onClose, Runnable onOpenProtractor) {
+                      ScaleMode initialScale, boolean initialCaliper,
+                      RulerStateSink stateSink, Runnable onClose,
+                      Runnable onOpenProtractor) {
             super(context);
             this.pxPerMm = Math.max(0.1f, pxPerMm);
             this.accentColor = accentColor;
+            this.scaleMode = initialScale == null ? ScaleMode.METRIC : initialScale;
+            this.caliperMode = initialCaliper;
+            this.stateSink = stateSink;
+
             setWillNotDraw(false);
-            setBackgroundColor(Color.parseColor("#0D1719"));
+            setBackgroundColor(0xFF0D1719);
             // 尺子画布自身零 padding：刻度从显示区内容顶部（y=0）起算
             setPadding(0, 0, 0, 0);
 
@@ -502,7 +748,8 @@ public final class RulerTool {
             // 控制条放底部：上面留出完整、干净的贴边刻度区
             bar = new LinearLayout(context);
             bar.setOrientation(LinearLayout.VERTICAL);
-            bar.setBackgroundColor(Color.parseColor("#CC0D1719"));
+            bar.setBackgroundColor(0xCC0D1719);
+            bar.setClickable(true);
             applyBarInsets(dpInt(12), dpInt(12), 0);
 
             HorizontalScrollView scroller = new HorizontalScrollView(context);
@@ -513,21 +760,38 @@ public final class RulerTool {
             btnRow.setOrientation(LinearLayout.HORIZONTAL);
             btnRow.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
 
-            int gap = dpInt(8);
+            int gap = dpInt(6);
+
+            scaleBtn = createBarButton(context, scaleMode.buttonLabel, 0xFF26383B, () -> {
+                scaleMode = scaleMode.next();
+                syncControls();
+                notifyStateChanged();
+                invalidate();
+            });
+            btnRow.addView(scaleBtn, barBtnParams(0));
+
+            caliperBtn = createBarButton(context, caliperButtonText(), 0xFF26383B, () -> {
+                caliperMode = !caliperMode;
+                activeCaliperHandle = 0;
+                clampCursor();
+                syncControls();
+                notifyStateChanged();
+                invalidate();
+            });
+            btnRow.addView(caliperBtn, barBtnParams(gap));
 
             levelBtn = createBarButton(context, hasLevelSensor ? "水平仪：关" : "无传感器",
-                    hasLevelSensor ? Color.parseColor("#26383B") : Color.parseColor("#3B4648"));
+                    hasLevelSensor ? 0xFF26383B : 0xFF3B4648);
             levelBtn.setEnabled(hasLevelSensor);
             levelBtn.setOnClickListener(v -> toggleLevel());
-            btnRow.addView(levelBtn, barBtnParams(0));
+            btnRow.addView(levelBtn, barBtnParams(gap));
 
-            zeroBtn = createBarButton(context, "归零", Color.parseColor("#26383B"));
+            zeroBtn = createBarButton(context, "归零", 0xFF26383B);
             zeroBtn.setEnabled(false);
             zeroBtn.setOnClickListener(v -> toggleZero());
             btnRow.addView(zeroBtn, barBtnParams(gap));
 
-            Button protractorBtn = createBarButton(context, "量角器", Color.parseColor("#26383B"));
-            protractorBtn.setOnClickListener(v -> {
+            Button protractorBtn = createBarButton(context, "量角器", 0xFF26383B, () -> {
                 stopSensor();
                 if (onOpenProtractor != null) {
                     onOpenProtractor.run();
@@ -535,16 +799,14 @@ public final class RulerTool {
             });
             btnRow.addView(protractorBtn, barBtnParams(gap));
 
-            Button flipBtn = createBarButton(context, "贴边切换", Color.parseColor("#26383B"));
-            flipBtn.setOnClickListener(v -> {
+            flipBtn = createBarButton(context, "靠左/靠右", 0xFF26383B, () -> {
                 rightEdge = !rightEdge;
                 clampCursor();
                 invalidate();
             });
             btnRow.addView(flipBtn, barBtnParams(gap));
 
-            Button closeBtn = createBarButton(context, "✕ 退出", accentColor);
-            closeBtn.setOnClickListener(v -> {
+            Button closeBtn = createBarButton(context, "✕ 退出", accentColor, () -> {
                 stopSensor();
                 onClose.run();
             });
@@ -553,19 +815,31 @@ public final class RulerTool {
             scroller.addView(btnRow, new FrameLayout.LayoutParams(-2, -2));
             bar.addView(scroller, new LinearLayout.LayoutParams(-1, -2));
 
+            syncControls();
             addView(bar, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
         }
 
         private Button createBarButton(Context context, String text, int bgColor) {
             Button b = new Button(context);
             b.setText(text);
-            b.setTextSize(12);
+            b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
             b.setTextColor(Color.WHITE);
             b.setBackgroundColor(bgColor);
             b.setAllCaps(false);
+            b.setSingleLine(true);
             b.setMinWidth(0);
             b.setMinimumWidth(0);
-            b.setPadding(dpInt(12), dpInt(8), dpInt(12), dpInt(8));
+            b.setMinHeight(dpInt(36));
+            b.setMinimumHeight(dpInt(36));
+            int padH = dpInt(10);
+            int padV = dpInt(6);
+            b.setPadding(padH, padV, padH, padV);
+            return b;
+        }
+
+        private Button createBarButton(Context context, String text, int bgColor, Runnable action) {
+            Button b = createBarButton(context, text, bgColor);
+            b.setOnClickListener(v -> action.run());
             return b;
         }
 
@@ -573,6 +847,24 @@ public final class RulerTool {
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
             lp.leftMargin = leftMargin;
             return lp;
+        }
+
+        private String caliperButtonText() {
+            return caliperMode ? "卡尺: 开" : "卡尺: 关";
+        }
+
+        private void syncControls() {
+            scaleBtn.setText(scaleMode.buttonLabel);
+            caliperBtn.setText(caliperButtonText());
+            caliperBtn.setBackgroundColor(caliperMode ? 0xFF2E6B64 : 0xFF26383B);
+            // 双边模式同时占用左右两侧边缘，自动隐藏单边翻转按钮
+            flipBtn.setVisibility(scaleMode == ScaleMode.DUAL ? View.GONE : View.VISIBLE);
+        }
+
+        private void notifyStateChanged() {
+            if (stateSink != null) {
+                stateSink.onStateChanged(scaleMode, caliperMode);
+            }
         }
 
         private void toggleLevel() {
@@ -629,21 +921,26 @@ public final class RulerTool {
             if (!hasLevelSensor) {
                 levelBtn.setText("无传感器");
                 levelBtn.setEnabled(false);
-                levelBtn.setBackgroundColor(Color.parseColor("#3B4648"));
+                levelBtn.setBackgroundColor(0xFF3B4648);
                 zeroBtn.setEnabled(false);
                 return;
             }
             levelBtn.setText(levelEnabled ? "水平仪：开" : "水平仪：关");
-            levelBtn.setBackgroundColor(levelEnabled ? accentColor : Color.parseColor("#26383B"));
+            levelBtn.setBackgroundColor(levelEnabled ? accentColor : 0xFF26383B);
             zeroBtn.setEnabled(levelEnabled);
             zeroBtn.setText(zeroActive ? "清零" : "归零");
-            zeroBtn.setBackgroundColor(levelEnabled && zeroActive
-                    ? Color.parseColor("#3A635E")
-                    : Color.parseColor("#26383B"));
+            zeroBtn.setBackgroundColor(levelEnabled && zeroActive ? 0xFF3A635E : 0xFF26383B);
         }
-
         int dpInt(float value) {
             return dp(getContext(), value);
+        }
+
+        float dpPx(float value) {
+            return dpF(getContext(), value);
+        }
+
+        float spPx(float value) {
+            return spF(getContext(), value);
         }
 
         /** 仅记录顶部安全区高度用于 HUD 避让刘海，不改变直尺 View 自身的零 padding。 */
@@ -681,10 +978,17 @@ public final class RulerTool {
             if (!cursorInit) {
                 cursorInit = true;
                 cursorY = max * 0.35f;
-                return;
+            } else {
+                cursorY = clampCursorY(cursorY, max);
             }
-            if (cursorY < 0f) cursorY = 0f;
-            if (cursorY > max) cursorY = max;
+            if (!caliperInit) {
+                caliperInit = true;
+                caliperY1 = max * 0.25f;
+                caliperY2 = max * 0.60f;
+            } else {
+                caliperY1 = clampCursorY(caliperY1, max);
+                caliperY2 = clampCursorY(caliperY2, max);
+            }
         }
 
         @Override protected void onSizeChanged(int w, int h, int oldw, int oldh) {
@@ -693,19 +997,68 @@ public final class RulerTool {
         }
 
         @Override public boolean onTouchEvent(MotionEvent event) {
+            float usable = usableHeight();
+            if (usable <= 0f) {
+                return super.onTouchEvent(event);
+            }
+            float touchY = event.getY();
             switch (event.getActionMasked()) {
-                case MotionEvent.ACTION_DOWN:
-                case MotionEvent.ACTION_MOVE:
-                    cursorY = Math.max(0f, Math.min(getHeight(), event.getY()));
+                case MotionEvent.ACTION_DOWN: {
+                    if (touchY > usable) {
+                        return false;
+                    }
                     clampCursor();
+                    if (caliperMode) {
+                        activeCaliperHandle = selectCaliperHandle(touchY, caliperY1, caliperY2);
+                        float lineY = activeCaliperHandle == 1 ? caliperY1 : caliperY2;
+                        float grabRadius = dpPx(36f);
+                        if (Math.abs(touchY - lineY) <= grabRadius) {
+                            dragOffset = lineY - touchY;
+                        } else {
+                            dragOffset = 0f;
+                            if (activeCaliperHandle == 1) {
+                                caliperY1 = clampCursorY(touchY, usable);
+                            } else {
+                                caliperY2 = clampCursorY(touchY, usable);
+                            }
+                        }
+                    } else {
+                        singleDragging = true;
+                        cursorY = clampCursorY(touchY, usable);
+                    }
                     invalidate();
                     return true;
+                }
+                case MotionEvent.ACTION_MOVE: {
+                    if (caliperMode) {
+                        if (activeCaliperHandle == 0) {
+                            activeCaliperHandle = selectCaliperHandle(touchY, caliperY1, caliperY2);
+                            dragOffset = 0f;
+                        }
+                        float nextY = clampCursorY(touchY + dragOffset, usable);
+                        if (activeCaliperHandle == 1) {
+                            caliperY1 = nextY;
+                        } else {
+                            caliperY2 = nextY;
+                        }
+                    } else if (singleDragging) {
+                        cursorY = clampCursorY(touchY, usable);
+                    }
+                    invalidate();
+                    return true;
+                }
                 case MotionEvent.ACTION_UP:
+                    activeCaliperHandle = 0;
+                    dragOffset = 0f;
+                    singleDragging = false;
                     clampCursor();
                     invalidate();
                     performClick();
                     return true;
                 case MotionEvent.ACTION_CANCEL:
+                    activeCaliperHandle = 0;
+                    dragOffset = 0f;
+                    singleDragging = false;
                     clampCursor();
                     invalidate();
                     return true;
@@ -722,21 +1075,87 @@ public final class RulerTool {
             super.onDraw(canvas);
             clampCursor();
             float w = getWidth();
-            float h = getHeight();
             float usable = usableHeight();
             if (usable <= 0f || w <= 0f) return;
 
-            // 1. 刻度线贴显示区边缘（圆角/刘海机型显示区边界 != 外壳边缘，文案已说明）
+            // 1. 绘制贴边刻度
+            if (scaleMode == ScaleMode.DUAL) {
+                drawMetricScale(canvas, w, usable, false, true);
+                drawImperialScale(canvas, w, usable, true, true);
+            } else if (scaleMode == ScaleMode.IMPERIAL) {
+                drawImperialScale(canvas, w, usable, rightEdge, false);
+            } else {
+                drawMetricScale(canvas, w, usable, rightEdge, false);
+            }
+
+            // 起点 / 卡尺操作说明
+            textPaint.setTextSize(spPx(10.5f));
+            textPaint.setFakeBoldText(false);
+            textPaint.setColor(0xFF5E7A7C);
+            float hintPad = dpPx(8f);
+            String hintText = caliperMode
+                    ? "拖动上下两条黄线卡住物体两端（避开挖孔/圆角）"
+                    : "0 = 屏幕显示顶层（挖孔/刘海处刻度可能被遮挡）";
+            if (scaleMode == ScaleMode.DUAL) {
+                textPaint.setTextAlign(Paint.Align.CENTER);
+                canvas.drawText(hintText, w * 0.5f, usable - hintPad, textPaint);
+            } else {
+                textPaint.setTextAlign(rightEdge ? Paint.Align.RIGHT : Paint.Align.LEFT);
+                canvas.drawText(hintText, rightEdge ? w - hintPad : hintPad, usable - hintPad, textPaint);
+            }
+
+            // 2. 游标线与卡尺高亮带
+            float measuredMm;
+            if (caliperMode) {
+                float topY = Math.min(caliperY1, caliperY2);
+                float botY = Math.max(caliperY1, caliperY2);
+                measuredMm = caliperDeltaMm(caliperY1, caliperY2, usable, pxPerMm);
+
+                // 半透明高亮测量区间
+                paint.setStyle(Paint.Style.FILL);
+                paint.setColor(0x2865CEC1);
+                canvas.drawRect(0f, topY, w, botY, paint);
+
+                drawCursorLine(canvas, w, caliperY1, activeCaliperHandle == 1, true, "▲");
+                drawCursorLine(canvas, w, caliperY2, activeCaliperHandle == 2, true, "▼");
+            } else {
+                measuredMm = Math.max(0f, cursorY / pxPerMm);
+                drawCursorLine(canvas, w, cursorY, singleDragging, false, null);
+            }
+
+            // 3. 读数卡片（自动避让活动游标线）
+            drawMeasureCard(canvas, w, usable, measuredMm);
+
+            // 4. 实时水平仪 HUD 或无传感器说明（位于刻度对侧，不遮挡刻度与游标线）
+            if (levelEnabled) {
+                drawLevelHud(canvas, w, usable);
+            } else if (sensorNotice != null) {
+                drawSensorNotice(canvas, w, usable, sensorNotice);
+            }
+        }
+
+        private void drawMetricScale(Canvas canvas, float w, float usable, boolean onRight, boolean dualMode) {
+            float baselineStroke = dpPx(1f);
+            float baseLineX = onRight ? (w - baselineStroke * 0.5f) : (baselineStroke * 0.5f);
             paint.setStyle(Paint.Style.STROKE);
-            paint.setColor(Color.parseColor("#344E52"));
-            paint.setStrokeWidth(2f);
-            float baseLineX = rightEdge ? w - 1f : 1f;
+            paint.setColor(0xFF344E52);
+            paint.setStrokeWidth(baselineStroke);
             canvas.drawLine(baseLineX, 0f, baseLineX, usable, paint);
 
-            textPaint.setColor(Color.parseColor("#C3D6D4"));
-            textPaint.setTextSize(26f);
-            textPaint.setFakeBoldText(false); // 读数卡片用粗体，画刻度前复位
-            textPaint.setTextAlign(rightEdge ? Paint.Align.RIGHT : Paint.Align.LEFT);
+            float labelSize = spPx(11f);
+            textPaint.setColor(0xFFC3D6D4);
+            textPaint.setTextSize(labelSize);
+            textPaint.setFakeBoldText(false);
+            textPaint.setTextAlign(onRight ? Paint.Align.RIGHT : Paint.Align.LEFT);
+
+            float cmLen = dpPx(dualMode ? 24f : 28f);
+            float halfCmLen = dpPx(dualMode ? 16f : 18f);
+            float mmLen = dpPx(dualMode ? 9f : 10f);
+            float cmStroke = dpPx(1.5f);
+            float halfCmStroke = dpPx(1.1f);
+            float mmStroke = dpPx(0.7f);
+            float labelGap = dpPx(5f);
+            float textOffset = labelSize * 0.35f;
 
             int totalMm = (int) (usable / pxPerMm);
             for (int mm = 0; mm <= totalMm; mm++) {
@@ -746,66 +1165,44 @@ public final class RulerTool {
 
                 float markLen;
                 if (isCm) {
-                    markLen = 70f;
-                    paint.setStrokeWidth(2.5f);
+                    markLen = cmLen;
+                    paint.setStrokeWidth(cmStroke);
                     paint.setColor(accentColor);
                 } else if (isHalfCm) {
-                    markLen = 45f;
-                    paint.setStrokeWidth(1.8f);
-                    paint.setColor(Color.parseColor("#7E9896"));
+                    markLen = halfCmLen;
+                    paint.setStrokeWidth(halfCmStroke);
+                    paint.setColor(0xFF7E9896);
                 } else {
-                    markLen = 25f;
-                    paint.setStrokeWidth(1.0f);
-                    paint.setColor(Color.parseColor("#446266"));
+                    markLen = mmLen;
+                    paint.setStrokeWidth(mmStroke);
+                    paint.setColor(0xFF446266);
                 }
 
-                if (rightEdge) {
+                float labelY = (y < labelSize) ? labelSize : (y + textOffset);
+                if (onRight) {
                     canvas.drawLine(w, y, w - markLen, y, paint);
                     if (isCm) {
-                        canvas.drawText(String.valueOf(mm / 10), w - markLen - 12f, y + 9f, textPaint);
+                        String text = (mm == 0) ? "0 cm" : String.valueOf(mm / 10);
+                        canvas.drawText(text, w - markLen - labelGap, labelY, textPaint);
                     }
                 } else {
-                    canvas.drawLine(0, y, markLen, y, paint);
+                    canvas.drawLine(0f, y, markLen, y, paint);
                     if (isCm) {
-                        canvas.drawText(String.valueOf(mm / 10), markLen + 12f, y + 9f, textPaint);
+                        String text = (mm == 0) ? "0 cm" : String.valueOf(mm / 10);
+                        canvas.drawText(text, markLen + labelGap, labelY, textPaint);
                     }
                 }
             }
+        }
 
-            // 起点说明：避免把显示区边缘误当成机身/玻璃外沿
-            textPaint.setTextSize(22f);
-            textPaint.setColor(Color.parseColor("#5E7A7C"));
-            textPaint.setTextAlign(rightEdge ? Paint.Align.RIGHT : Paint.Align.LEFT);
-            canvas.drawText("0 = 屏幕显示顶层（挖孔/刘海处刻度可能被遮挡）",
-                    rightEdge ? w - 14f : 14f, usable - 14f, textPaint);
-
-            // 2. 手指滑动游标线
-            float measuredMm = Math.max(0f, cursorY / pxPerMm);
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setColor(Color.parseColor("#FFD166"));
-            paint.setStrokeWidth(3f);
-            canvas.drawLine(0, cursorY, w, cursorY, paint);
-
-            // 游标三角滑块指示
-            paint.setStyle(Paint.Style.FILL);
-            Path path = new Path();
-            float triX = rightEdge ? w - 30f : 30f;
-            float triTip = rightEdge ? w : 0;
-            path.moveTo(triTip, cursorY);
-            path.lineTo(triX, cursorY - 18f);
-            path.lineTo(triX, cursorY + 18f);
-            path.close();
-            canvas.drawPath(path, paint);
-
-            // 3. 屏幕中央读数卡片
-            drawMeasureCard(canvas, w, h, measuredMm);
-
-            // 4. 实时水平仪 HUD 或无传感器说明（位于刻度对侧，不遮挡刻度与游标线）
-            if (levelEnabled) {
-                drawLevelHud(canvas, w, usable);
-            } else if (sensorNotice != null) {
-                drawSensorNotice(canvas, w, usable, sensorNotice);
+        private boolean overlapsActiveCursor(float top, float bottom, float pad) {
+            float lo = top - pad;
+            float hi = bottom + pad;
+            if (caliperMode) {
+                return (caliperY1 >= lo && caliperY1 <= hi)
+                        || (caliperY2 >= lo && caliperY2 <= hi);
             }
+            return cursorY >= lo && cursorY <= hi;
         }
 
         private void drawLevelHud(Canvas canvas, float w, float usable) {
@@ -816,39 +1213,42 @@ public final class RulerTool {
             float cardOff = SensorMath.signedOffsetFromCardinal(displayDeg);
             float bubbleNorm = SensorMath.bubble(cardOff, BUBBLE_MAX_DEG);
 
-            float margin = dpInt(12);
-            float rulerKeepout = Math.min(w * 0.32f, dpInt(118));
-            float hudW = Math.min(dpInt(212), Math.max(dpInt(156), w - rulerKeepout - margin * 2f));
-            float hudH = dpInt(usingAccelerometer ? 116 : 98);
-            float hudLeft = rightEdge ? margin : (w - hudW - margin);
-            float hudTop = safeTopInset + dpInt(12);
+            float margin = dpPx(12f);
+            float rulerKeepout = Math.min(w * 0.32f, dpPx(118f));
+            float hudW = Math.min(dpPx(212f), Math.max(dpPx(156f), w - rulerKeepout - margin * 2f));
+            float hudH = dpPx(usingAccelerometer ? 116f : 98f);
+            float hudLeft = (scaleMode == ScaleMode.DUAL)
+                    ? (w - hudW) * 0.5f
+                    : (rightEdge ? margin : (w - hudW - margin));
+            float hudTop = safeTopInset + dpPx(12f);
 
-            // 避免 HUD 挡住黄色游标线
-            if (cursorY >= hudTop - dpInt(16) && cursorY <= hudTop + hudH + dpInt(16)) {
-                float altTop = usable - hudH - dpInt(38);
-                if (altTop > safeTopInset + dpInt(12)) {
+            // 避免 HUD 挡住活动游标线
+            if (overlapsActiveCursor(hudTop, hudTop + hudH, dpPx(16f))) {
+                float altTop = usable - hudH - dpPx(38f);
+                if (altTop > safeTopInset + dpPx(12f)) {
                     hudTop = altTop;
                 }
             }
 
             RectF rect = new RectF(hudLeft, hudTop, hudLeft + hudW, hudTop + hudH);
+            float cornerR = dpPx(12f);
             paint.setStyle(Paint.Style.FILL);
-            paint.setColor(Color.parseColor("#E6162427"));
-            canvas.drawRoundRect(rect, dpInt(12), dpInt(12), paint);
+            paint.setColor(0xE6162427);
+            canvas.drawRoundRect(rect, cornerR, cornerR, paint);
 
-            int lockColor = Color.parseColor("#4CD964");
+            int lockColor = 0xFF4CD964;
             paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(locked ? 3.5f : 2f);
+            paint.setStrokeWidth(dpPx(locked ? 1.8f : 1f));
             paint.setColor(locked ? lockColor : accentColor);
-            canvas.drawRoundRect(rect, dpInt(12), dpInt(12), paint);
+            canvas.drawRoundRect(rect, cornerR, cornerR, paint);
 
             // 顶部标题与锁定状态
             float cx = hudLeft + hudW / 2f;
             textPaint.setTextAlign(Paint.Align.LEFT);
             textPaint.setFakeBoldText(false);
-            textPaint.setTextSize(dpInt(11));
-            textPaint.setColor(Color.parseColor("#92ABAB"));
-            canvas.drawText(zeroActive ? "水平仪（相对零位）" : "水平仪", hudLeft + dpInt(10), hudTop + dpInt(17), textPaint);
+            textPaint.setTextSize(spPx(11f));
+            textPaint.setColor(0xFF92ABAB);
+            canvas.drawText(zeroActive ? "水平仪（相对零位）" : "水平仪", hudLeft + dpPx(10f), hudTop + dpPx(17f), textPaint);
 
             String lockBadge;
             if (locked) {
@@ -858,122 +1258,278 @@ public final class RulerTool {
                 lockBadge = String.format(Locale.US, "偏 %.1f°", SensorMath.distanceToCardinal(displayDeg));
             }
             textPaint.setTextAlign(Paint.Align.RIGHT);
-            textPaint.setColor(locked ? lockColor : Color.parseColor("#FFD166"));
+            textPaint.setColor(locked ? lockColor : 0xFFFFD166);
             textPaint.setFakeBoldText(locked);
-            canvas.drawText(lockBadge, hudLeft + hudW - dpInt(10), hudTop + dpInt(17), textPaint);
+            canvas.drawText(lockBadge, hudLeft + hudW - dpPx(10f), hudTop + dpPx(17f), textPaint);
 
             // 主角度数字读数
             textPaint.setTextAlign(Paint.Align.CENTER);
-            textPaint.setTextSize(dpInt(22));
+            textPaint.setTextSize(spPx(22f));
             textPaint.setFakeBoldText(true);
             textPaint.setColor(locked ? lockColor : Color.WHITE);
             String degText = levelPrimed
                     ? String.format(Locale.US, "%+.1f°", displayDeg)
                     : "读取中…";
-            canvas.drawText(degText, cx, hudTop + dpInt(46), textPaint);
+            canvas.drawText(degText, cx, hudTop + dpPx(46f), textPaint);
 
             // 水平气泡条
-            float trackLeft = hudLeft + dpInt(14);
-            float trackRight = hudLeft + hudW - dpInt(14);
-            float trackCy = hudTop + dpInt(72);
-            float trackH = dpInt(14);
+            float trackLeft = hudLeft + dpPx(14f);
+            float trackRight = hudLeft + hudW - dpPx(14f);
+            float trackCy = hudTop + dpPx(72f);
+            float trackH = dpPx(14f);
             RectF track = new RectF(trackLeft, trackCy - trackH / 2f, trackRight, trackCy + trackH / 2f);
 
             paint.setStyle(Paint.Style.FILL);
-            paint.setColor(Color.parseColor("#0D1719"));
+            paint.setColor(0xFF0D1719);
             canvas.drawRoundRect(track, trackH / 2f, trackH / 2f, paint);
 
             paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(1.5f);
-            paint.setColor(Color.parseColor("#3B5559"));
+            paint.setStrokeWidth(dpPx(0.8f));
+            paint.setColor(0xFF3B5559);
             canvas.drawRoundRect(track, trackH / 2f, trackH / 2f, paint);
 
             // 中央 ±0.5° 锁定标记线
-            float centerGap = dpInt(9);
-            paint.setColor(locked ? lockColor : Color.parseColor("#65CEC1"));
-            paint.setStrokeWidth(2f);
+            float centerGap = dpPx(9f);
+            paint.setColor(locked ? lockColor : 0xFF65CEC1);
+            paint.setStrokeWidth(dpPx(1f));
             canvas.drawLine(cx - centerGap, trackCy - trackH / 2f, cx - centerGap, trackCy + trackH / 2f, paint);
             canvas.drawLine(cx + centerGap, trackCy - trackH / 2f, cx + centerGap, trackCy + trackH / 2f, paint);
 
             // 气泡圆点
             float bubbleR = trackH * 0.42f;
-            float travel = Math.max(0f, (trackRight - trackLeft) / 2f - bubbleR - dpInt(2));
+            float travel = Math.max(0f, (trackRight - trackLeft) / 2f - bubbleR - dpPx(2f));
             float bx = cx + bubbleNorm * travel;
             paint.setStyle(Paint.Style.FILL);
-            paint.setColor(locked ? lockColor : Color.parseColor("#FFD166"));
+            paint.setColor(locked ? lockColor : 0xFFFFD166);
             canvas.drawCircle(bx, trackCy, bubbleR, paint);
 
             if (usingAccelerometer) {
                 textPaint.setTextAlign(Paint.Align.CENTER);
                 textPaint.setFakeBoldText(false);
-                textPaint.setTextSize(dpInt(10));
-                textPaint.setColor(Color.parseColor("#92ABAB"));
-                canvas.drawText("加速度计模式：静止测量更准", cx, hudTop + hudH - dpInt(8), textPaint);
+                textPaint.setTextSize(spPx(10f));
+                textPaint.setColor(0xFF92ABAB);
+                canvas.drawText("加速度计模式：静止测量更准", cx, hudTop + hudH - dpPx(8f), textPaint);
             }
         }
 
         private void drawSensorNotice(Canvas canvas, float w, float usable, String note) {
-            float margin = dpInt(12);
-            float rulerKeepout = Math.min(w * 0.28f, dpInt(100));
+            float margin = dpPx(12f);
+            float rulerKeepout = Math.min(w * 0.28f, dpPx(100f));
             textPaint.setTextAlign(Paint.Align.CENTER);
             textPaint.setFakeBoldText(false);
-            textPaint.setTextSize(dpInt(10));
-            float maxW = Math.max(dpInt(140), w - rulerKeepout - margin * 2f);
-            float boxW = Math.min(maxW, Math.max(dpInt(150), textPaint.measureText(note) + dpInt(20)));
-            float boxH = dpInt(34);
-            float left = rightEdge ? margin : (w - boxW - margin);
-            float top = safeTopInset + dpInt(12);
-            if (cursorY >= top - dpInt(12) && cursorY <= top + boxH + dpInt(12)) {
-                top = Math.max(safeTopInset + dpInt(12), usable - boxH - dpInt(38));
+            textPaint.setTextSize(spPx(10f));
+            float maxW = Math.max(dpPx(140f), w - rulerKeepout - margin * 2f);
+            float boxW = Math.min(maxW, Math.max(dpPx(150f), textPaint.measureText(note) + dpPx(20f)));
+            float boxH = dpPx(34f);
+            float left = (scaleMode == ScaleMode.DUAL)
+                    ? (w - boxW) * 0.5f
+                    : (rightEdge ? margin : (w - boxW - margin));
+            float top = safeTopInset + dpPx(12f);
+            if (overlapsActiveCursor(top, top + boxH, dpPx(12f))) {
+                top = Math.max(safeTopInset + dpPx(12f), usable - boxH - dpPx(38f));
             }
             RectF rect = new RectF(left, top, left + boxW, top + boxH);
+            float cornerR = dpPx(8f);
             paint.setStyle(Paint.Style.FILL);
-            paint.setColor(Color.parseColor("#CC1B2B2E"));
-            canvas.drawRoundRect(rect, dpInt(8), dpInt(8), paint);
+            paint.setColor(0xCC1B2B2E);
+            canvas.drawRoundRect(rect, cornerR, cornerR, paint);
             paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(1.5f);
-            paint.setColor(Color.parseColor("#5B6E72"));
-            canvas.drawRoundRect(rect, dpInt(8), dpInt(8), paint);
+            paint.setStrokeWidth(dpPx(0.8f));
+            paint.setColor(0xFF5B6E72);
+            canvas.drawRoundRect(rect, cornerR, cornerR, paint);
 
-            textPaint.setColor(Color.parseColor("#C3D6D4"));
+            textPaint.setColor(0xFFC3D6D4);
             canvas.drawText(note, left + boxW / 2f, top + boxH * 0.65f, textPaint);
         }
 
-        private void drawMeasureCard(Canvas canvas, float w, float h, float mm) {
-            float cardW = Math.min(340f, Math.max(200f, w - 40f));
-            float cardH = 150f;
-            float cx = w / 2f;
-            float cy = h * 0.48f;
+        private void drawImperialScale(Canvas canvas, float w, float usable, boolean onRight, boolean dualMode) {
+            float baselineStroke = dpPx(1f);
+            float baseLineX = onRight ? (w - baselineStroke * 0.5f) : (baselineStroke * 0.5f);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setColor(0xFF344E52);
+            paint.setStrokeWidth(baselineStroke);
+            canvas.drawLine(baseLineX, 0f, baseLineX, usable, paint);
 
-            // 避免卡片挡住游标线
-            if (Math.abs(cy - cursorY) < 100f) {
-                cy = cursorY > h * 0.5f ? h * 0.22f : h * 0.72f;
+            float labelSize = spPx(11f);
+            textPaint.setColor(0xFFC3D6D4);
+            textPaint.setTextSize(labelSize);
+            textPaint.setFakeBoldText(false);
+            textPaint.setTextAlign(onRight ? Paint.Align.RIGHT : Paint.Align.LEFT);
+
+            float inchLen = dpPx(dualMode ? 24f : 28f);
+            float halfLen = dpPx(dualMode ? 19f : 22f);
+            float quarterLen = dpPx(dualMode ? 15f : 17f);
+            float eighthLen = dpPx(dualMode ? 11f : 12.5f);
+            float sixteenthLen = dpPx(dualMode ? 7.5f : 8.5f);
+
+            float inchStroke = dpPx(1.5f);
+            float halfStroke = dpPx(1.2f);
+            float quarterStroke = dpPx(1.0f);
+            float eighthStroke = dpPx(0.8f);
+            float sixteenthStroke = dpPx(0.6f);
+            float labelGap = dpPx(5f);
+            float textOffset = labelSize * 0.35f;
+
+            double pxPerSixteenth = (MM_PER_INCH / 16.0d) * pxPerMm;
+            int totalSixteenths = pxPerSixteenth > 0d ? (int) (usable / pxPerSixteenth) : 0;
+            for (int s = 0; s <= totalSixteenths; s++) {
+                float y = inchSixteenthPx(s, pxPerMm);
+                boolean isInch = s % 16 == 0;
+                boolean isHalf = s % 8 == 0;
+                boolean isQuarter = s % 4 == 0;
+                boolean isEighth = s % 2 == 0;
+
+                float markLen;
+                if (isInch) {
+                    markLen = inchLen;
+                    paint.setStrokeWidth(inchStroke);
+                    paint.setColor(accentColor);
+                } else if (isHalf) {
+                    markLen = halfLen;
+                    paint.setStrokeWidth(halfStroke);
+                    paint.setColor(0xFF9EB5B3);
+                } else if (isQuarter) {
+                    markLen = quarterLen;
+                    paint.setStrokeWidth(quarterStroke);
+                    paint.setColor(0xFF7E9896);
+                } else if (isEighth) {
+                    markLen = eighthLen;
+                    paint.setStrokeWidth(eighthStroke);
+                    paint.setColor(0xFF5C7B7E);
+                } else {
+                    markLen = sixteenthLen;
+                    paint.setStrokeWidth(sixteenthStroke);
+                    paint.setColor(0xFF446266);
+                }
+
+                float labelY = (y < labelSize) ? labelSize : (y + textOffset);
+                if (onRight) {
+                    canvas.drawLine(w, y, w - markLen, y, paint);
+                    if (isInch) {
+                        String text = (s == 0) ? "0 in" : (s / 16) + "\"";
+                        canvas.drawText(text, w - markLen - labelGap, labelY, textPaint);
+                    }
+                } else {
+                    canvas.drawLine(0f, y, markLen, y, paint);
+                    if (isInch) {
+                        String text = (s == 0) ? "0 in" : (s / 16) + "\"";
+                        canvas.drawText(text, markLen + labelGap, labelY, textPaint);
+                    }
+                }
+            }
+        }
+
+        private void drawCursorLine(Canvas canvas, float w, float y, boolean active,
+                                    boolean drawGripPill, String gripGlyph) {
+            int lineColor = active ? 0xFFFFE082 : 0xFFFFD166;
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setColor(lineColor);
+            paint.setStrokeWidth(dpPx(active ? 2.4f : 1.6f));
+            canvas.drawLine(0f, y, w, y, paint);
+
+            // 边缘三角滑块指示
+            float triW = dpPx(12f);
+            float triHalfH = dpPx(7f);
+            paint.setStyle(Paint.Style.FILL);
+            if (scaleMode == ScaleMode.DUAL) {
+                drawEdgeTriangle(canvas, 0f, triW, y, triHalfH);
+                drawEdgeTriangle(canvas, w, w - triW, y, triHalfH);
+            } else if (rightEdge) {
+                drawEdgeTriangle(canvas, w, w - triW, y, triHalfH);
+            } else {
+                drawEdgeTriangle(canvas, 0f, triW, y, triHalfH);
             }
 
-            RectF rect = new RectF(cx - cardW / 2f, cy - cardH / 2f, cx + cardW / 2f, cy + cardH / 2f);
-            paint.setColor(Color.parseColor("#1B2B2E"));
+            // 卡尺模式下在游标线上绘制清晰的圆角拖动把手
+            if (drawGripPill) {
+                float pillW = dpPx(44f);
+                float pillH = dpPx(20f);
+                float pillR = dpPx(10f);
+                float pillCx = scaleMode == ScaleMode.DUAL
+                        ? w * 0.5f
+                        : (rightEdge ? w * 0.32f : w * 0.68f);
+                handleRect.set(pillCx - pillW * 0.5f, y - pillH * 0.5f,
+                        pillCx + pillW * 0.5f, y + pillH * 0.5f);
+                paint.setStyle(Paint.Style.FILL);
+                paint.setColor(active ? 0xFFFFE082 : 0xFFFFD166);
+                canvas.drawRoundRect(handleRect, pillR, pillR, paint);
+
+                paint.setStyle(Paint.Style.STROKE);
+                paint.setStrokeWidth(dpPx(1f));
+                paint.setColor(0xFF0D1719);
+                canvas.drawRoundRect(handleRect, pillR, pillR, paint);
+
+                if (gripGlyph != null) {
+                    textPaint.setColor(0xFF0D1719);
+                    textPaint.setTextSize(spPx(10f));
+                    textPaint.setFakeBoldText(true);
+                    textPaint.setTextAlign(Paint.Align.CENTER);
+                    canvas.drawText(gripGlyph, pillCx, y + spPx(3.5f), textPaint);
+                }
+            }
+        }
+
+        private void drawEdgeTriangle(Canvas canvas, float tipX, float baseX, float y, float halfH) {
+            triPath.reset();
+            triPath.moveTo(tipX, y);
+            triPath.lineTo(baseX, y - halfH);
+            triPath.lineTo(baseX, y + halfH);
+            triPath.close();
+            canvas.drawPath(triPath, paint);
+        }
+
+        private void drawMeasureCard(Canvas canvas, float w, float usable, float mm) {
+            float sideReserve = scaleMode == ScaleMode.DUAL ? dpPx(112f) : dpPx(32f);
+            float cardW = Math.min(dpPx(216f), Math.max(dpPx(148f), w - sideReserve));
+            float cardH = dpPx(88f);
+            float cardMargin = dpPx(14f);
+            float cornerR = dpPx(12f);
+
+            float cx = w * 0.5f;
+            float cy = caliperMode
+                    ? pickCardCenterY(usable, cardH, cardMargin, true, caliperY1, caliperY2)
+                    : pickCardCenterY(usable, cardH, cardMargin, false, cursorY, cursorY);
+
+            cardRect.set(cx - cardW * 0.5f, cy - cardH * 0.5f, cx + cardW * 0.5f, cy + cardH * 0.5f);
+            paint.setColor(0xEE1B2B2E);
             paint.setStyle(Paint.Style.FILL);
-            canvas.drawRoundRect(rect, 24f, 24f, paint);
+            canvas.drawRoundRect(cardRect, cornerR, cornerR, paint);
 
             paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(2f);
+            paint.setStrokeWidth(dpPx(1.2f));
             paint.setColor(accentColor);
-            canvas.drawRoundRect(rect, 24f, 24f, paint);
+            canvas.drawRoundRect(cardRect, cornerR, cornerR, paint);
 
-            textPaint.setColor(Color.parseColor("#92ABAB"));
-            textPaint.setTextSize(24f);
+            float maxTextW = cardW - dpPx(16f);
+            String caption = caliperMode ? "卡尺间距（拖动双黄线）" : "滑动黄线对齐物体边缘";
+            String primary = formatReadoutPrimary(mm, scaleMode);
+            String secondary = formatReadoutSecondary(mm, scaleMode);
+
             textPaint.setTextAlign(Paint.Align.CENTER);
-            canvas.drawText("滑动黄线对齐物体边缘", cx, cy - 25f, textPaint);
 
-            textPaint.setColor(Color.parseColor("#FFFFFF"));
-            textPaint.setTextSize(44f);
-            textPaint.setFakeBoldText(true);
-            canvas.drawText(String.format(Locale.US, "%.1f mm", mm), cx, cy + 22f, textPaint);
-
-            textPaint.setColor(Color.parseColor("#65CEC1"));
-            textPaint.setTextSize(26f);
+            textPaint.setColor(0xFF92ABAB);
             textPaint.setFakeBoldText(false);
-            canvas.drawText(String.format(Locale.US, "( %.2f cm )", mm / 10f), cx, cy + 54f, textPaint);
+            drawFittedCenteredText(canvas, caption, cx, cy - dpPx(20f), spPx(11f), maxTextW);
+
+            textPaint.setColor(0xFFFFFFFF);
+            textPaint.setFakeBoldText(true);
+            float primarySp = scaleMode == ScaleMode.DUAL ? 17f : 21f;
+            drawFittedCenteredText(canvas, primary, cx, cy + dpPx(8f), spPx(primarySp), maxTextW);
+
+            textPaint.setColor(0xFF65CEC1);
+            textPaint.setFakeBoldText(false);
+            drawFittedCenteredText(canvas, secondary, cx, cy + dpPx(29f), spPx(13f), maxTextW);
+        }
+
+        private void drawFittedCenteredText(Canvas canvas, String text, float cx, float baselineY,
+                                            float desiredSizePx, float maxWidthPx) {
+            textPaint.setTextSize(desiredSizePx);
+            float measured = textPaint.measureText(text);
+            if (measured > maxWidthPx && maxWidthPx > 0f) {
+                float scale = maxWidthPx / measured;
+                textPaint.setTextSize(Math.max(spPx(9f), desiredSizePx * scale));
+            }
+            canvas.drawText(text, cx, baselineY, textPaint);
         }
     }
 
@@ -1973,10 +2529,12 @@ public final class RulerTool {
     /** 嵌入式预览与量角器画布（按当前校准比例示意与测角，不作为物理参照）。 */
     static final class RulerPreviewView extends View {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF arcRect = new RectF();
         private final int accentColor;
         private final int inkColor;
         private final int mutedColor;
         private float pxPerMm;
+        private ScaleMode scaleMode = ScaleMode.METRIC;
         private boolean protractor;
         private final float[] points = new float[6];
         private int pointCount;
@@ -1994,6 +2552,11 @@ public final class RulerTool {
             invalidate();
         }
 
+        void setScaleMode(ScaleMode mode) {
+            this.scaleMode = mode == null ? ScaleMode.METRIC : mode;
+            invalidate();
+        }
+
         boolean isProtractor() {
             return protractor;
         }
@@ -2002,6 +2565,14 @@ public final class RulerTool {
             this.protractor = value;
             this.pointCount = 0;
             invalidate();
+        }
+
+        private float dpPx(float value) {
+            return dpF(getContext(), value);
+        }
+
+        private float spPx(float value) {
+            return spF(getContext(), value);
         }
 
         /** 旋转/尺寸变化后把已记录的三个点夹回新边界，避免旧坐标画到画布外。 */
@@ -2026,64 +2597,142 @@ public final class RulerTool {
         }
 
         private void drawRuler(Canvas canvas, float w, float h) {
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(2f);
-            paint.setColor(mutedColor);
-            canvas.drawLine(0, h - 2f, w, h - 2f, paint);
+            if (scaleMode == ScaleMode.IMPERIAL) {
+                drawImperialPreview(canvas, w, h, false);
+            } else if (scaleMode == ScaleMode.DUAL) {
+                drawMetricPreview(canvas, w, h, true);
+                drawImperialPreview(canvas, w, h, true);
+            } else {
+                drawMetricPreview(canvas, w, h, false);
+            }
+        }
 
-            paint.setTextSize(24f);
-            paint.setTextAlign(Paint.Align.CENTER);
-            float top = h - 2f;
+        private void drawMetricPreview(Canvas canvas, float w, float h, boolean compactDual) {
+            float baseStroke = dpPx(1f);
+            float baseY = h - baseStroke;
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(baseStroke);
+            paint.setColor(mutedColor);
+            canvas.drawLine(0f, baseY, w, baseY, paint);
+
+            float textSize = spPx(compactDual ? 10.5f : 11.5f);
+            paint.setTextSize(textSize);
+            float majorLen = compactDual ? Math.min(h * 0.28f, dpPx(28f)) : Math.min(h * 0.45f, dpPx(44f));
+            float midLen = compactDual ? Math.min(h * 0.19f, dpPx(19f)) : Math.min(h * 0.28f, dpPx(28f));
+            float minorLen = compactDual ? Math.min(h * 0.11f, dpPx(11f)) : Math.min(h * 0.16f, dpPx(16f));
+            float majorStroke = dpPx(1.2f);
+            float minorStroke = dpPx(0.7f);
+            float labelGap = dpPx(3f);
+            float zeroMargin = dpPx(2f);
+
             int totalMm = (int) (w / pxPerMm);
             for (int mm = 0; mm <= totalMm; mm++) {
                 float x = mm * pxPerMm;
                 boolean major = mm % 10 == 0;
                 boolean mid = mm % 5 == 0;
-                float len = major ? h * 0.45f : (mid ? h * 0.28f : h * 0.16f);
-                paint.setStrokeWidth(major ? 2f : 1f);
+                float len = major ? majorLen : (mid ? midLen : minorLen);
+                paint.setStrokeWidth(major ? majorStroke : minorStroke);
                 paint.setColor(major ? accentColor : mutedColor);
-                canvas.drawLine(x, top, x, top - len, paint);
+                canvas.drawLine(x, baseY, x, baseY - len, paint);
                 if (major) {
                     paint.setStyle(Paint.Style.FILL);
                     paint.setColor(inkColor);
-                    canvas.drawText(String.valueOf(mm / 10), x, top - len - 6f, paint);
+                    paint.setTextAlign(mm == 0 ? Paint.Align.LEFT : Paint.Align.CENTER);
+                    String label = mm == 0 ? "0 cm" : String.valueOf(mm / 10);
+                    float lx = mm == 0 ? zeroMargin : x;
+                    canvas.drawText(label, lx, baseY - len - labelGap, paint);
+                    paint.setStyle(Paint.Style.STROKE);
+                }
+            }
+        }
+
+        private void drawImperialPreview(Canvas canvas, float w, float h, boolean topEdge) {
+            float baseStroke = dpPx(1f);
+            float baseY = topEdge ? baseStroke : (h - baseStroke);
+            float dir = topEdge ? 1f : -1f;
+
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(baseStroke);
+            paint.setColor(mutedColor);
+            canvas.drawLine(0f, baseY, w, baseY, paint);
+
+            float textSize = spPx(topEdge ? 10.5f : 11.5f);
+            paint.setTextSize(textSize);
+            float inchLen = topEdge ? Math.min(h * 0.28f, dpPx(28f)) : Math.min(h * 0.45f, dpPx(44f));
+            float halfLen = inchLen * 0.76f;
+            float quarterLen = inchLen * 0.58f;
+            float eighthLen = inchLen * 0.42f;
+            float sixteenthLen = inchLen * 0.28f;
+            float majorStroke = dpPx(1.2f);
+            float minorStroke = dpPx(0.7f);
+            float labelGap = dpPx(3f);
+            float zeroMargin = dpPx(2f);
+
+            double pxPerSixteenth = (MM_PER_INCH / 16.0d) * pxPerMm;
+            int totalSixteenths = pxPerSixteenth > 0d ? (int) (w / pxPerSixteenth) : 0;
+            for (int s = 0; s <= totalSixteenths; s++) {
+                float x = inchSixteenthPx(s, pxPerMm);
+                boolean isInch = s % 16 == 0;
+                boolean isHalf = s % 8 == 0;
+                boolean isQuarter = s % 4 == 0;
+                boolean isEighth = s % 2 == 0;
+                float len = isInch ? inchLen
+                        : (isHalf ? halfLen : (isQuarter ? quarterLen : (isEighth ? eighthLen : sixteenthLen)));
+                paint.setStrokeWidth(isInch ? majorStroke : minorStroke);
+                paint.setColor(isInch ? accentColor : mutedColor);
+                canvas.drawLine(x, baseY, x, baseY + dir * len, paint);
+                if (isInch) {
+                    paint.setStyle(Paint.Style.FILL);
+                    paint.setColor(inkColor);
+                    paint.setTextAlign(s == 0 ? Paint.Align.LEFT : Paint.Align.CENTER);
+                    String label = s == 0 ? "0 in" : (s / 16) + "\"";
+                    float lx = s == 0 ? zeroMargin : x;
+                    float ly = topEdge
+                            ? (baseY + len + textSize + labelGap * 0.5f)
+                            : (baseY - len - labelGap);
+                    canvas.drawText(label, lx, ly, paint);
                     paint.setStyle(Paint.Style.STROKE);
                 }
             }
         }
 
         private void drawProtractor(Canvas canvas, float w, float h) {
-            float cy = h - 4f;
-            float radius = Math.min(w / 2f - 4f, h - 8f);
+            float bottomPad = dpPx(2f);
+            float sidePad = dpPx(2f);
+            float cy = h - bottomPad;
+            float radius = Math.max(dpPx(8f), Math.min(w * 0.5f - sidePad, h - dpPx(4f)));
             paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(2f);
+            paint.setStrokeWidth(dpPx(1.2f));
             paint.setColor(inkColor);
-            canvas.drawArc(new RectF(w / 2f - radius, cy - radius, w / 2f + radius, cy + radius),
-                    180f, 180f, false, paint);
+            arcRect.set(w * 0.5f - radius, cy - radius, w * 0.5f + radius, cy + radius);
+            canvas.drawArc(arcRect, 180f, 180f, false, paint);
+
             paint.setColor(mutedColor);
-            paint.setStrokeWidth(1f);
+            paint.setStrokeWidth(dpPx(0.7f));
+            float majorTick = dpPx(7f);
+            float minorTick = dpPx(3.5f);
             for (int deg = 0; deg <= 180; deg += 5) {
                 double rad = Math.toRadians(180 - deg);
-                float inner = deg % 10 == 0 ? radius - 14f : radius - 7f;
-                canvas.drawLine(w / 2f + (float) Math.cos(rad) * inner, cy - (float) Math.sin(rad) * inner,
-                        w / 2f + (float) Math.cos(rad) * radius, cy - (float) Math.sin(rad) * radius, paint);
+                float inner = deg % 10 == 0 ? radius - majorTick : radius - minorTick;
+                canvas.drawLine(w * 0.5f + (float) Math.cos(rad) * inner, cy - (float) Math.sin(rad) * inner,
+                        w * 0.5f + (float) Math.cos(rad) * radius, cy - (float) Math.sin(rad) * radius, paint);
             }
 
             paint.setColor(accentColor);
             paint.setStyle(Paint.Style.FILL);
+            float dotRadius = dpPx(4f);
             for (int i = 0; i < pointCount; i++) {
-                canvas.drawCircle(points[i * 2], points[i * 2 + 1], 8f, paint);
+                canvas.drawCircle(points[i * 2], points[i * 2 + 1], dotRadius, paint);
             }
             paint.setColor(inkColor);
+            paint.setTextAlign(Paint.Align.CENTER);
             if (pointCount == 3) {
                 float angle = angleBetween();
-                paint.setTextSize(30f);
-                paint.setTextAlign(Paint.Align.CENTER);
-                canvas.drawText(String.format(Locale.US, "%.1f°", angle), w / 2f, 34f, paint);
+                paint.setTextSize(spPx(14f));
+                canvas.drawText(String.format(Locale.US, "%.1f°", angle), w * 0.5f, dpPx(17f), paint);
             } else {
-                paint.setTextSize(24f);
-                paint.setTextAlign(Paint.Align.CENTER);
-                canvas.drawText("依次点：顶点 → 一条边 → 另一条边", w / 2f, 30f, paint);
+                paint.setTextSize(spPx(11.5f));
+                canvas.drawText("依次点：顶点 → 一条边 → 另一条边", w * 0.5f, dpPx(15f), paint);
             }
         }
 

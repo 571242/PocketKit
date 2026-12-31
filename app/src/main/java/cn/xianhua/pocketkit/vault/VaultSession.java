@@ -20,18 +20,25 @@ public final class VaultSession implements AutoCloseable {
 
     public static final long DEFAULT_AUTO_LOCK_MS = 3 * 60 * 1000L;
 
-    public interface LockListener {
+    @FunctionalInterface
+    public interface LockListener extends Runnable {
         void onVaultLocked();
+
+        @Override
+        default void run() {
+            onVaultLocked();
+        }
     }
 
     private final VaultStore store;
     private final long autoLockTimeoutMs;
     private final LongSupplier clockMs;
-    private final List<LockListener> lockListeners = new CopyOnWriteArrayList<>();
+    private final List<Runnable> lockListeners = new CopyOnWriteArrayList<>();
 
     private char[] masterPassword;
     private VaultDocument currentDocument;
     private long lastActivityEpochMs;
+    private boolean hasBeenUnlocked;
 
     public VaultSession(VaultStore store) {
         this(store, DEFAULT_AUTO_LOCK_MS, System::currentTimeMillis);
@@ -48,6 +55,7 @@ public final class VaultSession implements AutoCloseable {
         this.masterPassword = Arrays.copyOf(masterPassword, masterPassword.length);
         this.currentDocument = Objects.requireNonNull(document, "document");
         this.lastActivityEpochMs = clockMs.getAsLong();
+        this.hasBeenUnlocked = true;
     }
 
     /**
@@ -76,14 +84,33 @@ public final class VaultSession implements AutoCloseable {
         return new VaultSession(store, masterPassword, unlocked);
     }
 
-    public void addLockListener(LockListener listener) {
-        if (listener != null) {
-            lockListeners.add(listener);
+    /**
+     * Registers a callback invoked when {@link #lock()}, {@link #close()}, or auto-lock runs.
+     * If the session was previously unlocked and is already locked, {@code listener} is invoked immediately.
+     */
+    public void addLockListener(Runnable listener) {
+        if (listener == null) {
+            return;
+        }
+        boolean alreadyLockedAfterUnlock;
+        synchronized (this) {
+            alreadyLockedAfterUnlock = hasBeenUnlocked && (checkAutoLockExpiredLocked() || currentDocument == null || masterPassword == null);
+            if (!lockListeners.contains(listener)) {
+                lockListeners.add(listener);
+            }
+        }
+        if (alreadyLockedAfterUnlock) {
+            notifyListenerSafely(listener);
         }
     }
 
-    public void removeLockListener(LockListener listener) {
-        lockListeners.remove(listener);
+    /**
+     * Unregisters a previously added lock listener.
+     */
+    public void removeLockListener(Runnable listener) {
+        if (listener != null) {
+            lockListeners.remove(listener);
+        }
     }
 
     public boolean vaultExists() {
@@ -128,6 +155,7 @@ public final class VaultSession implements AutoCloseable {
             this.masterPassword = copy;
             this.currentDocument = created;
             this.lastActivityEpochMs = clockMs.getAsLong();
+            this.hasBeenUnlocked = true;
             return created;
         } catch (VaultException ex) {
             VaultKeyDerivation.wipe(copy);
@@ -144,6 +172,7 @@ public final class VaultSession implements AutoCloseable {
             this.masterPassword = copy;
             this.currentDocument = unlocked;
             this.lastActivityEpochMs = clockMs.getAsLong();
+            this.hasBeenUnlocked = true;
             return unlocked;
         } catch (VaultException ex) {
             VaultKeyDerivation.wipe(copy);
@@ -264,7 +293,7 @@ public final class VaultSession implements AutoCloseable {
 
     /**
      * Immediately locks the vault, zeroizes the in-memory master password copy, clears the
-     * decrypted {@link VaultDocument}, and notifies all registered {@link LockListener}s.
+     * decrypted {@link VaultDocument}, and notifies all registered lock listeners.
      */
     public void lock() {
         boolean wasUnlocked;
@@ -276,6 +305,14 @@ public final class VaultSession implements AutoCloseable {
         }
         if (wasUnlocked) {
             notifyLocked();
+        }
+    }
+
+    private static void notifyListenerSafely(Runnable listener) {
+        try {
+            listener.run();
+        } catch (RuntimeException ignored) {
+            // Never allow a faulty listener to prevent lock completion or other listeners from running.
         }
     }
 
@@ -319,12 +356,8 @@ public final class VaultSession implements AutoCloseable {
     }
 
     private void notifyLocked() {
-        for (LockListener listener : lockListeners) {
-            try {
-                listener.onVaultLocked();
-            } catch (RuntimeException ignored) {
-                // Listener failures must never prevent locking or buffer cleanup.
-            }
+        for (Runnable listener : lockListeners) {
+            notifyListenerSafely(listener);
         }
     }
 

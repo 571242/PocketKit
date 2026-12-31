@@ -427,6 +427,89 @@ public final class ProxyDiagnosticsTest {
         }
     }
 
+    @Test
+    public void releaseClosesInFlightUdpDatagramSocketAndUnblocksReceivePromptly() throws Exception {
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        ProxyDiagnostics diag = new ProxyDiagnostics(pool, Runnable::run, new ProxyDiagnostics.ProbeBackend() {
+            @Override public ProxyDiagnostics.ExitInfo queryDirectExit() { return null; }
+            @Override public ProxyDiagnostics.ExitInfo queryProxyExit() { return null; }
+            @Override public boolean isVpnConnected() { return false; }
+            @Override public ProxyDiagnostics.SiteProbeResult probeSite(String n, String h, String u, String e, boolean p) { return null; }
+        });
+
+        try (DatagramSocket silentServer = new DatagramSocket(0, InetAddress.getLoopbackAddress())) {
+            silentServer.setSoTimeout(5000);
+            int port = silentServer.getLocalPort();
+            CountDownLatch requestReceived = new CountDownLatch(1);
+            Thread serverThread = new Thread(() -> {
+                try {
+                    byte[] buf = new byte[512];
+                    DatagramPacket req = new DatagramPacket(buf, buf.length);
+                    silentServer.receive(req);
+                    // Intentionally never reply so the client stays blocked in socket.receive().
+                    requestReceived.countDown();
+                } catch (IOException ignored) {}
+            });
+            serverThread.setDaemon(true);
+            serverThread.start();
+
+            CountDownLatch queryDone = new CountDownLatch(1);
+            AtomicReference<String> resultRef = new AtomicReference<>();
+            long startNs = System.nanoTime();
+            Thread clientThread = new Thread(() -> {
+                resultRef.set(diag.queryTrackedUdpDnsA("127.0.0.1", port, "example.com", 5000, null));
+                queryDone.countDown();
+            });
+            clientThread.start();
+
+            assertTrue("Silent UDP server should receive the DNS query",
+                    requestReceived.await(3, TimeUnit.SECONDS));
+            assertEquals("In-flight UDP DNS query must register its DatagramSocket",
+                    1, diag.activeDatagramSocketCount());
+
+            long releaseNs = System.nanoTime();
+            diag.release();
+            assertEquals("release() must drain and close all tracked DatagramSockets",
+                    0, diag.activeDatagramSocketCount());
+
+            assertTrue("release() must unblock socket.receive() promptly",
+                    queryDone.await(1, TimeUnit.SECONDS));
+            long unblockMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - releaseNs);
+            assertTrue("UDP receive() should unblock well before the 5s timeout (took " + unblockMs + "ms)",
+                    unblockMs < 1000L);
+            assertEquals("", resultRef.get());
+            assertEquals(0, diag.activeDatagramSocketCount());
+
+            // Post-release tracked query must abort immediately without opening a socket.
+            long postNs = System.nanoTime();
+            assertEquals("", diag.queryTrackedUdpDnsA("127.0.0.1", port, "example.com", 5000, null));
+            assertTrue(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - postNs) < 500L);
+            assertEquals(0, diag.activeDatagramSocketCount());
+            assertTrue(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs) < 4000L);
+        }
+    }
+
+    @Test
+    public void untrackDatagramSocketIgnoresConcurrentCloseAndLeavesSetEmpty() throws Exception {
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        ProxyDiagnostics diag = new ProxyDiagnostics(pool, Runnable::run, new ProxyDiagnostics.ProbeBackend() {
+            @Override public ProxyDiagnostics.ExitInfo queryDirectExit() { return null; }
+            @Override public ProxyDiagnostics.ExitInfo queryProxyExit() { return null; }
+            @Override public boolean isVpnConnected() { return false; }
+            @Override public ProxyDiagnostics.SiteProbeResult probeSite(String n, String h, String u, String e, boolean p) { return null; }
+        });
+
+        DatagramSocket socket = new DatagramSocket();
+        diag.trackDatagramSocket(socket);
+        assertEquals(1, diag.activeDatagramSocketCount());
+        diag.release();
+        assertTrue("release() must close tracked DatagramSocket", socket.isClosed());
+        assertEquals(0, diag.activeDatagramSocketCount());
+        // Calling untrack concurrently/after release must not throw and must leave tracking empty.
+        diag.untrackDatagramSocket(socket);
+        assertEquals(0, diag.activeDatagramSocketCount());
+    }
+
     private static byte[] buildDnsAResponse(int txId, boolean qrResponse, String domain, byte[] ipv4) {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         out.write((txId >>> 8) & 0xFF);
