@@ -1,0 +1,353 @@
+package cn.xianhua.pocketkit.vault;
+
+import android.content.Context;
+
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.util.Objects;
+
+/**
+ * Local zero-knowledge vault store and encrypted backup coordinator.
+ *
+ * <p>On Android, local vault files are stored atomically under
+ * {@code context.getNoBackupFilesDir()/vault/vault.pkv1} via {@link android.util.AtomicFile}.
+ * Master passwords and decrypted vault payloads are never written to disk or logged.
+ */
+public final class VaultStore {
+
+    public static final String DEFAULT_DIRECTORY_NAME = "vault";
+    public static final String DEFAULT_FILE_NAME = "vault.pkv1";
+
+    private final VaultFileBackend backend;
+    private final boolean compressPayload;
+    private final int memoryKiB;
+    private final int iterations;
+    private final int parallelism;
+
+    /**
+     * Opens the default local vault store under {@code context.getNoBackupFilesDir()}.
+     */
+    public static VaultStore forContext(Context context) {
+        return forContext(context, DEFAULT_FILE_NAME);
+    }
+
+    /**
+     * Opens a named local vault store under {@code context.getNoBackupFilesDir()}.
+     */
+    public static VaultStore forContext(Context context, String fileName) {
+        Objects.requireNonNull(context, "context");
+        String safeName = validateFileName(fileName);
+        File dir = new File(context.getApplicationContext().getNoBackupFilesDir(), DEFAULT_DIRECTORY_NAME);
+        File file = new File(dir, safeName);
+        return new VaultStore(
+                VaultFileBackend.androidAtomic(file),
+                true,
+                Pkv1Header.DEFAULT_MEMORY_KIB,
+                Pkv1Header.DEFAULT_ITERATIONS,
+                Pkv1Header.DEFAULT_PARALLELISM);
+    }
+
+    /**
+     * Opens a pure-Java atomic vault store inside {@code directory} (for host JVM tests or tools).
+     */
+    public static VaultStore forDirectory(File directory) {
+        return forDirectory(directory, DEFAULT_FILE_NAME);
+    }
+
+    public static VaultStore forDirectory(File directory, String fileName) {
+        Objects.requireNonNull(directory, "directory");
+        String safeName = validateFileName(fileName);
+        return new VaultStore(
+                VaultFileBackend.jvmAtomic(new File(directory, safeName)),
+                true,
+                Pkv1Header.DEFAULT_MEMORY_KIB,
+                Pkv1Header.DEFAULT_ITERATIONS,
+                Pkv1Header.DEFAULT_PARALLELISM);
+    }
+
+    VaultStore(
+            VaultFileBackend backend,
+            boolean compressPayload,
+            int memoryKiB,
+            int iterations,
+            int parallelism) {
+        this.backend = Objects.requireNonNull(backend, "backend");
+        this.compressPayload = compressPayload;
+        this.memoryKiB = memoryKiB;
+        this.iterations = iterations;
+        this.parallelism = parallelism;
+    }
+
+    public boolean exists() {
+        return backend.exists();
+    }
+
+    public File getVaultFile() {
+        return backend.targetFile();
+    }
+
+    /**
+     * Creates a new encrypted vault with a fresh 32-byte salt and fresh 12-byte nonce,
+     * persisting it atomically.
+     */
+    public synchronized VaultDocument create(VaultDocument document, char[] masterPassword) throws VaultException {
+        Objects.requireNonNull(document, "document");
+        VaultDocument normalized = document.withRevision(Math.max(1L, document.getRevision()), System.currentTimeMillis());
+        byte[] salt = Pkv1Envelope.generateSalt();
+        try {
+            persistEncrypted(normalized, masterPassword, salt);
+            return normalized;
+        } finally {
+            VaultKeyDerivation.wipe(salt);
+        }
+    }
+
+    /**
+     * Unlocks and decrypts the local vault using only the master password.
+     */
+    public synchronized VaultDocument unlock(char[] masterPassword) throws VaultException {
+        byte[] raw = readLocalEnvelope();
+        byte[] plaintext = null;
+        try {
+            plaintext = Pkv1Envelope.decrypt(raw, masterPassword);
+            return VaultDocument.fromJsonBytes(plaintext);
+        } finally {
+            VaultKeyDerivation.wipe(plaintext);
+        }
+    }
+
+    /**
+     * Saves an updated vault document atomically with a monotonic revision increment
+     * and a fresh 12-byte nonce. Reuses the existing vault salt if present, or generates
+     * a fresh 32-byte salt if creating the file for the first time.
+     */
+    public synchronized VaultDocument save(VaultDocument document, char[] masterPassword) throws VaultException {
+        Objects.requireNonNull(document, "document");
+        byte[] salt = null;
+        long baseRevision = document.getRevision();
+        try {
+            if (backend.exists()) {
+                byte[] existingRaw = readLocalEnvelope();
+                Pkv1Header existingHeader = Pkv1Envelope.inspectHeader(existingRaw);
+                salt = existingHeader.getSalt();
+            } else {
+                salt = Pkv1Envelope.generateSalt();
+            }
+            VaultDocument nextDoc = document.withRevision(baseRevision + 1L, System.currentTimeMillis());
+            persistEncrypted(nextDoc, masterPassword, salt);
+            return nextDoc;
+        } finally {
+            VaultKeyDerivation.wipe(salt);
+        }
+    }
+
+    /**
+     * Changes the master password by verifying the current password, incrementing revision,
+     * generating a fresh 32-byte salt and fresh 12-byte nonce, and writing atomically.
+     */
+    public synchronized VaultDocument changeMasterPassword(
+            char[] currentPassword,
+            char[] newPassword) throws VaultException {
+        VaultDocument current = unlock(currentPassword);
+        VaultDocument updated = current.withRevision(current.getRevision() + 1L, System.currentTimeMillis());
+        byte[] freshSalt = Pkv1Envelope.generateSalt();
+        try {
+            persistEncrypted(updated, newPassword, freshSalt);
+            return updated;
+        } finally {
+            VaultKeyDerivation.wipe(freshSalt);
+        }
+    }
+
+    /**
+     * Exports a self-contained, re-keyed encrypted {@code PKV1} backup with a fresh 32-byte salt
+     * and fresh 12-byte nonce. Never writes plaintext to disk.
+     */
+    public synchronized byte[] exportBackupBytes(char[] masterPassword) throws VaultException {
+        VaultDocument current = unlock(masterPassword);
+        byte[] freshSalt = Pkv1Envelope.generateSalt();
+        byte[] jsonBytes = null;
+        try {
+            jsonBytes = current.toJsonBytes();
+            return Pkv1Envelope.encrypt(
+                    jsonBytes,
+                    masterPassword,
+                    freshSalt,
+                    compressPayload,
+                    memoryKiB,
+                    iterations,
+                    parallelism);
+        } finally {
+            VaultKeyDerivation.wipe(freshSalt);
+            VaultKeyDerivation.wipe(jsonBytes);
+        }
+    }
+
+    /**
+     * Writes an encrypted {@code PKV1} backup to the given output stream.
+     */
+    public synchronized void exportBackup(char[] masterPassword, OutputStream out) throws VaultException {
+        Objects.requireNonNull(out, "out");
+        byte[] encrypted = exportBackupBytes(masterPassword);
+        try {
+            out.write(encrypted);
+            out.flush();
+        } catch (IOException ex) {
+            throw new VaultException(VaultException.ErrorCode.IO_ERROR, "Failed to write encrypted backup stream");
+        }
+    }
+
+    /**
+     * Atomically writes an encrypted {@code PKV1} backup to {@code destination}.
+     */
+    public synchronized void exportBackup(char[] masterPassword, File destination) throws VaultException {
+        Objects.requireNonNull(destination, "destination");
+        byte[] encrypted = exportBackupBytes(masterPassword);
+        try {
+            VaultFileBackend.jvmAtomic(destination).write(encrypted);
+        } catch (IOException ex) {
+            throw new VaultException(VaultException.ErrorCode.IO_ERROR, "Failed to write encrypted backup file");
+        }
+    }
+
+    /**
+     * Validates, authenticates, and imports an encrypted {@code PKV1} backup into this store.
+     *
+     * <p>Header bounds are validated before KDF memory allocation. If authentication or payload
+     * parsing fails, the existing local vault is left untouched.
+     */
+    public synchronized VaultDocument importBackupBytes(
+            byte[] backupBytes,
+            char[] masterPassword) throws VaultException {
+        // Validate header & KDF DoS bounds BEFORE allocating KDF memory.
+        Pkv1Envelope.inspectHeader(backupBytes);
+        byte[] plaintext = null;
+        byte[] freshSalt = null;
+        try {
+            plaintext = Pkv1Envelope.decrypt(backupBytes, masterPassword);
+            VaultDocument imported = VaultDocument.fromJsonBytes(plaintext);
+            freshSalt = Pkv1Envelope.generateSalt();
+            persistEncrypted(imported, masterPassword, freshSalt);
+            return imported;
+        } finally {
+            VaultKeyDerivation.wipe(plaintext);
+            VaultKeyDerivation.wipe(freshSalt);
+        }
+    }
+
+    public synchronized VaultDocument importBackup(
+            InputStream in,
+            char[] masterPassword) throws VaultException {
+        Objects.requireNonNull(in, "in");
+        byte[] backupBytes = readBoundedStream(in, Pkv1Envelope.MAX_ENVELOPE_BYTES);
+        return importBackupBytes(backupBytes, masterPassword);
+    }
+
+    public synchronized VaultDocument importBackup(
+            File source,
+            char[] masterPassword) throws VaultException {
+        Objects.requireNonNull(source, "source");
+        if (!source.isFile()) {
+            throw new VaultException(VaultException.ErrorCode.VAULT_NOT_FOUND, "Backup file does not exist");
+        }
+        if (source.length() > Pkv1Envelope.MAX_ENVELOPE_BYTES) {
+            throw new VaultException(VaultException.ErrorCode.INVALID_FORMAT, "Backup file exceeds maximum allowed size");
+        }
+        try (InputStream in = new FileInputStream(source)) {
+            return importBackup(in, masterPassword);
+        } catch (VaultException ex) {
+            throw ex;
+        } catch (IOException ex) {
+            throw new VaultException(VaultException.ErrorCode.IO_ERROR, "Failed to read backup file");
+        }
+    }
+
+    /**
+     * Reads and inspects the local vault header without running Argon2id.
+     */
+    public synchronized Pkv1Header inspectLocalHeader() throws VaultException {
+        return Pkv1Envelope.inspectHeader(readLocalEnvelope());
+    }
+
+    public synchronized void delete() throws VaultException {
+        try {
+            backend.delete();
+        } catch (IOException ex) {
+            throw new VaultException(VaultException.ErrorCode.IO_ERROR, "Failed to delete vault file");
+        }
+    }
+
+    private void persistEncrypted(VaultDocument doc, char[] masterPassword, byte[] salt) throws VaultException {
+        byte[] jsonBytes = null;
+        try {
+            jsonBytes = doc.toJsonBytes();
+            byte[] envelope = Pkv1Envelope.encrypt(
+                    jsonBytes,
+                    masterPassword,
+                    salt,
+                    compressPayload,
+                    memoryKiB,
+                    iterations,
+                    parallelism);
+            backend.write(envelope);
+        } catch (VaultException ex) {
+            throw ex;
+        } catch (IOException ex) {
+            throw new VaultException(VaultException.ErrorCode.IO_ERROR, "Failed to persist vault atomically");
+        } finally {
+            VaultKeyDerivation.wipe(jsonBytes);
+        }
+    }
+
+    private byte[] readLocalEnvelope() throws VaultException {
+        if (!backend.exists()) {
+            throw new VaultException(VaultException.ErrorCode.VAULT_NOT_FOUND, "Local vault file does not exist");
+        }
+        try {
+            byte[] data = backend.read();
+            if (data.length > Pkv1Envelope.MAX_ENVELOPE_BYTES) {
+                throw new VaultException(VaultException.ErrorCode.INVALID_FORMAT, "Local vault file exceeds size limit");
+            }
+            return data;
+        } catch (VaultException ex) {
+            throw ex;
+        } catch (IOException ex) {
+            throw new VaultException(VaultException.ErrorCode.IO_ERROR, "Failed to read local vault file");
+        }
+    }
+
+    private static byte[] readBoundedStream(InputStream in, int maxBytes) throws VaultException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buf = new byte[8192];
+        int total = 0;
+        try {
+            int read;
+            while ((read = in.read(buf)) != -1) {
+                total += read;
+                if (total > maxBytes) {
+                    throw new VaultException(
+                            VaultException.ErrorCode.INVALID_FORMAT,
+                            "Backup stream exceeds maximum allowed size");
+                }
+                out.write(buf, 0, read);
+            }
+            return out.toByteArray();
+        } catch (VaultException ex) {
+            throw ex;
+        } catch (IOException ex) {
+            throw new VaultException(VaultException.ErrorCode.IO_ERROR, "Failed to read backup stream");
+        }
+    }
+
+    private static String validateFileName(String fileName) {
+        if (fileName == null || fileName.isEmpty()
+                || fileName.contains("/") || fileName.contains("\\") || fileName.contains("..")) {
+            throw new IllegalArgumentException("Invalid vault file name");
+        }
+        return fileName;
+    }
+}
