@@ -54,6 +54,9 @@ public final class PocketVpnServiceLifecycleTest {
         test.powerTransitionStateMachineDeduplicatesAndRespectsLifecycle();
         test.notificationPrePostGatingRespectsInteractivePausedThrottleAndDiff();
         test.powerReceiverCorePausedAndWakeupGatingContractsHold();
+        test.tempProbeValidationCancelsPromptlyWithoutBlockingCoreLock();
+        test.overlappingTempProbeBatchesUseIsolatedCancelTokens();
+        test.startTempProbeSessionValidatesOutsideCoreLockAndStartCoreCancelsBeforeLock();
         System.out.println("PocketVpnServiceLifecycleTest PASS");
     }
 
@@ -650,6 +653,152 @@ public final class PocketVpnServiceLifecycleTest {
                         && activitySource.contains("isStarted = true;")
                         && activitySource.contains("isStarted = false;")
                         && activitySource.contains("if (!isStarted) return;"));
+    }
+
+    @Test
+    public void tempProbeValidationCancelsPromptlyWithoutBlockingCoreLock() throws Exception {
+        Map<String, String> nodes = new LinkedHashMap<>();
+        for (int i = 0; i < 64; i++) {
+            nodes.put("probe_" + i, "{\"id\":" + i + "}");
+        }
+
+        CountDownLatch validatorEntered = new CountDownLatch(1);
+        CountDownLatch allowValidatorContinue = new CountDownLatch(1);
+        CountDownLatch workerFinished = new CountDownLatch(1);
+        AtomicInteger checks = new AtomicInteger();
+        AtomicBoolean coreLockAcquiredDuringValidation = new AtomicBoolean(false);
+        AtomicBoolean cancelToken = new AtomicBoolean(false);
+
+        Thread probeThread = new Thread(() -> {
+            try {
+                PocketVpnService.filterTempProbeOutbounds(
+                        nodes,
+                        batch -> {
+                            int count = checks.incrementAndGet();
+                            if (count == 1) {
+                                validatorEntered.countDown();
+                                try {
+                                    allowValidatorContinue.await(5, TimeUnit.SECONDS);
+                                } catch (InterruptedException ignored) {
+                                    Thread.currentThread().interrupt();
+                                }
+                            }
+                            return false;
+                        },
+                        cancelToken);
+            } finally {
+                workerFinished.countDown();
+            }
+        });
+        probeThread.start();
+
+        try {
+            assertTrue("validation should enter batch validator", validatorEntered.await(2, TimeUnit.SECONDS));
+
+            // Verify CORE_LOCK is not held while filterTempProbeOutbounds is running.
+            CountDownLatch lockAcquired = new CountDownLatch(1);
+            Thread coreThread = new Thread(() -> PocketVpnService.runWithCoreLockForTest(() -> {
+                coreLockAcquiredDuringValidation.set(true);
+                lockAcquired.countDown();
+            }));
+            coreThread.start();
+            assertTrue("CORE_LOCK must remain acquirable during temp probe validation",
+                    lockAcquired.await(1, TimeUnit.SECONDS));
+            assertTrue(coreLockAcquiredDuringValidation.get());
+
+            // Simulate startCore() cancelling active temp probes before acquiring CORE_LOCK.
+            PocketVpnService.cancelActiveTempProbes();
+            assertTrue("cancelActiveTempProbes() must set the active batch token", cancelToken.get());
+            allowValidatorContinue.countDown();
+
+            assertTrue("cancelled temp probe validation must exit promptly",
+                    workerFinished.await(2, TimeUnit.SECONDS));
+            assertEquals("cancelled validation must not explore remaining binary splits", 1, checks.get());
+        } finally {
+            allowValidatorContinue.countDown();
+            probeThread.join(2000);
+        }
+    }
+
+    @Test
+    public void overlappingTempProbeBatchesUseIsolatedCancelTokens() throws Exception {
+        Map<String, String> nodes = new LinkedHashMap<>();
+        for (int i = 0; i < 8; i++) {
+            nodes.put("n_" + i, "{\"id\":" + i + "}");
+        }
+
+        AtomicBoolean batch1Token = new AtomicBoolean(false);
+        AtomicBoolean batch2Token = new AtomicBoolean(false);
+        CountDownLatch batch1Started = new CountDownLatch(1);
+        CountDownLatch releaseBatch1 = new CountDownLatch(1);
+        AtomicInteger batch1Checks = new AtomicInteger();
+
+        Thread batch1 = new Thread(() -> PocketVpnService.filterTempProbeOutbounds(
+                nodes,
+                batch -> {
+                    if (batch1Checks.incrementAndGet() == 1) {
+                        batch1Started.countDown();
+                        try {
+                            releaseBatch1.await(5, TimeUnit.SECONDS);
+                        } catch (InterruptedException ignored) {
+                            Thread.currentThread().interrupt();
+                        }
+                    }
+                    return false;
+                },
+                batch1Token));
+        batch1.start();
+
+        try {
+            assertTrue(batch1Started.await(2, TimeUnit.SECONDS));
+
+            // Cancelling batch 1's token must not affect batch 2's independent token.
+            batch1Token.set(true);
+            releaseBatch1.countDown();
+            batch1.join(2000);
+            assertEquals("batch 1 should abort immediately on its token", 1, batch1Checks.get());
+
+            Map<String, String> batch2Result = PocketVpnService.filterTempProbeOutbounds(
+                    nodes,
+                    batch -> true,
+                    batch2Token);
+            assertEquals("batch 2 must complete unaffected by batch 1 cancellation", nodes.size(), batch2Result.size());
+        } finally {
+            releaseBatch1.countDown();
+            batch1.join(2000);
+        }
+    }
+
+    @Test
+    public void startTempProbeSessionValidatesOutsideCoreLockAndStartCoreCancelsBeforeLock() throws Exception {
+        assertTrue("coreOwner must be volatile for lock-free cancellation checks",
+                Modifier.isVolatile(PocketVpnService.class.getDeclaredField("coreOwner").getModifiers()));
+
+        String source = readServiceSource();
+
+        int probeStart = source.indexOf("public static ProbeSession startTempProbeSession(");
+        int probeEnd = source.indexOf("static void cancelActiveTempProbes()", probeStart);
+        assertTrue("startTempProbeSession should exist", probeStart >= 0 && probeEnd > probeStart);
+        String probeBody = source.substring(probeStart, probeEnd);
+
+        int firstLock = probeBody.indexOf("synchronized (CORE_LOCK)");
+        int filterIdx = probeBody.indexOf("filterValidOutbounds(");
+        int secondLock = probeBody.indexOf("synchronized (CORE_LOCK)", filterIdx);
+        int serverStart = probeBody.indexOf("server.start();", secondLock);
+
+        assertTrue("startTempProbeSession must initialize under CORE_LOCK before validation",
+                firstLock >= 0 && filterIdx > firstLock);
+        assertTrue("startTempProbeSession must re-acquire CORE_LOCK after filterValidOutbounds before server.start()",
+                secondLock > filterIdx && serverStart > secondLock);
+
+        int startCoreStart = source.indexOf("private void startCore(");
+        int startCoreEnd = source.indexOf("private void startCoreLocked(", startCoreStart);
+        assertTrue("startCore should exist", startCoreStart >= 0 && startCoreEnd > startCoreStart);
+        String startCoreBody = source.substring(startCoreStart, startCoreEnd);
+        int cancelIdx = startCoreBody.indexOf("cancelActiveTempProbes();");
+        int lockIdx = startCoreBody.indexOf("synchronized (CORE_LOCK)");
+        assertTrue("startCore must cancel active temp probes before acquiring CORE_LOCK",
+                cancelIdx >= 0 && lockIdx > cancelIdx);
     }
 
     private static String readServiceSource() throws Exception {
