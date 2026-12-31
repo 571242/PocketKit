@@ -9,6 +9,7 @@ import android.provider.DocumentsContract;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.webkit.MimeTypeMap;
+import cn.xianhua.pocketkit.manager.ArchiveIndexStore;
 import cn.xianhua.pocketkit.manager.ArchiveVfs;
 import java.io.*;
 import java.nio.file.Files;
@@ -20,6 +21,7 @@ import java.util.*;
 public final class ManagerStore {
     private final Context context;
     private final ContentResolver resolver;
+    private final ArchiveIndexStore archiveIndexStore;
     public static final long ARCHIVE_LIMIT = 1024L * 1024 * 1024; // 单次归档流安全上限提升至 1 GiB
 
     /** 同名文件冲突处理策略。 */
@@ -103,6 +105,14 @@ public final class ManagerStore {
     public ManagerStore(Context context) {
         this.context = context;
         this.resolver = context.getContentResolver();
+        this.archiveIndexStore = ArchiveIndexStore.forContext(context);
+        if (this.archiveIndexStore != null) {
+            ArchiveVfs.setIndexStore(this.archiveIndexStore);
+        }
+    }
+
+    public ArchiveIndexStore archiveIndexStore() {
+        return archiveIndexStore;
     }
 
     public Context context() {
@@ -961,7 +971,12 @@ public final class ManagerStore {
 
     public void clearCache() throws Exception {
         ArchiveVfs.clearPasswords();
-        for (String name : new String[]{"manager-archives", "manager-exports"}) {
+        if (archiveIndexStore != null) {
+            archiveIndexStore.clearAll();
+        } else {
+            ArchiveVfs.clearIndexCache();
+        }
+        for (String name : new String[]{"manager-archives", "manager-exports", ArchiveIndexStore.CACHE_SUBDIR}) {
             File[] files = new File(context.getCacheDir(), name).listFiles();
             if (files != null) {
                 for (File file : files) {
