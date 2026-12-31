@@ -34,8 +34,10 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
@@ -215,7 +217,9 @@ public final class PocketVpnService extends VpnService {
     private static boolean coreInitialized;
     private static final Object CORE_LOCK = new Object();
     private static final AtomicInteger SERVICE_EPOCH = new AtomicInteger();
-    private static PocketVpnService coreOwner;
+    private static volatile PocketVpnService coreOwner;
+    private static final Set<AtomicBoolean> activeTempProbeCancels = ConcurrentHashMap.newKeySet();
+    private static final AtomicInteger coreStartPendingCount = new AtomicInteger();
 
     /** 主 VPN 运行中或临时测速内核暴露的本机 Clash API 句柄（仅限 127.0.0.1，一次性随机秘钥）。 */
     public static final class ProbeSession {
@@ -509,84 +513,143 @@ public final class PocketVpnService extends VpnService {
     /** VPN 未连接时按需启动无 TUN 的本机环回 sing-box 实例，供全协议（含 Hysteria2 QUIC）真连接测速，用完即毁。 */
     public static ProbeSession startTempProbeSession(Context context, Map<String, String> outbounds,
                                                      Map<String, String> nameToTag) {
+        return startTempProbeSession(context, outbounds, nameToTag, null);
+    }
+
+    /** 支持外部取消令牌的临时测速内核启动；配置校验与二分过滤在 CORE_LOCK 之外执行，避免阻塞主 VPN 启动。 */
+    public static ProbeSession startTempProbeSession(Context context, Map<String, String> outbounds,
+                                                     Map<String, String> nameToTag,
+                                                     AtomicBoolean externalCancel) {
         if (context == null || outbounds == null || outbounds.isEmpty() || nameToTag == null) return null;
-        synchronized (CORE_LOCK) {
-            if (coreOwner != null && coreOwner.running) return null;
-            stopTempProbeSessionLocked();
-            try {
-                Context appCtx = context.getApplicationContext();
-                initializeCore(appCtx);
+        AtomicBoolean cancelToken = externalCancel != null ? externalCancel : new AtomicBoolean(false);
+        BooleanSupplier cancelled = () -> cancelToken.get()
+                || Thread.currentThread().isInterrupted()
+                || coreStartPendingCount.get() > 0
+                || (coreOwner != null && coreOwner.running);
+        if (cancelled.getAsBoolean()) return null;
 
-                // 过滤并校验待测出站，避免单条坏配置导致整批测速内核无法启动
-                Map<String, String> candidateOutbounds = new LinkedHashMap<>();
-                Map<String, String> validOutbounds;
-                Map<String, String> validNameToTag = new LinkedHashMap<>();
-                int port = findFreeLoopbackPort();
-                if (port <= 0) return null;
-                String secret = UUID.randomUUID().toString();
-
-                int count = 0;
-                for (Map.Entry<String, String> e : outbounds.entrySet()) {
-                    if (count >= MAX_POOL_PROBES) break;
-                    candidateOutbounds.put(e.getKey(), e.getValue());
-                    count++;
-                }
-
-                String config;
-                try {
-                    config = ProxyConfig.buildUrlTestConfig(candidateOutbounds, port, secret);
-                    Libbox.checkConfig(config);
-                    validOutbounds = candidateOutbounds;
-                } catch (Exception | LinkageError batchError) {
-                    BooleanSupplier cancelled = () -> Thread.currentThread().isInterrupted()
-                            || (coreOwner != null && coreOwner.running);
-                    if (cancelled.getAsBoolean()) return null;
-                    // 先校验空出站基础配置（DNS/Clash API/路由），若基础配置异常则立即中止
-                    Libbox.checkConfig(ProxyConfig.buildUrlTestConfig(Collections.emptyMap(), port, secret));
-                    if (cancelled.getAsBoolean()) return null;
-                    // 整批校验失败时二分过滤坏节点，剔除坏节点保留其余可用节点
-                    validOutbounds = filterValidOutbounds(
-                            candidateOutbounds,
-                            batch -> checkConfigBatch(() -> ProxyConfig.buildUrlTestConfig(batch, port, secret)),
-                            cancelled);
-                    if (cancelled.getAsBoolean() || validOutbounds.isEmpty()) return null;
-                    config = ProxyConfig.buildUrlTestConfig(validOutbounds, port, secret);
-                    Libbox.checkConfig(config);
-                }
-
-                for (Map.Entry<String, String> e : nameToTag.entrySet()) {
-                    if (validOutbounds.containsKey(e.getValue())) {
-                        validNameToTag.put(e.getKey(), e.getValue());
-                    }
-                }
-                if (validNameToTag.isEmpty()) return null;
-
-                HeadlessProbePlatform headless = new HeadlessProbePlatform(appCtx);
-                tempProbePlatform = headless;
-                CommandServer server = new CommandServer(new CommandServerHandler() {
-                    public int connectSSHAgent() { return -1; }
-                    public SystemProxyStatus getSystemProxyStatus() { return new SystemProxyStatus(); }
-                    public void serviceReload() { }
-                    public void serviceStop() { }
-                    public void setSystemProxyEnabled(boolean enabled) { throw new UnsupportedOperationException(); }
-                    public void triggerNativeCrash() { throw new UnsupportedOperationException(); }
-                    public void writeDebugMessage(String message) { }
-                }, headless);
-                tempProbeCore = server;
-                server.start();
-                server.startOrReloadService(config, new OverrideOptions());
-
-                tempProbeSession = new ProbeSession(port, secret, validNameToTag, validNameToTag);
-                return tempProbeSession;
-            } catch (Exception | LinkageError ignored) {
+        Context appCtx = context.getApplicationContext();
+        activeTempProbeCancels.add(cancelToken);
+        try {
+            synchronized (CORE_LOCK) {
+                if (cancelled.getAsBoolean()) return null;
                 stopTempProbeSessionLocked();
-                return null;
+                try {
+                    initializeCore(appCtx);
+                } catch (Exception | LinkageError ignored) {
+                    return null;
+                }
             }
+
+            // 过滤并校验待测出站（在 CORE_LOCK 之外执行），避免单条坏配置导致整批测速内核无法启动或阻塞主连接
+            Map<String, String> candidateOutbounds = new LinkedHashMap<>();
+            Map<String, String> validOutbounds;
+            Map<String, String> validNameToTag = new LinkedHashMap<>();
+            int port = findFreeLoopbackPort();
+            if (port <= 0 || cancelled.getAsBoolean()) return null;
+            String secret = UUID.randomUUID().toString();
+
+            int count = 0;
+            for (Map.Entry<String, String> e : outbounds.entrySet()) {
+                if (count >= MAX_POOL_PROBES) break;
+                candidateOutbounds.put(e.getKey(), e.getValue());
+                count++;
+            }
+
+            String config;
+            try {
+                config = ProxyConfig.buildUrlTestConfig(candidateOutbounds, port, secret);
+                Libbox.checkConfig(config);
+                validOutbounds = candidateOutbounds;
+            } catch (Exception | LinkageError batchError) {
+                if (cancelled.getAsBoolean()) return null;
+                // 先校验空出站基础配置（DNS/Clash API/路由），若基础配置异常则立即中止
+                Libbox.checkConfig(ProxyConfig.buildUrlTestConfig(Collections.emptyMap(), port, secret));
+                if (cancelled.getAsBoolean()) return null;
+                // 整批校验失败时二分过滤坏节点，剔除坏节点保留其余可用节点
+                validOutbounds = filterValidOutbounds(
+                        candidateOutbounds,
+                        batch -> checkConfigBatch(() -> ProxyConfig.buildUrlTestConfig(batch, port, secret)),
+                        cancelled);
+                if (cancelled.getAsBoolean() || validOutbounds.isEmpty()) return null;
+                config = ProxyConfig.buildUrlTestConfig(validOutbounds, port, secret);
+                Libbox.checkConfig(config);
+            }
+
+            if (cancelled.getAsBoolean()) return null;
+            for (Map.Entry<String, String> e : nameToTag.entrySet()) {
+                if (validOutbounds.containsKey(e.getValue())) {
+                    validNameToTag.put(e.getKey(), e.getValue());
+                }
+            }
+            if (validNameToTag.isEmpty() || cancelled.getAsBoolean()) return null;
+
+            synchronized (CORE_LOCK) {
+                if (cancelled.getAsBoolean() || (coreOwner != null && coreOwner.running)) return null;
+                stopTempProbeSessionLocked();
+                try {
+                    HeadlessProbePlatform headless = new HeadlessProbePlatform(appCtx);
+                    tempProbePlatform = headless;
+                    CommandServer server = new CommandServer(new CommandServerHandler() {
+                        public int connectSSHAgent() { return -1; }
+                        public SystemProxyStatus getSystemProxyStatus() { return new SystemProxyStatus(); }
+                        public void serviceReload() { }
+                        public void serviceStop() { }
+                        public void setSystemProxyEnabled(boolean enabled) { throw new UnsupportedOperationException(); }
+                        public void triggerNativeCrash() { throw new UnsupportedOperationException(); }
+                        public void writeDebugMessage(String message) { }
+                    }, headless);
+                    tempProbeCore = server;
+                    server.start();
+                    server.startOrReloadService(config, new OverrideOptions());
+
+                    tempProbeSession = new ProbeSession(port, secret, validNameToTag, validNameToTag);
+                    return tempProbeSession;
+                } catch (Exception | LinkageError ignored) {
+                    stopTempProbeSessionLocked();
+                    return null;
+                }
+            }
+        } catch (Exception | LinkageError ignored) {
+            return null;
+        } finally {
+            activeTempProbeCancels.remove(cancelToken);
+        }
+    }
+
+    static void cancelActiveTempProbes() {
+        for (AtomicBoolean token : activeTempProbeCancels) {
+            token.set(true);
+        }
+    }
+
+    static Map<String, String> filterTempProbeOutbounds(
+            Map<String, String> candidates,
+            Predicate<Map<String, String>> batchValidator,
+            AtomicBoolean externalCancel) {
+        AtomicBoolean cancelToken = externalCancel != null ? externalCancel : new AtomicBoolean(false);
+        BooleanSupplier cancelled = () -> cancelToken.get()
+                || Thread.currentThread().isInterrupted()
+                || coreStartPendingCount.get() > 0
+                || (coreOwner != null && coreOwner.running);
+        if (cancelled.getAsBoolean()) return Collections.emptyMap();
+        activeTempProbeCancels.add(cancelToken);
+        try {
+            return filterValidOutbounds(candidates, batchValidator, cancelled);
+        } finally {
+            activeTempProbeCancels.remove(cancelToken);
+        }
+    }
+
+    static void runWithCoreLockForTest(Runnable action) {
+        synchronized (CORE_LOCK) {
+            action.run();
         }
     }
 
     /** 立即关闭并释放无 TUN 临时测速内核。 */
     public static void stopTempProbeSession() {
+        cancelActiveTempProbes();
         synchronized (CORE_LOCK) {
             stopTempProbeSessionLocked();
         }
@@ -727,11 +790,18 @@ public final class PocketVpnService extends VpnService {
     }
 
     private void startCore(int token, int startId) {
-        synchronized (CORE_LOCK) {
-            if (token != generation.get()) return;
-            stopTempProbeSessionLocked();
-            if (coreOwner != null && coreOwner != this) coreOwner.closeCore();
-            startCoreLocked(token, startId);
+        if (token != generation.get()) return;
+        coreStartPendingCount.incrementAndGet();
+        cancelActiveTempProbes();
+        try {
+            synchronized (CORE_LOCK) {
+                if (token != generation.get()) return;
+                stopTempProbeSessionLocked();
+                if (coreOwner != null && coreOwner != this) coreOwner.closeCore();
+                startCoreLocked(token, startId);
+            }
+        } finally {
+            coreStartPendingCount.decrementAndGet();
         }
     }
 

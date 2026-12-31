@@ -128,6 +128,8 @@ public final class LosslessRemuxer {
             long writtenBytes = 0L;
             long writtenSamples = 0L;
 
+            long videoStopUs = VideoTranscoder.reorderLimitUs(endUs);
+
             while (true) {
                 c.check();
                 int srcTrack = extractor.getSampleTrackIndex();
@@ -138,8 +140,9 @@ public final class LosslessRemuxer {
                 if (sampleTimeUs < 0L) {
                     break;
                 }
-                if (sampleTimeUs > endUs) {
-                    // Unselect tracks that have passed endUs; stop once no active tracks remain.
+                long trackStopUs = (srcTrack == videoTrack) ? videoStopUs : endUs;
+                if (sampleTimeUs > trackStopUs) {
+                    // Unselect tracks that have passed their stop boundary; stop once no active tracks remain.
                     extractor.unselectTrack(srcTrack);
                     targetTrack[srcTrack] = -1;
                     boolean anyLeft = false;
@@ -152,6 +155,12 @@ public final class LosslessRemuxer {
                     if (!anyLeft) {
                         break;
                     }
+                    continue;
+                }
+                if (sampleTimeUs > endUs) {
+                    // Within the B-frame reorder margin: skip writing out-of-range frames without
+                    // unselecting the video track so trailing B-frames <= endUs are preserved.
+                    extractor.advance();
                     continue;
                 }
 

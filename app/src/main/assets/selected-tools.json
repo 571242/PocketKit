@@ -841,6 +841,15 @@
     ]
   },
   {
+    "id": "D05",
+    "name": "AI 对话与 API 测试",
+    "category": "开发与文本",
+    "module": "LocalToolsActivity",
+    "enhancements": [
+      "OpenAI 兼容接口档案加密存储、模型列表拉取与一键连通性延迟测试、可折叠参数与提示词预设、多轮流式 SSE 对话（发送/停止/复制/重新生成/清空）及可选 CommonMark 渲染"
+    ]
+  },
+  {
     "id": "D06",
     "name": "AI 对话助手",
     "category": "开发与文本",
