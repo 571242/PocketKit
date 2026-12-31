@@ -38,9 +38,9 @@ with zipfile.ZipFile(a.apk) as z:
     for name in ('ManagerActivity','ManagerStore','ManagerAlgorithms','ManagerShareProvider'):
         assert any(f'Lcn/xianhua/pocketkit/{name};'.encode() in b for b in dex),name
 home=(a.root/'app/src/main/java/cn/xianhua/pocketkit/MainActivity.java').read_text(encoding='utf-8')
-assert 'String[] labels = {"常用", "全部", "管理器"' in home
-assert 'private String scope = "常用"' in home
-assert '"置顶工具" : "最近使用"' in home
-assert 'AutomationToolsActivity.class' in home
+assert 'String[] labels = {SCOPE_HOME, SCOPE_CATEGORIES, SCOPE_FILES, SCOPE_SECURITY};' in home
+assert 'private String scope = SCOPE_HOME' in home
+assert 'openId("M01")' in home
+assert '"常用置顶"' in home and '"最近使用"' in home
 assert 'scope.equals("最近")' not in home
 print('PASS: manager DEX classes, six compiled-package entries, share entry, labelled locate alias (VIEW/content+file/*/*, no priority), private share provider, home navigation contracts')

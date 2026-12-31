@@ -101,13 +101,18 @@ public final class ToolCatalogTest {
         require(ToolCatalog.keywords("076").contains("安装包清理") && ToolCatalog.keywords("076").contains("重复文件"), "merged child titles searchable on 076");
         require(ToolCatalog.keywords("064").contains("番茄时钟"), "merged child title searchable on 064");
         require(ToolCatalog.keywords("094").contains("近反义词"), "merged child title searchable on 094");
-        require(ToolCatalog.category("071", "").equals("自动化"), "ticket helper purpose");
-        require(ToolCatalog.category("A08", "").equals("影音变声"), "video purpose");
-        require(ToolCatalog.category("034", "").equals("文档扫描"), "OCR purpose");
-        require(found.contains("D01") && ToolCatalog.category("D01", "").equals("设备测量"), "camera rangefinder entry");
-        require(found.contains("D04") && ToolCatalog.category("D04", "").equals("设备测量"), "screen and input test entry");
+        require(ToolCatalog.CATEGORIES.size() == 9, "expected 9 balanced categories");
+        require(ToolCatalog.category("071", "").equals("设备与系统"), "ticket helper purpose");
+        require(ToolCatalog.category("C01", "").equals("设备与系统"), "autoclicker demoted to device & system");
+        require(ToolCatalog.category("A08", "").equals("影音工作台"), "video purpose");
+        require(ToolCatalog.category("034", "").equals("文档与 PDF"), "OCR purpose");
+        require(ToolCatalog.category("A04", "").equals("安全与隐私"), "privacy redaction in security category");
+        require(ToolCatalog.category("D03", "").equals("安全与隐私"), "secret generator in security category");
+        require(ToolCatalog.category("N02", "").equals("安全与隐私"), "private browser in security category");
+        require(found.contains("D01") && ToolCatalog.category("D01", "").equals("设备与系统"), "camera rangefinder entry");
+        require(found.contains("D04") && ToolCatalog.category("D04", "").equals("设备与系统"), "screen and input test entry");
         require(ToolCatalog.keywords("D04").contains("坏点") && ToolCatalog.keywords("D04").contains("gamepad"), "screen and input test searchable");
-        require(found.contains("I02") && ToolCatalog.category("I02", "").equals("图片编辑"), "picture text repair entry");
+        require(found.contains("I02") && ToolCatalog.category("I02", "").equals("图片处理"), "picture text repair entry");
         require(ToolCatalog.keywords("I02").contains("去字"), "picture text repair searchable");
         require(ToolDescriptions.has("N05") && ToolDescriptions.has("U01"), "flagship tools N05 and U01 have explicit descriptions");
         String manifest = new String(Files.readAllBytes(root.resolve("app/src/main/AndroidManifest.xml")), java.nio.charset.StandardCharsets.UTF_8);
@@ -117,7 +122,9 @@ public final class ToolCatalogTest {
         String main = new String(Files.readAllBytes(root.resolve("app/src/main/java/cn/xianhua/pocketkit/MainActivity.java")), java.nio.charset.StandardCharsets.UTF_8);
         require(main.contains("ToolCatalog.canonicalId(id)") && main.contains("putStringSet(\"pinned\""), "pin migration/persistence");
         require(main.contains("out.putString(\"category\"") && main.contains("out.putString(\"query\""), "rotation restores search/category");
-        System.out.println("ToolCatalogTest PASS: " + found.size() + " tools, " + (found.size() - hidden) + " visible, " + hidden + " aliased across " + anchors.length + " workbenches");
+        require(main.contains("SCOPE_HOME = \"首页\"") && main.contains("SCOPE_CATEGORIES = \"分类\"")
+                && main.contains("SCOPE_FILES = \"文件\"") && main.contains("SCOPE_SECURITY = \"安全\""), "4-tab workbench navigation");
+        System.out.println("ToolCatalogTest PASS: " + found.size() + " tools, " + ToolCatalog.CATEGORIES.size() + " purpose groups, " + (found.size() - hidden) + " visible, " + hidden + " aliased across " + anchors.length + " workbenches");
     }
     private static void require(boolean ok, String message) { if (!ok) throw new AssertionError(message); }
 }
