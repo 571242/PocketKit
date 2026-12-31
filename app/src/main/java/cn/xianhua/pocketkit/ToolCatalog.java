@@ -162,17 +162,15 @@ public final class ToolCatalog {
         alias("079", "076", "079", "空文件清理");
         alias("F01", "076", "F01", "重复文件查找");
 
-        // 13. 开发者编码工作台 (D02): 合并 036, 039, 043, D03
+        // 13. 开发者编码工作台 (D02): 合并 036, 039, 043
         workbench("D02", Arrays.asList(
                 tab("D02", "编码工作台", "LocalToolsActivity"),
-                tab("D03", "密钥与净化", "LocalToolsActivity"),
                 tab("036", "进制转换", "LocalToolsActivity"),
                 tab("039", "Base64", "LocalToolsActivity"),
                 tab("043", "摩斯电码", "LocalToolsActivity")));
         alias("036", "D02", "036", "进制转换");
         alias("039", "D02", "039", "Base64编码转换");
         alias("043", "D02", "043", "摩斯电码");
-        alias("D03", "D02", "D03", "密钥生成与链接净化");
 
         // 14. 汉语词典 (094): 合并 104
         workbench("094", Arrays.asList(
