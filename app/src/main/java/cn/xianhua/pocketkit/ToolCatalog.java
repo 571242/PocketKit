@@ -45,7 +45,7 @@ public final class ToolCatalog {
         group("文件与存储", "074 075 076 078 079 M01 M02 M03 M04 M05 M06 F01 F02 F03");
         group("安全与隐私", "A04 D03 N02 K01");
         group("开发与文本", "035 036 038 039 040 042 043 044 046 094 096 104 D02 D05");
-        group("设备与系统", "067 068 069 070 073 077 L01 L02 D01 D04 U01 071 C01 C02");
+        group("设备与系统", "067 068 069 070 072 073 077 L01 L02 D01 D04 U01 071 C01 C02");
         group("日常效率", "037 050 051 052 053 059 060 063 066 B02 057 062 064 065 087 054 056 061 105 B05");
 
         // 既有合并别名（沿用同一单页工作台）
@@ -162,17 +162,15 @@ public final class ToolCatalog {
         alias("079", "076", "079", "空文件清理");
         alias("F01", "076", "F01", "重复文件查找");
 
-        // 13. 开发者编码工作台 (D02): 合并 036, 039, 043, D03
+        // 13. 开发者编码工作台 (D02): 合并 036, 039, 043
         workbench("D02", Arrays.asList(
                 tab("D02", "编码工作台", "LocalToolsActivity"),
-                tab("D03", "密钥与净化", "LocalToolsActivity"),
                 tab("036", "进制转换", "LocalToolsActivity"),
                 tab("039", "Base64", "LocalToolsActivity"),
                 tab("043", "摩斯电码", "LocalToolsActivity")));
         alias("036", "D02", "036", "进制转换");
         alias("039", "D02", "039", "Base64编码转换");
         alias("043", "D02", "043", "摩斯电码");
-        alias("D03", "D02", "D03", "密钥生成与链接净化");
 
         // 14. 汉语词典 (094): 合并 104
         workbench("094", Arrays.asList(
@@ -200,15 +198,17 @@ public final class ToolCatalog {
                 tab("L02", "模拟足迹", "MockLocationActivity")));
         alias("L02", "L01", "L02", "模拟足迹");
 
-        // 18. 传感器测量箱 (067): 合并 068, 069, 070
+        // 18. 传感器测量箱 (067): 合并 068, 069, 070, 072
         workbench("067", Arrays.asList(
                 tab("067", "指南针", "DeviceToolsActivity"),
                 tab("068", "水平仪", "DeviceToolsActivity"),
                 tab("069", "金属探测", "DeviceToolsActivity"),
-                tab("070", "噪音测量", "DeviceToolsActivity")));
+                tab("070", "噪音测量", "DeviceToolsActivity"),
+                tab("072", "尺子", "DeviceToolsActivity")));
         alias("068", "067", "068", "水平仪");
         alias("069", "067", "069", "金属探测仪");
         alias("070", "067", "070", "噪音测量");
+        alias("072", "067", "072", "尺子");
 
         // 19. 计算与换算 (051): 合并 037, 050, 052, 053, 063, 066
         workbench("051", Arrays.asList(
@@ -461,6 +461,7 @@ public final class ToolCatalog {
             case "069": return "磁场 特斯拉 金属探测 magnet";
             case "070": return "分贝 dB 噪音 音量检测";
             case "071": return "抢票 定时连点 脚本";
+            case "072": return "直尺 游标卡尺 厘米 毫米 屏幕尺子 ruler";
             case "073": return "马达 震动 频率 测试 vibrate";
             case "074": return "安装包 清理 APK 残留";
             case "075": return "应用管理 APK 导出 签名 透视 包名 卸载 app manager";

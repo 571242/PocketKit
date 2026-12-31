@@ -57,13 +57,13 @@ public final class HomeSearchPerformanceTest {
     public static void main(String[] args) throws Exception {
         Path root = args.length == 0 ? TestPaths.repoRoot() : Path.of(args[0]);
         List<ToolRegistry.Entry> entries = loadEntries(root);
-        require(entries.size() == 117, "Expected 117 catalog tools (+K01), got " + entries.size());
+        require(entries.size() == 118, "Expected 118 catalog tools (+K01), got " + entries.size());
 
         List<ToolRegistry.Entry> visible = new ArrayList<>();
         for (ToolRegistry.Entry e : entries) {
             if (ToolCatalog.visible(e.id)) visible.add(e);
         }
-        require(visible.size() == 62, "Expected 62 visible tools in unified catalog (+K01), got " + visible.size());
+        require(visible.size() == 63, "Expected 63 visible tools in unified catalog (+K01), got " + visible.size());
 
         verifySearchEquivalence(visible);
         benchmarkSearch(visible);
@@ -132,6 +132,10 @@ public final class HomeSearchPerformanceTest {
         for (String n06Query : new String[]{"wol", "wake", "cidr", "subnet", "唤醒", "子网"}) {
             List<String> hits = filterIndexed(entries, n06Query);
             require(hits.contains("N06"), "Expected N06 to match query '" + n06Query + "', got " + hits);
+        }
+        for (String d03Query : new String[]{"密钥", "uuid", "净化"}) {
+            List<String> hits = filterIndexed(entries, d03Query);
+            require(hits.contains("D03"), "Expected D03 to match query '" + d03Query + "', got " + hits);
         }
         for (String d05Query : new String[]{"openai", "llm", "sse", "对话", "api"}) {
             List<String> hits = filterIndexed(entries, d05Query);
