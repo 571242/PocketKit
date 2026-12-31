@@ -27,16 +27,19 @@ public final class PocketKitRegressionInstrumentation extends Instrumentation {
     private final List<String> passed = new ArrayList<>();
     private Bundle proxyArguments;
     private Bundle videoArguments;
+    private Bundle packArguments;
     @Override public void onCreate(Bundle arguments) {
         super.onCreate(arguments);
         if (arguments != null && "true".equals(arguments.getString("proxy"))) proxyArguments = arguments;
         if (arguments != null && "true".equals(arguments.getString("video"))) videoArguments = arguments;
+        if (arguments != null && "true".equals(arguments.getString("pack"))) packArguments = arguments;
         start();
     }
 
     @Override public void onStart() {
         if (proxyArguments != null) { new ProxyRegressionSuite(this).run(proxyArguments); return; }
         if (videoArguments != null) { new VideoPipelineRegressionSuite(this).run(videoArguments); return; }
+        if (packArguments != null) { new PackLoaderRegressionSuite(this).run(packArguments); return; }
         Bundle result = new Bundle();
         try {
             Activity ruler = open("072", "尺子");

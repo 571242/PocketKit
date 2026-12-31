@@ -251,6 +251,28 @@ jobs:
           "${BUILD_TOOLS}/apksigner" verify --print-certs "${OUT_APK}"
           sha256sum "${OUT_APK}" | awk '{print $1}' > "${OUT_APK}.sha256"
 
+          # Sign any staged optional tool pack APKs with the same persistent release keystore.
+          if [ -d "dist/packs-unsigned" ]; then
+            mkdir -p dist/packs
+            shopt -s nullglob
+            for PACK_APK in dist/packs-unsigned/*.apk; do
+              PACK_BASE="$(basename "${PACK_APK}" .apk)"
+              PACK_META="dist/packs-unsigned/${PACK_BASE}.pack-meta.json"
+              test -f "${PACK_META}" || { echo "::error::Missing pack metadata sidecar ${PACK_META}"; exit 1; }
+              python3 tools/sign-pack.py \
+                --input "${PACK_APK}" \
+                --metadata "${PACK_META}" \
+                --output "dist/packs/${PACK_BASE}.apk" \
+                --keystore "${RUNNER_TEMP}/signing/pocketkit.p12" \
+                --ks-type PKCS12 \
+                --key-alias "${KEY_ALIAS}" \
+                --ks-pass "env:STORE_PASS" \
+                --key-pass "env:KEY_PASS" \
+                --build-tools "${BUILD_TOOLS}"
+            done
+            shopt -u nullglob
+          fi
+
       - name: Run APK release verification gates
         shell: bash
         env:
@@ -314,9 +336,20 @@ jobs:
           git tag -a "v${NEXT_NAME}" -m "PocketKit ${NEXT_NAME}"
           git push --atomic origin master "v${NEXT_NAME}"
 
+          RELEASE_ASSETS=(
+            "dist/PocketKit-${NEXT_NAME}.apk"
+            "dist/PocketKit-${NEXT_NAME}.apk.sha256"
+          )
+          if [ -d "dist/packs" ]; then
+            shopt -s nullglob
+            for PACK_ASSET in dist/packs/*.apk dist/packs/*.apk.sha256; do
+              RELEASE_ASSETS+=("${PACK_ASSET}")
+            done
+            shopt -u nullglob
+          fi
+
           gh release create "v${NEXT_NAME}" \
-            "dist/PocketKit-${NEXT_NAME}.apk" \
-            "dist/PocketKit-${NEXT_NAME}.apk.sha256" \
+            "${RELEASE_ASSETS[@]}" \
             --title "PocketKit ${NEXT_NAME}" \
             --notes-file "${RUNNER_TEMP}/release-notes.md" \
             --latest

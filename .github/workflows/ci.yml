@@ -172,6 +172,7 @@ jobs:
           python3 tools/release-verify-selftest.py
           python3 tools/release-coverage-selftest.py
           python3 tools/verify-proxy-apk-selftest.py
+          python3 tools/pack-sign-selftest.py
           python3 tools/browser-selftest/run.py
           node tools/browser-selftest/privacy.test.cjs
           bash tools/adskip-selftest/run.sh

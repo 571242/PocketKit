@@ -101,7 +101,12 @@ public final class ApkSignatureVerifier {
         }
     }
 
-    /** 解析指定本地 APK 文件的签名方案与证书详情 */
+    /**
+     * 解析指定本地 APK 文件的签名方案与证书详情（仅用于展示与诊断）。
+     *
+     * <p>注意：此方法只解析签名块与证书元数据，不会对归档字节执行密码学签名验签。
+     * 安全校验（如工具包安装）必须使用 {@link cn.xianhua.pocketkit.pack.PackSignatureVerifier#verify}。
+     */
     public static SignatureReport inspect(File apkFile) {
         boolean v1 = false;
         boolean v2 = false;
