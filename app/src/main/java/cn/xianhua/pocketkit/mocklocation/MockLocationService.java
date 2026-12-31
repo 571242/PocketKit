@@ -8,10 +8,10 @@ import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
-import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import cn.xianhua.pocketkit.ServiceStartGuard;
 
 /**
  * 模拟定位的前台服务。
@@ -27,10 +27,10 @@ import android.os.Looper;
  */
 public class MockLocationService extends Service {
 
-    public static final String ACTION_START = "cn.xianhua.pocketkit.mocklocation.START";
-    public static final String ACTION_STOP = "cn.xianhua.pocketkit.mocklocation.STOP";
-    public static final String ACTION_TOGGLE = "cn.xianhua.pocketkit.mocklocation.TOGGLE";
-    public static final String ACTION_FAST = "cn.xianhua.pocketkit.mocklocation.FAST";
+    public static final String ACTION_START = MockLocationCommandRouter.ACTION_START;
+    public static final String ACTION_STOP = MockLocationCommandRouter.ACTION_STOP;
+    public static final String ACTION_TOGGLE = MockLocationCommandRouter.ACTION_TOGGLE;
+    public static final String ACTION_FAST = MockLocationCommandRouter.ACTION_FAST;
 
     private static final String CHANNEL = "mock-location";
     private static final int NOTIFICATION_ID = 8123;
@@ -68,51 +68,52 @@ public class MockLocationService extends Service {
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
-        // 用 startForegroundService() 拉起的服务必须在 5 秒内 startForeground()，
-        // 否则 Android 8+ 会抛 RemoteServiceException 直接把进程打死。先满足这个前提。
-        startInForeground();
-
         String action = intent == null ? null : intent.getAction();
-        if (ACTION_STOP.equals(action)) {
-            shutdown();
-            return START_NOT_STICKY;
-        }
-        if (ACTION_TOGGLE.equals(action)) {
-            MockLocationSession.togglePaused();
-            if (MockLocationSession.isActive()) {
-                beginTicking();
+        MockLocationCommandRouter.dispatch(action, new MockLocationCommandRouter.Host() {
+            @Override public boolean isSessionActive() {
+                return MockLocationSession.isActive();
             }
-            updateNotification();
-            return START_NOT_STICKY;
-        }
-        if (ACTION_FAST.equals(action)) {
-            MockLocationSession.setMultiplier(MockLocationSession.status().multiplier >= 2 ? 1 : 2);
-            if (MockLocationSession.isActive()) {
-                beginTicking();
-            }
-            updateNotification();
-            return START_NOT_STICKY;
-        }
 
-        if (MockLocationSession.isActive() && MockLocationSession.isArmed()) {
-            // 已经在跑（用户第二次点启动，或系统重投递）：只把定时器接上，别再拆了重装
-            // Provider，否则正在生效的位置会短暂断档。
-            beginTicking();
-            updateNotification();
-            return START_NOT_STICKY;
-        }
-        // 首次启动：注册测试 Provider。放在服务里而不是界面里，是因为 Provider 的
-        // 生命周期必须和这个前台服务一致——服务被回收时 onDestroy 才能保证注销。
-        if (!MockLocationSession.arm(getApplicationContext())) {
-            // arm() 已经把失败原因写进会话状态；通知里能看到，界面也会收到推送。
-            updateNotification();
-            stopSelf();
-            return START_NOT_STICKY;
-        }
-        // 立刻推一个点：用户按下启动后应当马上生效，而不是等第一个 1 秒定时器。
-        MockLocationSession.tick(getApplicationContext());
-        beginTicking();
-        updateNotification();
+            @Override public boolean isSessionArmed() {
+                return MockLocationSession.isArmed();
+            }
+
+            @Override public boolean startInForeground() {
+                return MockLocationService.this.startInForeground();
+            }
+
+            @Override public boolean armSession() {
+                return MockLocationSession.arm(getApplicationContext());
+            }
+
+            @Override public void togglePaused() {
+                MockLocationSession.togglePaused();
+            }
+
+            @Override public void toggleSpeedMultiplier() {
+                MockLocationSession.setMultiplier(MockLocationSession.status().multiplier >= 2 ? 1 : 2);
+            }
+
+            @Override public void tickNow() {
+                MockLocationSession.tick(getApplicationContext());
+            }
+
+            @Override public void beginTicking() {
+                MockLocationService.this.beginTicking();
+            }
+
+            @Override public void updateNotification() {
+                MockLocationService.this.updateNotification();
+            }
+
+            @Override public void shutdown() {
+                MockLocationService.this.shutdown();
+            }
+
+            @Override public void stopSelf() {
+                MockLocationService.this.stopSelf();
+            }
+        });
         return START_NOT_STICKY;
     }
 
@@ -131,15 +132,14 @@ public class MockLocationService extends Service {
         stopSelf();
     }
 
-    private void startInForeground() {
-        Notification notification = buildNotification();
-        if (Build.VERSION.SDK_INT >= 34) {
-            // 这里刻意用 specialUse 而不是 location：模拟位置不需要 ACCESS_FINE_LOCATION，
-            // 用 location 类型反而会强制我们先申请真实定位权限，属于无谓的越权。
-            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
-        } else {
-            startForeground(NOTIFICATION_ID, notification);
-        }
+    private boolean startInForeground() {
+        // 这里刻意用 specialUse 而不是 location：模拟位置不需要 ACCESS_FINE_LOCATION，
+        // 用 location 类型反而会强制我们先申请真实定位权限，属于无谓的越权。
+        return ServiceStartGuard.startForeground(
+                this,
+                NOTIFICATION_ID,
+                buildNotification(),
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE).succeeded();
     }
 
     private void createChannel() {

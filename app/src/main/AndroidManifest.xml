@@ -121,6 +121,8 @@
             android:configChanges="orientation|screenSize|keyboardHidden|uiMode" />
         <activity android:name=".StampStudioActivity" android:label="拾用·透明抠章与盖章" android:exported="false"
             android:configChanges="orientation|screenSize|keyboardHidden|uiMode" />
+        <activity android:name=".IdPhotoActivity" android:label="拾用·证件照制作" android:exported="false"
+            android:configChanges="orientation|screenSize|keyboardHidden|uiMode" />
         <activity android:name=".LanShareActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
         <service android:name=".lanshare.LanShareService" android:exported="false" android:foregroundServiceType="dataSync" />
         <activity android:name=".MockLocationActivity" android:label="拾用·模拟定位" android:exported="false"
@@ -152,6 +154,8 @@
         <activity android:name=".DeviceToolsActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".RangefinderActivity" android:label="拾用·相机测距" android:exported="false" />
         <activity android:name=".UvcMonitorActivity" android:label="拾用·USB 采集卡显示屏" android:exported="false"
+            android:configChanges="orientation|screenSize|keyboardHidden|uiMode" />
+        <activity android:name=".ScreenTestActivity" android:label="拾用·屏幕与输入测试" android:exported="false"
             android:configChanges="orientation|screenSize|keyboardHidden|uiMode" />
         <activity android:name=".AutomationToolsActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".proxy.ProxyActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />

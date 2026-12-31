@@ -34,15 +34,16 @@ import javax.net.ssl.SSLSocketFactory;
 public final class FtpClient implements RemoteClient {
 
     private static final int TIMEOUT_MS = 20_000;
+    private static final int DRAIN_TIMEOUT_MS = 2_000;
 
     private final RemoteSession session;
-    private final String password;
     private final String serverHost;
     private final SSLSocketFactory sslSocketFactory;
     private Socket control;
     private BufferedReader reader;
     private OutputStream writer;
     private volatile boolean closed;
+    private volatile boolean poisoned;
 
     public FtpClient(RemoteSession session, String password) throws IOException {
         this(session, password, null);
@@ -51,15 +52,14 @@ public final class FtpClient implements RemoteClient {
     public FtpClient(RemoteSession session, String password, SSLSocketFactory sslSocketFactory)
             throws IOException {
         this.session = session;
-        this.password = password == null ? "" : password;
         this.serverHost = session == null || session.host == null ? "" : session.host.trim();
         this.sslSocketFactory = sslSocketFactory != null
                 ? sslSocketFactory
                 : (SSLSocketFactory) SSLSocketFactory.getDefault();
-        connect();
+        connect(password == null ? "" : password);
     }
 
-    private void connect() throws IOException {
+    private void connect(String password) throws IOException {
         if (serverHost.isEmpty()) throw new IOException("没有填写服务器地址");
         int port = session.port > 0 ? session.port : 21;
         try {
@@ -150,6 +150,8 @@ public final class FtpClient implements RemoteClient {
     private List<Entry> mlsd(String target, String logicalPath) throws IOException {
         List<Entry> out = new ArrayList<>();
         Socket data = passive();
+        boolean preliminaryReceived = false;
+        Throwable primary = null;
         try {
             Reply reply = command("MLSD " + target);
             if (isMlsdUnsupported(reply.code)) {
@@ -158,6 +160,7 @@ public final class FtpClient implements RemoteClient {
             if (!isPreliminaryReply(reply.code)) {
                 throw new IOException(reply.text);
             }
+            preliminaryReceived = true;
             data = upgradeDataTls(data);
             try (BufferedReader in = new BufferedReader(new InputStreamReader(data.getInputStream(),
                     StandardCharsets.UTF_8))) {
@@ -167,10 +170,15 @@ public final class FtpClient implements RemoteClient {
                     if (entry != null) out.add(entry);
                 }
             }
+        } catch (IOException | RuntimeException e) {
+            primary = e;
+            throw e;
         } finally {
             closeQuietly(data);
+            if (preliminaryReceived) {
+                drainTransferComplete("列目录没有正常结束", primary);
+            }
         }
-        expectTransferComplete("列目录没有正常结束");
         return out;
     }
 
@@ -206,11 +214,14 @@ public final class FtpClient implements RemoteClient {
     private List<Entry> list(String target, String logicalPath) throws IOException {
         List<Entry> out = new ArrayList<>();
         Socket data = passive();
+        boolean preliminaryReceived = false;
+        Throwable primary = null;
         try {
             Reply reply = command("LIST " + target);
             if (!isPreliminaryReply(reply.code)) {
                 throw new IOException(reply.text);
             }
+            preliminaryReceived = true;
             data = upgradeDataTls(data);
             try (BufferedReader in = new BufferedReader(new InputStreamReader(data.getInputStream(),
                     StandardCharsets.UTF_8))) {
@@ -220,10 +231,15 @@ public final class FtpClient implements RemoteClient {
                     if (entry != null) out.add(entry);
                 }
             }
+        } catch (IOException | RuntimeException e) {
+            primary = e;
+            throw e;
         } finally {
             closeQuietly(data);
+            if (preliminaryReceived) {
+                drainTransferComplete("列目录没有正常结束", primary);
+            }
         }
-        expectTransferComplete("列目录没有正常结束");
         return out;
     }
 
@@ -247,11 +263,13 @@ public final class FtpClient implements RemoteClient {
 
     @Override public InputStream open(String path) throws IOException {
         Socket data = passive();
+        boolean preliminaryReceived = false;
         try {
             Reply reply = command("RETR " + resolve(path));
             if (!isPreliminaryReply(reply.code)) {
                 throw new IOException("FTP 下载失败：" + reply.text);
             }
+            preliminaryReceived = true;
             data = upgradeDataTls(data);
             InputStream raw = data.getInputStream();
             final Socket transferSocket = data;
@@ -269,7 +287,7 @@ public final class FtpClient implements RemoteClient {
                         closeQuietly(transferSocket);
                     }
                     try {
-                        expectTransferComplete("下载没有正常结束");
+                        drainTransferComplete("下载没有正常结束", primary);
                     } catch (IOException e) {
                         if (primary != null) {
                             primary.addSuppressed(e);
@@ -282,6 +300,9 @@ public final class FtpClient implements RemoteClient {
             };
         } catch (IOException | RuntimeException e) {
             closeQuietly(data);
+            if (preliminaryReceived) {
+                drainTransferComplete("下载没有正常结束", e);
+            }
             throw e;
         }
     }
@@ -292,35 +313,27 @@ public final class FtpClient implements RemoteClient {
         }
         try (InputStream in = new FileInputStream(source)) {
             Socket data = passive();
-            boolean started = false;
-            IOException transferError = null;
+            boolean preliminaryReceived = false;
+            Throwable primary = null;
             try {
                 Reply reply = command("STOR " + resolve(path));
                 if (!isPreliminaryReply(reply.code)) {
                     throw new IOException("FTP 上传失败：" + reply.text);
                 }
+                preliminaryReceived = true;
                 data = upgradeDataTls(data);
-                started = true;
                 try (OutputStream raw = data.getOutputStream()) {
                     RemoteClients.copy(in, raw);
                     raw.flush();
                 }
-            } catch (IOException e) {
-                transferError = e;
+            } catch (IOException | RuntimeException e) {
+                primary = e;
                 throw e;
             } finally {
                 closeQuietly(data);
-                if (started) {
-                    try {
-                        // The server only reports success after the data connection closes.
-                        expectTransferComplete("上传没有正常结束");
-                    } catch (IOException e) {
-                        if (transferError != null) {
-                            transferError.addSuppressed(e);
-                        } else {
-                            throw e;
-                        }
-                    }
+                if (preliminaryReceived) {
+                    // The server only reports completion after the data connection closes.
+                    drainTransferComplete("上传没有正常结束", primary);
                 }
             }
         }
@@ -345,7 +358,7 @@ public final class FtpClient implements RemoteClient {
     }
 
     @Override public boolean alive() {
-        if (closed || control == null || control.isClosed()) return false;
+        if (closed || poisoned || control == null || control.isClosed()) return false;
         try {
             return command("NOOP").code < 400;
         } catch (IOException e) {
@@ -357,7 +370,7 @@ public final class FtpClient implements RemoteClient {
         closed = true;
         if (control != null) {
             try {
-                if (!control.isClosed()) {
+                if (!poisoned && !control.isClosed()) {
                     try {
                         command("QUIT");
                     } catch (IOException ignored) {
@@ -367,6 +380,8 @@ public final class FtpClient implements RemoteClient {
             } finally {
                 closeQuietly(control);
                 control = null;
+                reader = null;
+                writer = null;
             }
         }
     }
@@ -375,36 +390,72 @@ public final class FtpClient implements RemoteClient {
     private Socket passive() throws IOException {
         Reply epsv = command("EPSV");
         if (epsv.code == 229) {
-            int open = epsv.text.indexOf('(');
-            int close = epsv.text.lastIndexOf(')');
-            if (open >= 0 && close > open) {
-                String inner = epsv.text.substring(open + 1, close);
-                // Format is |||port|
-                String digits = inner.replaceAll("[^0-9]", "");
-                if (!digits.isEmpty()) {
-                    return connectPassiveData(Integer.parseInt(digits));
-                }
-            }
+            return connectPassiveData(parseEpsvPort(epsv.text));
         }
         Reply pasv = command("PASV");
         if (pasv.code != 227) throw new IOException("FTP 被动模式失败：" + pasv.text);
-        int open = pasv.text.indexOf('(');
-        int close = pasv.text.lastIndexOf(')');
+        // Ignore the address the server advertises: behind NAT it is usually a private one
+        // that is unroutable from here, and the control connection's peer is the only address
+        // already proven to work.
+        return connectPassiveData(parsePasvPort(pasv.text));
+    }
+
+    static int parseEpsvPort(String replyText) throws IOException {
+        if (replyText == null) throw new IOException("FTP 被动模式返回无法解析");
+        int open = replyText.indexOf('(');
+        int close = replyText.lastIndexOf(')');
         if (open < 0 || close <= open) throw new IOException("FTP 被动模式返回无法解析");
-        String[] parts = pasv.text.substring(open + 1, close).split(",");
-        if (parts.length < 6) throw new IOException("FTP 被动模式返回无法解析");
+        String inner = replyText.substring(open + 1, close);
+        // RFC 2428 format is <d><d><d><port><d>, e.g. |||12345|
+        if (inner.length() < 5) throw new IOException("FTP 被动模式端口无法解析");
+        char delim = inner.charAt(0);
+        if (inner.charAt(1) != delim || inner.charAt(2) != delim
+                || inner.charAt(inner.length() - 1) != delim) {
+            throw new IOException("FTP 被动模式端口无法解析");
+        }
+        String digits = inner.substring(3, inner.length() - 1);
+        if (digits.isEmpty() || digits.length() > 5) {
+            throw new IOException("FTP 被动模式端口无效");
+        }
+        for (int i = 0; i < digits.length(); i++) {
+            char c = digits.charAt(i);
+            if (c < '0' || c > '9') throw new IOException("FTP 被动模式端口无效");
+        }
         try {
-            int port = Integer.parseInt(parts[4].trim()) * 256 + Integer.parseInt(parts[5].trim());
-            // Ignore the address the server advertises: behind NAT it is usually a private one
-            // that is unroutable from here, and the control connection's peer is the only address
-            // already proven to work.
-            return connectPassiveData(port);
+            return validatePort(Integer.parseInt(digits));
         } catch (NumberFormatException e) {
             throw new IOException("FTP 被动模式端口无法解析", e);
         }
     }
 
+    static int parsePasvPort(String replyText) throws IOException {
+        if (replyText == null) throw new IOException("FTP 被动模式返回无法解析");
+        int open = replyText.indexOf('(');
+        int close = replyText.lastIndexOf(')');
+        if (open < 0 || close <= open) throw new IOException("FTP 被动模式返回无法解析");
+        String[] parts = replyText.substring(open + 1, close).split(",");
+        if (parts.length < 6) throw new IOException("FTP 被动模式返回无法解析");
+        try {
+            int hi = Integer.parseInt(parts[4].trim());
+            int lo = Integer.parseInt(parts[5].trim());
+            if (hi < 0 || hi > 255 || lo < 0 || lo > 255) {
+                throw new IOException("FTP 被动模式端口无效");
+            }
+            return validatePort(hi * 256 + lo);
+        } catch (NumberFormatException e) {
+            throw new IOException("FTP 被动模式端口无法解析", e);
+        }
+    }
+
+    static int validatePort(int port) throws IOException {
+        if (port < 1 || port > 65535) {
+            throw new IOException("FTP 被动模式端口无效：" + port);
+        }
+        return port;
+    }
+
     private Socket connectPassiveData(int port) throws IOException {
+        validatePort(port);
         Socket plain = new Socket();
         try {
             plain.connect(new InetSocketAddress(control.getInetAddress(), port), TIMEOUT_MS);
@@ -445,17 +496,22 @@ public final class FtpClient implements RemoteClient {
     }
 
     private Reply command(String line) throws IOException {
-        if (writer == null) throw new IOException("FTP 连接已关闭");
+        if (line == null || line.indexOf('\r') >= 0 || line.indexOf('\n') >= 0) {
+            throw new IOException("FTP 命令包含非法换行符");
+        }
+        if (poisoned || writer == null) throw new IOException("FTP 连接已关闭");
         try {
             writer.write((line + "\r\n").getBytes(StandardCharsets.UTF_8));
             writer.flush();
         } catch (IOException e) {
+            poisonControl();
             throw new IOException("FTP 发送命令失败：" + e.getMessage(), e);
         }
         return readReply();
     }
 
     private Reply readReply() throws IOException {
+        if (reader == null) throw new IOException("FTP 连接已关闭");
         String line = reader.readLine();
         if (line == null) throw new IOException("FTP 服务器关闭了连接");
         if (line.length() < 3) throw new IOException("FTP 应答格式异常：" + line);
@@ -487,10 +543,64 @@ public final class FtpClient implements RemoteClient {
     }
 
     private void expectTransferComplete(String what) throws IOException {
-        Reply reply = readReply();
+        Reply reply;
+        try {
+            reply = readReply();
+        } catch (IOException e) {
+            poisonControl();
+            throw e;
+        }
         if (reply.code != 226 && reply.code != 250) {
             throw new IOException("FTP " + what + "：" + reply.text);
         }
+    }
+
+    /**
+     * Drains the server's post-1xx completion reply after a data transfer finishes or fails.
+     *
+     * <p>When {@code primary} is non-null, a bounded timeout is used to drain any pending reply so
+     * the control channel stays synchronized; if draining fails, the control socket is poisoned and
+     * closed so subsequent commands cannot read stale replies.
+     */
+    private void drainTransferComplete(String what, Throwable primary) throws IOException {
+        if (primary == null) {
+            expectTransferComplete(what);
+            return;
+        }
+        Socket ctrl = control;
+        int previousTimeout = TIMEOUT_MS;
+        boolean timeoutAdjusted = false;
+        try {
+            if (ctrl != null && !ctrl.isClosed()) {
+                previousTimeout = ctrl.getSoTimeout();
+                ctrl.setSoTimeout(DRAIN_TIMEOUT_MS);
+                timeoutAdjusted = true;
+            }
+            readReply();
+        } catch (IOException drainError) {
+            poisonControl();
+            if (drainError != primary) {
+                primary.addSuppressed(drainError);
+            }
+        } finally {
+            if (timeoutAdjusted && ctrl != null && !ctrl.isClosed() && !poisoned) {
+                try {
+                    ctrl.setSoTimeout(previousTimeout);
+                } catch (IOException ignored) {
+                    // Best effort.
+                }
+            }
+        }
+    }
+
+    private void poisonControl() {
+        poisoned = true;
+        closed = true;
+        Socket ctrl = control;
+        control = null;
+        reader = null;
+        writer = null;
+        closeQuietly(ctrl);
     }
 
     private static boolean isPreliminaryReply(int code) {
