@@ -152,6 +152,27 @@ public final class SensorMath {
         return v;
     }
 
+    /** 尺子每毫米像素数下限（px/mm）。 */
+    public static final float RULER_MIN_PX_PER_MM = 8.0f;
+
+    /** 尺子每毫米像素数上限（px/mm）。 */
+    public static final float RULER_MAX_PX_PER_MM = 32.0f;
+
+    /** 硬件报告 DPI 的合理范围下限。 */
+    public static final float RULER_MIN_VALID_DPI = 100f;
+
+    /** 硬件报告 DPI 的合理范围上限。 */
+    public static final float RULER_MAX_VALID_DPI = 800f;
+
+    /** densityDpi 无效时的兜底 DPI。 */
+    public static final float RULER_DEFAULT_DPI = 160f;
+
+    /** 自定义参照物最小长度（mm）。 */
+    public static final float RULER_MIN_CUSTOM_MM = 10.0f;
+
+    /** 自定义参照物最大长度（mm）。 */
+    public static final float RULER_MAX_CUSTOM_MM = 150.0f;
+
     /**
      * 尺子校准：由用户用一个已知长度的实物对齐后给出「每毫米多少像素」。
      * knownMm 必须为正，否则返回 0 表示尚未校准。
@@ -169,5 +190,85 @@ public final class SensorMath {
             return -1f;
         }
         return px / pxPerMm;
+    }
+
+    /** 将尺子 px/mm 限制在合法区间 [8.0, 32.0] 内；NaN/Infinity 回退到下限。 */
+    public static float clampRulerPxPerMm(float value) {
+        if (Float.isNaN(value) || Float.isInfinite(value)) {
+            return RULER_MIN_PX_PER_MM;
+        }
+        return Math.max(RULER_MIN_PX_PER_MM, Math.min(RULER_MAX_PX_PER_MM, value));
+    }
+
+    /**
+     * 解析轴向 DPI（如 DisplayMetrics.ydpi）：
+     * 若 axisDpi 有限且在 [100, 800] 内则直接采用，否则回退到 densityDpi（>0）或 160f。
+     */
+    public static float resolveAxisDpi(float axisDpi, int densityDpi) {
+        if (!Float.isNaN(axisDpi) && !Float.isInfinite(axisDpi)
+                && axisDpi >= RULER_MIN_VALID_DPI && axisDpi <= RULER_MAX_VALID_DPI) {
+            return axisDpi;
+        }
+        return densityDpi > 0 ? (float) densityDpi : RULER_DEFAULT_DPI;
+    }
+
+    /** 由轴向 DPI 与 densityDpi 计算硬件默认每毫米像素数，并夹取到 [8.0, 32.0]。 */
+    public static float hardwarePxPerMm(float axisDpi, int densityDpi) {
+        float dpi = resolveAxisDpi(axisDpi, densityDpi);
+        return clampRulerPxPerMm(dpi / 25.4f);
+    }
+
+    /** 校验自定义参照长度是否在 [10.0, 150.0] mm 范围内。 */
+    public static boolean isValidCustomReferenceMm(float mm) {
+        return !Float.isNaN(mm) && !Float.isInfinite(mm)
+                && mm >= RULER_MIN_CUSTOM_MM && mm <= RULER_MAX_CUSTOM_MM;
+    }
+
+    /** 计算给定参照长度在当前可用高度内实际绘制的像素间距（顶到边界时夹住）。 */
+    public static float referenceSpacingPx(float referenceMm, float pxPerMm, float availableHeightPx) {
+        if (referenceMm <= 0f || pxPerMm <= 0f || availableHeightPx <= 0f) {
+            return 0f;
+        }
+        return Math.min(referenceMm * pxPerMm, availableHeightPx);
+    }
+
+    /** 判断参照物在当前 px/mm 与可用高度下是否完整放得下（不越界）。 */
+    public static boolean canFitReference(float referenceMm, float pxPerMm, float availableHeightPx) {
+        if (referenceMm <= 0f || pxPerMm <= 0f || availableHeightPx <= 0f) {
+            return false;
+        }
+        return availableHeightPx >= referenceMm * pxPerMm;
+    }
+
+    /** 判断参照物在当前 px/mm 下是否超出可用高度（带 0.5 px 浮点容差）。 */
+    public static boolean isReferenceClipped(float referenceMm, float pxPerMm, float availableHeightPx) {
+        if (referenceMm <= 0f || pxPerMm <= 0f || availableHeightPx <= 0f) {
+            return false;
+        }
+        return referenceMm * pxPerMm > availableHeightPx + 0.5f;
+    }
+
+    /** 拖动校准下线时，根据目标像素间距、参照长度和可用高度计算新的 px/mm。 */
+    public static float draggedPxPerMm(float wantedPx, float referenceMm, float availableHeightPx) {
+        if (referenceMm <= 0f || Float.isNaN(referenceMm) || Float.isInfinite(referenceMm)) {
+            return RULER_MIN_PX_PER_MM;
+        }
+        float value = clampRulerPxPerMm(pxPerMm(wantedPx, referenceMm));
+        if (availableHeightPx > 0f) {
+            float fitMax = availableHeightPx / referenceMm;
+            value = Math.min(value, Math.max(RULER_MIN_PX_PER_MM, fitMax));
+        }
+        return value;
+    }
+
+    /**
+     * 兼容旧版配置迁移：当尚未写入显式 calibrated 布尔键、但已存在历史 px_per_mm 时，
+     * 若其与硬件估计值之差 >= 0.05 px/mm，则视为已校准。
+     */
+    public static boolean inferLegacyCalibrated(boolean hasStoredPx, float storedPxPerMm, float hwDefaultPxPerMm) {
+        if (!hasStoredPx || Float.isNaN(storedPxPerMm) || Float.isNaN(hwDefaultPxPerMm)) {
+            return false;
+        }
+        return Math.abs(storedPxPerMm - hwDefaultPxPerMm) >= 0.05f;
     }
 }
