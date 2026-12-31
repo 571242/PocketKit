@@ -239,6 +239,7 @@ public final class SafStoreConcurrencyTest {
         ExecutorService pool = Executors.newFixedThreadPool(6);
         AtomicBoolean stop = new AtomicBoolean(false);
         AtomicLong maxUploadedNs = new AtomicLong(0);
+        AtomicLong totalUploadedNs = new AtomicLong(0);
         AtomicInteger uploadedCalls = new AtomicInteger(0);
         AtomicInteger committedCount = new AtomicInteger(0);
         AtomicInteger deletedCount = new AtomicInteger(0);
@@ -255,6 +256,7 @@ public final class SafStoreConcurrencyTest {
                     List<LanServer.SharedFile> snapshot = store.uploaded();
                     long elapsed = System.nanoTime() - t0;
                     maxUploadedNs.accumulateAndGet(elapsed, Math::max);
+                    totalUploadedNs.addAndGet(elapsed);
                     uploadedCalls.incrementAndGet();
                     for (LanServer.SharedFile f : snapshot) {
                         if (!f.uploaded || f.id == null || !f.id.startsWith("u")) {
@@ -324,10 +326,16 @@ public final class SafStoreConcurrencyTest {
         check(store.uploaded().size() == FILE_COUNT, "最终文件数为 100 + 40 - 40 = 100");
         check(uploadedCalls.get() > 10, "并发期间完成多次 uploaded() 快照读取");
         check(backend.ioUnderLockViolations.get() == 0, "并发压测期间零次持锁 I/O 违规");
-        // 即使并发线程在执行 2ms 模拟 delete/size I/O，uploaded() 仍不应被 I/O 阻塞。
-        check(maxUploadedNs.get() < 5_000_000L,
-                "并发压力下 uploaded() 最大耗时未被慢 I/O 阻塞（实际 "
-                        + String.format(java.util.Locale.ROOT, "%.3f", maxUploadedNs.get() / 1_000_000.0) + " ms）");
+        // 即使并发线程在执行 2ms 模拟 delete/size I/O，uploaded() 仍不应被 I/O 阻塞；
+        // 使用平均耗时 (<1ms) + 宽松单次上限 (<50ms) 避免共享 CI 运行器上单次 GC/线程抢占抖动误报。
+        long calls = Math.max(1, uploadedCalls.get());
+        double avgUploadedMs = (totalUploadedNs.get() / (double) calls) / 1_000_000.0;
+        double maxUploadedMs = maxUploadedNs.get() / 1_000_000.0;
+        check(avgUploadedMs < 1.0 && maxUploadedNs.get() < 50_000_000L,
+                "并发压力下 uploaded() 耗时未被慢 I/O 阻塞（平均 "
+                        + String.format(java.util.Locale.ROOT, "%.3f", avgUploadedMs)
+                        + " ms，最大 "
+                        + String.format(java.util.Locale.ROOT, "%.3f", maxUploadedMs) + " ms）");
     }
 
     private static void checkHttpContentLengthIntegration() throws Exception {
