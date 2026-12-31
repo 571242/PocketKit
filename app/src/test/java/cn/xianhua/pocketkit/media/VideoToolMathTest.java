@@ -77,8 +77,8 @@ public final class VideoToolMathTest {
                 {"audio/mp4a-latm", ".m4a", "audio/mp4"},
                 {"audio/aac", ".m4a", "audio/mp4"},
                 {"audio/mpeg", ".mp3", "audio/mpeg"},
-                {"audio/opus", ".opus", "audio/opus"},
-                {"audio/vorbis", ".ogg", "audio/ogg"},
+                {"audio/opus", ".webm", "audio/webm"},
+                {"audio/vorbis", ".webm", "audio/webm"},
                 {"audio/flac", ".m4a", "audio/mp4"},
                 {null, ".m4a", "audio/mp4"}
         };
@@ -86,6 +86,9 @@ public final class VideoToolMathTest {
             assertEquals("extension for " + row[0], row[1], VideoTool.extensionFor(row[0]));
             assertEquals("mime for " + row[0], row[2], VideoTool.mimeFor(row[0]));
         }
+        // API 29+ routes Opus to native .opus / audio/opus container.
+        assertEquals(".opus", cn.xianhua.pocketkit.media.video.ContainerFormat.extensionForAudio("audio/opus", 29));
+        assertEquals("audio/opus", cn.xianhua.pocketkit.media.video.ContainerFormat.mimeForAudio("audio/opus", 29));
     }
 
     @Test

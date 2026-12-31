@@ -97,12 +97,24 @@ public final class MediaIo {
 
     /** Copies a finished cache file into the destination the user chose. */
     public static void publish(Context ctx, Uri target, File prepared) throws IOException {
+        publish(ctx, target, prepared, null, null);
+    }
+
+    /**
+     * Copies a finished cache file into the destination the user chose, honoring cooperative
+     * cancellation and reporting byte progress.
+     */
+    public static void publish(Context ctx, Uri target, File prepared, Cancel cancel, Progress progress)
+            throws IOException {
+        Cancel c = cancel == null ? new Cancel() : cancel;
+        c.check();
+        long limit = Math.max(MAX_BYTES, prepared.length());
         try (InputStream in = new java.io.FileInputStream(prepared);
              OutputStream out = ctx.getContentResolver().openOutputStream(target, "wt")) {
             if (out == null) {
                 throw new IOException("无法写入所选位置，请重新选择保存位置");
             }
-            copy(in, out, new Cancel(), MAX_BYTES, null);
+            copy(in, out, c, limit, progress);
             out.flush();
         }
     }

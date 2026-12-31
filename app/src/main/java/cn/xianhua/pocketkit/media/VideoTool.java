@@ -1,34 +1,45 @@
 package cn.xianhua.pocketkit.media;
 
 import android.content.Context;
-import android.media.MediaCodec;
-import android.media.MediaCodecInfo;
-import android.media.MediaExtractor;
-import android.media.MediaFormat;
 import android.media.MediaMetadataRetriever;
-import android.media.MediaMuxer;
 import android.net.Uri;
+import android.os.Build;
+import android.os.SystemClock;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.Spinner;
+import android.widget.TextView;
 
 import java.io.File;
 import java.io.IOException;
-import java.nio.ByteBuffer;
+import java.io.InputStream;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Locale;
+
+import cn.xianhua.pocketkit.media.video.ContainerFormat;
+import cn.xianhua.pocketkit.media.video.LosslessRemuxer;
+import cn.xianhua.pocketkit.media.video.ProgressListener;
+import cn.xianhua.pocketkit.media.video.SubtitleParser;
+import cn.xianhua.pocketkit.media.video.VideoEditSpec;
+import cn.xianhua.pocketkit.media.video.VideoTranscoder;
 
 /**
- * A08 视频压缩与裁剪，兼 080 视频提取音频。
+ * A08 视频编辑（裁剪 / 分段 / 合并 / 裁切 / 旋转翻转 / 变速 / 字幕烧录 / 压缩），兼 080 视频提取音频。
  *
- * <p>Two techniques, chosen per operation:
+ * <p>Uses two pure-Java Android platform pipelines with zero external native libraries:
  * <ul>
- *   <li>Trim and audio extraction use {@link MediaExtractor} + {@link MediaMuxer}: the samples are
- *       copied, never decoded, so the result is lossless and takes seconds even for a long video.</li>
- *   <li>Compression decodes with the platform decoder and re-encodes with the platform H.264
- *       encoder, which is the only way to make a file smaller. That path is inherently slower than
- *       real time and depends on the device's encoder supporting the chosen size, so failures are
- *       reported with the step that failed rather than as a generic error.</li>
+ *   <li>{@link LosslessRemuxer}: fast lossless {@code MediaExtractor -> MediaMuxer} path for
+ *       keyframe-aligned trim, container rotation-hint updates, and audio extraction.</li>
+ *   <li>{@link VideoTranscoder}: EGL 1.4 / OpenGL ES 2.0 + {@code MediaCodec} Surface pipeline
+ *       with WSOLA PCM audio time-stretching and Canvas-to-GL subtitle burn-in.</li>
  * </ul>
  */
 public final class VideoTool implements Tool {
+
+    private static final float[] SPEED_CHOICES = {1.0f, 0.5f, 0.75f, 1.25f, 1.5f, 2.0f};
+    private static final int[] ROTATION_CHOICES = {0, 90, 180, 270};
 
     private final Host host;
 
@@ -54,7 +65,33 @@ public final class VideoTool implements Tool {
         }
     }
 
-    @Override public void build() {
+    /** Reads display dimensions [width, height] (with rotation applied), or null if unavailable. */
+    private static int[] displayDimensions(Context ctx, Uri uri) {
+        MediaMetadataRetriever retriever = new MediaMetadataRetriever();
+        try {
+            retriever.setDataSource(ctx, uri);
+            String wStr = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH);
+            String hStr = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT);
+            String rStr = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION);
+            if (wStr == null || hStr == null) {
+                return null;
+            }
+            int w = Integer.parseInt(wStr);
+            int h = Integer.parseInt(hStr);
+            int rot = rStr == null ? 0 : VideoEditSpec.normalizeRotation(Integer.parseInt(rStr));
+            return (rot == 90 || rot == 270) ? new int[]{h, w} : new int[]{w, h};
+        } catch (Exception e) {
+            return null;
+        } finally {
+            try {
+                retriever.release();
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    @Override
+    public void build() {
         String id = host.activity().getIntent().getStringExtra("tool_id");
         if ("080".equals(id)) {
             buildExtractAudio();
@@ -66,96 +103,201 @@ public final class VideoTool implements Tool {
     // ------------------------------------------------------------ A08
 
     private void buildVideo() {
-        host.note("压缩会重新编码（较慢，依赖设备编码器）；裁剪只复制片段，不重编码，因此很快且无损。");
+        host.note("纯本机 MediaCodec + OpenGL ES 2.0 离线处理：仅裁剪或改方向时自动走无损快通道，"
+                + "启用帧精确裁剪、多段拼接、裁切、翻转、变速、字幕或压缩时自动重编码并保持音画同步。");
 
         final Uri[] source = {null};
-        final android.widget.TextView info = host.note("尚未选择视频");
+        final long[] sourceDurationMs = {-1L};
+        final int[][] sourceDims = {null};
+        final List<SubtitleParser.Cue>[] subtitleCues = new List[]{Collections.emptyList()};
+        final String[] subtitleName = {null};
+        final List<Uri> mergeSources = new ArrayList<>();
+
+        final TextView info = host.note("尚未选择视频");
         host.button("选择视频", () -> host.pickDocument("video/*", uri -> {
             source[0] = uri;
-            long ms = duration(host.activity(), uri);
-            long size = MediaIo.size(host.activity(), uri);
-            info.setText("已选择：" + MediaIo.displayName(host.activity(), uri)
-                    + (ms > 0 ? "\n时长：" + formatDuration(ms) : "\n（容器未报告时长）")
-                    + (size > 0 ? "，大小：" + cn.xianhua.pocketkit.core.SizeFmt.bytes(size) : ""));
+            sourceDurationMs[0] = -1L;
+            sourceDims[0] = null;
+            info.setText("正在读取视频信息…");
+            host.background(() -> {
+                long ms = duration(host.activity(), uri);
+                long size = MediaIo.size(host.activity(), uri);
+                int[] dims = displayDimensions(host.activity(), uri);
+                String name = MediaIo.displayName(host.activity(), uri);
+                host.post(() -> {
+                    if (uri.equals(source[0])) {
+                        sourceDurationMs[0] = ms;
+                        sourceDims[0] = dims;
+                        info.setText("已选择：" + name
+                                + (ms > 0 ? "\n时长：" + formatDuration(ms) : "\n（容器未报告时长）")
+                                + (dims != null ? "，画面：" + dims[0] + "×" + dims[1] : "")
+                                + (size > 0 ? "，大小：" + cn.xianhua.pocketkit.core.SizeFmt.bytes(size) : ""));
+                        host.show("已选择：" + name);
+                    }
+                });
+            });
         }));
 
-        host.note("—— 裁剪（不重编码，快速无损）——");
-        final EditText startAt = host.field("起始时间（mm:ss，留空表示开头）", "例如 00:30");
-        final EditText endAt = host.field("结束时间（mm:ss，留空表示结尾）", "例如 01:15");
-        host.button("裁剪并保存", () -> {
-            Uri uri = source[0];
-            if (uri == null) {
-                host.show("未完成：请先选择一个视频。");
-                return;
-            }
-            long total = duration(host.activity(), uri);
-            long startMs;
-            long endMs;
-            try {
-                startMs = parseTime(startAt.getText().toString(), 0);
-                endMs = parseTime(endAt.getText().toString(), total > 0 ? total : Long.MAX_VALUE);
-            } catch (IllegalArgumentException ex) {
-                host.show("未完成：" + ex.getMessage());
-                return;
-            }
-            if (total > 0 && endMs > total) {
-                endMs = total;
-            }
-            if (endMs <= startMs) {
-                host.show("未完成：结束时间必须晚于起始时间。当前解析为 "
-                        + formatDuration(startMs) + " 到 " + formatDuration(endMs) + "。");
-                return;
-            }
-            final long from = startMs;
-            final long to = endMs;
-            run("裁剪", () -> trim(uri, from, to));
-        });
+        host.note("—— 时间裁剪 / 多段分割 ——");
+        final EditText startAt = host.field("起始时间（mm:ss，留空表示开头）", "例如 00:10");
+        final EditText endAt = host.field("结束时间（mm:ss，留空表示结尾）", "例如 00:45");
+        final EditText splitRanges = host.field(
+                "多段分割拼接（可选，逗号分隔，如 00:00-00:10, 00:20-00:35）",
+                "留空则使用上方起止时间");
+        final CheckBox frameAccurate = host.checkbox("帧精确裁剪（强制重编码，关闭则优先快速无损）", false);
 
-        host.note("—— 压缩（重新编码）——");
+        host.note("—— 画面变换 / 变速 / 压缩 ——");
+        final Spinner cropPreset = host.select("画面裁切", "不裁切", "16:9 横屏", "9:16 竖屏", "1:1 正方形", "4:3");
+        final Spinner rotateSpinner = host.select("顺时针旋转", "0°（保持）", "90°", "180°", "270°");
+        final CheckBox flipH = host.checkbox("水平翻转", false);
+        final CheckBox flipV = host.checkbox("垂直翻转", false);
+        final Spinner speedSpinner = host.select("播放倍速（音画同步）", "1.0x 原速", "0.5x 慢放", "0.75x", "1.25x", "1.5x", "2.0x 倍速");
         final Spinner resolution = host.select("输出分辨率", "保持原始", "1080p", "720p", "480p");
-        final Spinner bitrate = host.select("码率", "自动（按分辨率）", "1 Mbps（最小）", "2 Mbps", "4 Mbps", "8 Mbps");
-        final EditText compressStart = host.field("只压缩片段：起始（mm:ss，留空=全部）", "例如 00:10");
-        final EditText compressEnd = host.field("只压缩片段：结束（mm:ss，留空=全部）", "例如 00:40");
-        host.button("压缩并保存", () -> {
+        final Spinner bitrate = host.select("视频码率", "自动（按分辨率）", "1 Mbps（最小）", "2 Mbps", "4 Mbps", "8 Mbps");
+
+        host.note("—— 字幕烧录（SRT / WebVTT）——");
+        final TextView subInfo = host.note("未加载字幕");
+        host.button("选择 SRT / VTT 字幕", () -> host.pickDocument("*/*", uri -> host.background(() -> {
+            List<SubtitleParser.Cue> parsed;
+            try (InputStream in = MediaIo.openInput(host.activity(), uri)) {
+                parsed = SubtitleParser.parse(in);
+            }
+            if (parsed.isEmpty()) {
+                throw new IOException("未能从该文件中解析出有效 SRT/VTT 字幕条目。");
+            }
+            String name = MediaIo.displayName(host.activity(), uri);
+            host.post(() -> {
+                subtitleCues[0] = parsed;
+                subtitleName[0] = name;
+                subInfo.setText("已加载字幕：" + name + "（共 " + parsed.size() + " 条）");
+                host.show("已加载字幕 " + name + "（" + parsed.size() + " 条）。");
+            });
+        })));
+        host.button("清除已选字幕", () -> {
+            subtitleCues[0] = Collections.emptyList();
+            subtitleName[0] = null;
+            subInfo.setText("未加载字幕");
+        });
+
+        host.button("开始处理并保存", () -> {
             Uri uri = source[0];
             if (uri == null) {
                 host.show("未完成：请先选择一个视频。");
                 return;
             }
-            long total = duration(host.activity(), uri);
-            long startMs;
-            long endMs;
-            try {
-                startMs = parseTime(compressStart.getText().toString(), 0);
-                endMs = parseTime(compressEnd.getText().toString(), total > 0 ? total : Long.MAX_VALUE);
-            } catch (IllegalArgumentException ex) {
-                host.show("未完成：" + ex.getMessage());
-                return;
+            long total = sourceDurationMs[0];
+            VideoEditSpec.Builder builder = new VideoEditSpec.Builder();
+
+            String rangesText = splitRanges.getText().toString().trim();
+            if (!rangesText.isEmpty()) {
+                try {
+                    List<long[]> ranges = parseSegmentRanges(rangesText, total);
+                    for (long[] r : ranges) {
+                        builder.addSegment(uri, r[0], r[1]);
+                    }
+                } catch (IllegalArgumentException ex) {
+                    host.show("未完成：" + ex.getMessage());
+                    return;
+                }
+            } else {
+                long startMs;
+                long endMs;
+                try {
+                    startMs = parseTime(startAt.getText().toString(), 0);
+                    endMs = parseTime(endAt.getText().toString(), total > 0 ? total : Long.MAX_VALUE);
+                } catch (IllegalArgumentException ex) {
+                    host.show("未完成：" + ex.getMessage());
+                    return;
+                }
+                if (total > 0 && endMs > total) {
+                    endMs = total;
+                }
+                if (endMs <= startMs) {
+                    host.show("未完成：结束时间必须晚于起始时间。当前解析为 "
+                            + formatDuration(startMs) + " 到 " + formatDuration(endMs) + "。");
+                    return;
+                }
+                builder.addSegment(uri, startMs, endMs);
             }
-            if (total > 0 && endMs > total) {
-                endMs = total;
-            }
-            if (endMs <= startMs) {
-                host.show("未完成：结束时间必须晚于起始时间。");
-                return;
-            }
-            final int resIndex = resolution.getSelectedItemPosition();
-            final int brIndex = bitrate.getSelectedItemPosition();
-            final long from = startMs;
-            final long to = endMs;
-            run("压缩", () -> compress(uri, resIndex, brIndex, from, to));
+
+            int rotIdx = rotateSpinner.getSelectedItemPosition();
+            int userRot = rotIdx >= 0 && rotIdx < ROTATION_CHOICES.length ? ROTATION_CHOICES[rotIdx] : 0;
+            int speedIdx = speedSpinner.getSelectedItemPosition();
+            float speed = speedIdx >= 0 && speedIdx < SPEED_CHOICES.length ? SPEED_CHOICES[speedIdx] : 1.0f;
+
+            VideoEditSpec.CropRect crop = resolveCropPreset(
+                    sourceDims[0], userRot, cropPreset.getSelectedItemPosition());
+
+            VideoEditSpec spec = builder
+                    .crop(crop)
+                    .rotationDegrees(userRot)
+                    .flipHorizontal(flipH.isChecked())
+                    .flipVertical(flipV.isChecked())
+                    .speed(speed)
+                    .resolutionIndex(resolution.getSelectedItemPosition())
+                    .bitrateIndex(bitrate.getSelectedItemPosition())
+                    .subtitles(subtitleCues[0])
+                    .forceReencode(frameAccurate.isChecked())
+                    .build();
+
+            run("视频处理", (cancel, progress) -> processEdit(spec, cancel, progress));
         });
 
-        host.note("说明：压缩需要解码再编码，一个几分钟的视频可能要等同等时长；"
-                + "期间可以按「取消当前任务」停止，已写出的临时文件会被丢弃。"
-                + "音轨原样复制、不重编码，因此音频不会二次损失。"
-                + "部分设备不支持所选分辨率，此时会明确报出编码器错误。");
+        host.note("—— 多视频合并（按选择顺序拼接）——");
+        final TextView mergeInfo = host.note("尚未选择待合并的视频");
+        host.button("选择多个视频合并", () -> host.pickDocuments("video/*", uris -> {
+            mergeSources.clear();
+            if (uris != null) {
+                mergeSources.addAll(uris);
+            }
+            if (mergeSources.isEmpty()) {
+                mergeInfo.setText("尚未选择待合并的视频");
+            } else {
+                StringBuilder sb = new StringBuilder("已选择 " + mergeSources.size() + " 个视频：");
+                for (int i = 0; i < mergeSources.size(); i++) {
+                    sb.append("\n").append(i + 1).append(". ")
+                            .append(MediaIo.displayName(host.activity(), mergeSources.get(i)));
+                }
+                mergeInfo.setText(sb.toString());
+            }
+        }));
+        host.button("合并视频并保存", () -> {
+            if (mergeSources.size() < 2) {
+                host.show("未完成：请至少选择 2 个视频进行合并。");
+                return;
+            }
+            List<Uri> snapshot = new ArrayList<>(mergeSources);
+            int speedIdx = speedSpinner.getSelectedItemPosition();
+            float speed = speedIdx >= 0 && speedIdx < SPEED_CHOICES.length ? SPEED_CHOICES[speedIdx] : 1.0f;
+            int resIdx = resolution.getSelectedItemPosition();
+            int brIdx = bitrate.getSelectedItemPosition();
+            List<SubtitleParser.Cue> subs = subtitleCues[0];
+            run("合并视频", (cancel, progress) -> {
+                VideoEditSpec.Builder builder = new VideoEditSpec.Builder();
+                for (Uri u : snapshot) {
+                    cancel.check();
+                    long dur = duration(host.activity(), u);
+                    builder.addSegment(u, 0L, dur > 0 ? dur : Long.MAX_VALUE);
+                }
+                VideoEditSpec spec = builder
+                        .speed(speed)
+                        .resolutionIndex(resIdx)
+                        .bitrateIndex(brIdx)
+                        .subtitles(subs)
+                        .forceReencode(true)
+                        .build();
+                return processEdit(spec, cancel, progress);
+            });
+        });
+
+        host.note("说明：直接通过系统 SAF 读取源文件，不复制临时缓存，支持超过 512 MB 的大视频。"
+                + "处理期间随时可点「取消当前任务」，会立即停止编解码器并清理临时文件。");
     }
 
     // ------------------------------------------------------------ 080
 
     private void buildExtractAudio() {
-        host.note("从视频中提取音轨。不重新编码，直接把原始音频流封装成新文件，因此无损且很快。");
+        host.note("从视频中提取音轨。不重新编码，直接把原始音频流封装成匹配容器的新文件，无损且快速。");
         final Uri[] source = {null};
         host.button("选择视频", () -> host.pickDocument("video/*", uri -> {
             source[0] = uri;
@@ -167,15 +309,15 @@ public final class VideoTool implements Tool {
                 host.show("未完成：请先选择一个视频。");
                 return;
             }
-            run("提取音频", () -> extractAudio(uri));
+            run("提取音频", (cancel, progress) -> extractAudio(uri, cancel, progress));
         });
-        host.note("如果视频里没有音轨，会如实告知。输出格式跟随原始音轨（常见为 AAC/M4A）。");
+        host.note("如果视频里没有音轨，会如实告知。输出格式跟随原始音轨（AAC/M4A、Opus/Ogg、Vorbis/WebM 等）。");
     }
 
     // ------------------------------------------------------------ jobs
 
     private interface Job {
-        Result call() throws Exception;
+        Result call(Cancel cancel, ProgressListener progress) throws Exception;
     }
 
     private static final class Result {
@@ -196,10 +338,24 @@ public final class VideoTool implements Tool {
         final Cancel cancel = new Cancel();
         host.onCancel(cancel::cancel);
         host.setRunning(true);
+        final long[] lastUiUpdateMs = {0L};
+        final int[] lastPercent = {-1};
+        ProgressListener throttledProgress = (fraction, stage) -> {
+            int pct = Math.max(0, Math.min(100, Math.round(fraction * 100f)));
+            long now = SystemClock.uptimeMillis();
+            if (pct != lastPercent[0] && (pct == 100 || now - lastUiUpdateMs[0] >= 120L)) {
+                lastPercent[0] = pct;
+                lastUiUpdateMs[0] = now;
+                String msg = what + "：" + stage + " " + pct + "%";
+                host.post(() -> host.show(msg));
+            }
+        };
+
         host.background(() -> {
             File prepared = null;
             try {
-                Result result = job.call();
+                Result result = job.call(cancel, throttledProgress);
+                cancel.check();
                 prepared = result.file;
                 final File ready = prepared;
                 final String name = result.name;
@@ -209,16 +365,44 @@ public final class VideoTool implements Tool {
                 host.post(() -> {
                     host.setRunning(false);
                     host.show(summary + "\n\n请选择保存位置。");
-                    host.createDocument(name, mime, target -> host.background(() -> {
-                        try {
-                            MediaIo.publish(host.activity(), target, ready);
-                            host.post(() -> host.show(summary + "\n\n已保存：" + name));
-                        } finally {
+                    host.createDocument(name, mime, target -> {
+                        if (target == null) {
                             if (ready.exists()) {
                                 ready.delete();
                             }
+                            return;
                         }
-                    }));
+                        final Cancel saveCancel = new Cancel();
+                        host.onCancel(saveCancel::cancel);
+                        host.setRunning(true);
+                        host.background(() -> {
+                            long totalBytes = Math.max(1L, ready.length());
+                            final long[] lastSaveUiMs = {0L};
+                            try {
+                                MediaIo.publish(host.activity(), target, ready, saveCancel, copied -> {
+                                    long now = SystemClock.uptimeMillis();
+                                    if (now - lastSaveUiMs[0] >= 120L || copied >= totalBytes) {
+                                        lastSaveUiMs[0] = now;
+                                        int pct = (int) Math.min(100L, (copied * 100L) / totalBytes);
+                                        host.post(() -> host.show("正在保存文件：" + pct + "%"));
+                                    }
+                                });
+                                host.post(() -> {
+                                    host.setRunning(false);
+                                    host.show(summary + "\n\n已保存：" + name);
+                                });
+                            } catch (Cancel.Stop stopped) {
+                                host.post(() -> {
+                                    host.setRunning(false);
+                                    host.show("已取消保存。");
+                                });
+                            } finally {
+                                if (ready.exists()) {
+                                    ready.delete();
+                                }
+                            }
+                        });
+                    });
                 });
             } catch (Cancel.Stop stopped) {
                 host.post(() -> {
@@ -238,414 +422,168 @@ public final class VideoTool implements Tool {
         });
     }
 
-    /** Copies the selected span of every track without decoding it. */
-    Result trim(Uri uri, long startMs, long endMs) throws Exception {
-        File out = MediaIo.scratch(host.activity(), ".mp4");
-        MediaExtractor extractor = new MediaExtractor();
-        MediaMuxer muxer = null;
+    /** Executes either the fast lossless remuxer or the EGL/MediaCodec transcoder per spec. */
+    Result processEdit(VideoEditSpec spec, Cancel cancel, ProgressListener progress) throws Exception {
+        Context ctx = host.activity();
+        File out = MediaIo.scratch(ctx, ".mp4");
         try {
-            extractor.setDataSource(host.activity(), uri, null);
-            muxer = new MediaMuxer(out.getAbsolutePath(), MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
-
-            int trackCount = extractor.getTrackCount();
-            int[] sourceTrack = new int[trackCount];
-            int[] targetTrack = new int[trackCount];
-            String mime = null;
-            for (int i = 0; i < trackCount; i++) {
-                MediaFormat format = extractor.getTrackFormat(i);
-                String type = format.getString(MediaFormat.KEY_MIME);
-                try {
-                    targetTrack[i] = muxer.addTrack(format);
-                    sourceTrack[i] = i;
-                } catch (Exception e) {
-                    // A track the muxer cannot carry is skipped rather than failing the whole export.
-                    targetTrack[i] = -1;
-                    sourceTrack[i] = -1;
+            Uri firstUri = spec.segments.get(0).uri;
+            String baseName = MediaIo.displayName(ctx, firstUri);
+            if (spec.canUseLosslessFastPath()) {
+                VideoEditSpec.ClipSegment seg = spec.segments.get(0);
+                LosslessRemuxer.trim(ctx, seg.uri, out, seg.startMs, seg.endMs,
+                        spec.rotationDegrees, cancel, progress);
+                String name = ImageCompressTool.suggestName(baseName, "trimmed.mp4");
+                return new Result(out, name, "video/mp4",
+                        "无损处理完成：" + formatDuration(seg.startMs) + " – " + formatDuration(seg.endMs)
+                                + (spec.rotationDegrees != 0 ? "，附加旋转 " + spec.rotationDegrees + "°" : "")
+                                + "\n文件大小 " + cn.xianhua.pocketkit.core.SizeFmt.bytes(out.length()));
+            } else {
+                VideoTranscoder.TranscodeResult r = VideoTranscoder.transcode(
+                        ctx, spec, out, cancel, progress);
+                String suffix = spec.segments.size() > 1 ? "merged.mp4" : "edited.mp4";
+                String name = ImageCompressTool.suggestName(baseName, suffix);
+                StringBuilder summary = new StringBuilder();
+                summary.append("导出完成：").append(r.srcWidth).append("×").append(r.srcHeight)
+                        .append(" → ").append(r.outWidth).append("×").append(r.outHeight)
+                        .append("，码率 ").append(String.format(Locale.US, "%.1f", r.videoBitrate / 1_000_000.0))
+                        .append(" Mbps");
+                if (spec.segments.size() > 1) {
+                    summary.append("\n片段数：").append(spec.segments.size());
                 }
-                if (type != null && type.startsWith("video/")) {
-                    mime = type;
+                if (Math.abs(spec.speed - 1.0f) >= 1e-3f) {
+                    summary.append("，倍速：").append(spec.speed).append("x");
                 }
-            }
-            if (mime == null) {
-                throw new IOException("这个文件里没有视频轨道。若要提取音频，请用「视频提取音频」。");
-            }
-            muxer.start();
-
-            long startUs = startMs * 1000;
-            long endUs = endMs >= Long.MAX_VALUE / 2000 ? Long.MAX_VALUE : endMs * 1000;
-            MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
-            byte[] buffer = new byte[1024 * 1024];
-            long written = 0;
-            for (int i = 0; i < trackCount; i++) {
-                int src = sourceTrack[i];
-                int dst = targetTrack[i];
-                if (src < 0 || dst < 0) {
-                    continue;
+                if (!spec.subtitles.isEmpty()) {
+                    summary.append("，已烧录字幕（").append(spec.subtitles.size()).append(" 条）");
                 }
-                extractor.selectTrack(src);
-                extractor.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
-                while (true) {
-                    long sampleTime = extractor.getSampleTime();
-                    if (sampleTime < 0 || sampleTime > endUs) {
-                        break;
-                    }
-                    int size = extractor.readSampleData(ByteBuffer.wrap(buffer), 0);
-                    if (size < 0) {
-                        break;
-                    }
-                    // Trim starts at a keyframe, so the first frames may be slightly before the
-                    // requested time. Rebasing to the requested start keeps the output duration right
-                    // and is what a lossless cut can honestly offer.
-                    info.offset = 0;
-                    info.size = size;
-                    info.presentationTimeUs = Math.max(0, sampleTime - startUs);
-                    // Extractor flags are not codec flags (see SampleFlags): encrypted and partial
-                    // samples are refused here instead of being written with a colliding bit set.
-                    info.flags = SampleFlags.forMuxer(extractor.getSampleFlags());
-                    muxer.writeSampleData(dst, ByteBuffer.wrap(buffer), info);
-                    written += size;
-                    extractor.advance();
-                }
-                extractor.unselectTrack(src);
+                summary.append("\n文件大小 ").append(cn.xianhua.pocketkit.core.SizeFmt.bytes(out.length()))
+                        .append(r.hasAudio ? "，音轨已同步重编码（AAC）。" : "，原视频无音轨。");
+                return new Result(out, name, "video/mp4", summary.toString());
             }
-            muxer.stop();
-            if (written == 0) {
-                throw new IOException("所选时间段内没有可复制的画面，请检查起止时间");
+        } catch (Exception ex) {
+            if (out.exists()) {
+                out.delete();
             }
-            String name = ImageCompressTool.suggestName(
-                    MediaIo.displayName(host.activity(), uri), "trimmed.mp4");
-            return new Result(out, name, "video/mp4",
-                    "裁剪完成（无重编码）：" + formatDuration(startMs) + " – " + formatDuration(endMs)
-                            + "\n文件大小 " + cn.xianhua.pocketkit.core.SizeFmt.bytes(out.length())
-                            + "。起点会对齐到最近的关键帧，因此实际开头可能比设定值稍早一点。");
-        } finally {
-            extractor.release();
-            if (muxer != null) {
-                try {
-                    muxer.release();
-                } catch (Exception ignored) {
-                    // Already stopped or failed; nothing left to release safely.
-                }
-            }
+            throw ex;
         }
     }
 
-    Result extractAudio(Uri uri) throws Exception {
-        File out = MediaIo.scratch(host.activity(), ".m4a");
+    /** Convenience method for lossless trim with cooperative cancellation and progress. */
+    Result trim(Uri uri, long startMs, long endMs, Cancel cancel, ProgressListener progress) throws Exception {
+        VideoEditSpec spec = new VideoEditSpec.Builder()
+                .addSegment(uri, startMs, endMs)
+                .build();
+        return processEdit(spec, cancel, progress);
+    }
+
+    /** Convenience method for re-encoding compression with cooperative cancellation and progress. */
+    Result compress(Uri uri, int resolutionIndex, int bitrateIndex, long startMs, long endMs,
+                    Cancel cancel, ProgressListener progress) throws Exception {
+        VideoEditSpec spec = new VideoEditSpec.Builder()
+                .addSegment(uri, startMs, endMs)
+                .resolutionIndex(resolutionIndex)
+                .bitrateIndex(bitrateIndex)
+                .forceReencode(true)
+                .build();
+        return processEdit(spec, cancel, progress);
+    }
+
+    Result extractAudio(Uri uri, Cancel cancel, ProgressListener progress) throws Exception {
+        File out = MediaIo.scratch(host.activity(), ".audio");
         try {
-            String mime = remuxAudio(host.activity(), uri, out);
-            String name = ImageCompressTool.suggestName(MediaIo.displayName(host.activity(), uri), "audio" + extensionFor(mime));
-            return new Result(out, name, mimeFor(mime), "提取完成（无重编码）：音轨格式 " + mime
-                    + "\n文件大小 " + cn.xianhua.pocketkit.core.SizeFmt.bytes(out.length()));
+            String mime = remuxAudio(host.activity(), uri, out, cancel, progress);
+            String name = ImageCompressTool.suggestName(
+                    MediaIo.displayName(host.activity(), uri), "audio" + extensionFor(mime));
+            return new Result(out, name, mimeFor(mime),
+                    "提取完成（无重编码）：音轨格式 " + mime
+                            + "\n文件大小 " + cn.xianhua.pocketkit.core.SizeFmt.bytes(out.length()));
         } catch (Exception e) {
-            out.delete();
+            if (out.exists()) {
+                out.delete();
+            }
             throw e;
         }
     }
 
+    /**
+     * Backward-compatible entry point used by {@code LinkExtractActivity}.
+     */
     public static String remuxAudio(Context context, Uri uri, File out) throws Exception {
-        MediaExtractor extractor = new MediaExtractor();
-        MediaMuxer muxer = null;
-        try {
-            extractor.setDataSource(context, uri, null);
-            int audioTrack = -1;
-            MediaFormat audioFormat = null;
-            for (int i = 0; i < extractor.getTrackCount(); i++) {
-                MediaFormat format = extractor.getTrackFormat(i);
-                String type = format.getString(MediaFormat.KEY_MIME);
-                if (type != null && type.startsWith("audio/")) {
-                    audioTrack = i;
-                    audioFormat = format;
-                    break;
-                }
-            }
-            if (audioTrack < 0) {
-                throw new IOException("这个视频没有音轨，无法提取音频。");
-            }
-            muxer = new MediaMuxer(out.getAbsolutePath(), MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
-            int dst = muxer.addTrack(audioFormat);
-            extractor.selectTrack(audioTrack);
-            muxer.start();
-            MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
-            ByteBuffer buffer = ByteBuffer.allocate(512 * 1024);
-            long written = 0;
-            while (true) {
-                int size = extractor.readSampleData(buffer, 0);
-                if (size < 0) {
-                    break;
-                }
-                info.offset = 0;
-                info.size = size;
-                info.presentationTimeUs = extractor.getSampleTime();
-                info.flags = SampleFlags.forMuxer(extractor.getSampleFlags());
-                muxer.writeSampleData(dst, buffer, info);
-                written += size;
-                extractor.advance();
-            }
-            muxer.stop();
-            if (written == 0) {
-                throw new IOException("这个视频的音轨没有可复制的数据");
-            }
-            return audioFormat.getString(MediaFormat.KEY_MIME);
-        } finally {
-            extractor.release();
-            if (muxer != null) {
-                try {
-                    muxer.release();
-                } catch (Exception ignored) {
-                    // Nothing to release safely after a failure.
-                }
-            }
-        }
+        return remuxAudio(context, uri, out, new Cancel(), ProgressListener.NONE);
+    }
+
+    public static String remuxAudio(Context context, Uri uri, File out,
+                                    Cancel cancel, ProgressListener progress) throws Exception {
+        return LosslessRemuxer.extractAudio(context, uri, out, cancel, progress);
     }
 
     public static String extensionFor(String mime) {
-        if (mime == null) {
-            return ".m4a";
-        }
-        if (mime.contains("aac") || mime.contains("mp4a")) {
-            return ".m4a";
-        }
-        if (mime.contains("mpeg")) {
-            return ".mp3";
-        }
-        if (mime.contains("opus")) {
-            return ".opus";
-        }
-        if (mime.contains("vorbis")) {
-            return ".ogg";
-        }
-        return ".m4a";
+        return ContainerFormat.extensionForAudio(mime, Build.VERSION.SDK_INT);
     }
 
     public static String mimeFor(String trackMime) {
-        String ext = extensionFor(trackMime);
-        switch (ext) {
-            case ".mp3": return "audio/mpeg";
-            case ".opus": return "audio/opus";
-            case ".ogg": return "audio/ogg";
-            default: return "audio/mp4";
-        }
+        return ContainerFormat.mimeForAudio(trackMime, Build.VERSION.SDK_INT);
     }
 
-    /**
-     * Re-encodes the span into H.264/AAC.
-     *
-     * <p>The loop is the standard synchronous codec pattern: feed an input buffer, drain every
-     * output buffer, and stop once the presentation timestamp passes the requested end. Progress is
-     * derived from the presentation time, which is the only reliable signal the codec gives.
-     */
-    Result compress(Uri uri, int resolutionIndex, int bitrateIndex, long startMs, long endMs)
-            throws Exception {
-        Context ctx = host.activity();
-        MediaExtractor extractor = new MediaExtractor();
-        MediaMuxer muxer = null;
-        MediaCodec decoder = null;
-        MediaCodec encoder = null;
-        File out = MediaIo.scratch(ctx, ".mp4");
-        try {
-            extractor.setDataSource(ctx, uri, null);
-            int videoTrack = -1;
-            MediaFormat videoFormat = null;
-            int audioTrack = -1;
-            MediaFormat audioFormat = null;
-            for (int i = 0; i < extractor.getTrackCount(); i++) {
-                MediaFormat format = extractor.getTrackFormat(i);
-                String type = format.getString(MediaFormat.KEY_MIME);
-                if (type == null) {
-                    continue;
-                }
-                if (videoTrack < 0 && type.startsWith("video/")) {
-                    videoTrack = i;
-                    videoFormat = format;
-                } else if (audioTrack < 0 && type.startsWith("audio/")) {
-                    audioTrack = i;
-                    audioFormat = format;
-                }
-            }
-            if (videoTrack < 0) {
-                throw new IOException("这个文件没有视频轨道。");
-            }
-            int srcW = videoFormat.getInteger(MediaFormat.KEY_WIDTH);
-            int srcH = videoFormat.getInteger(MediaFormat.KEY_HEIGHT);
-            int rotation = 0;
-            if (videoFormat.containsKey(MediaFormat.KEY_ROTATION)) {
-                rotation = videoFormat.getInteger(MediaFormat.KEY_ROTATION);
-            }
-            int[] size = targetSize(srcW, srcH, resolutionIndex);
-            int outW = size[0];
-            int outH = size[1];
-            int bitrate = targetBitrate(outW, outH, bitrateIndex);
-
-            String mime = videoFormat.getString(MediaFormat.KEY_MIME);
-            decoder = MediaCodec.createDecoderByType(mime);
-            decoder.configure(videoFormat, null, null, 0);
-            decoder.start();
-
-            MediaFormat encodeFormat = MediaFormat.createVideoFormat("video/avc", outW, outH);
-            encodeFormat.setInteger(MediaFormat.KEY_COLOR_FORMAT,
-                    MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
-            encodeFormat.setInteger(MediaFormat.KEY_BIT_RATE, bitrate);
-            encodeFormat.setInteger(MediaFormat.KEY_FRAME_RATE, frameRate(videoFormat));
-            encodeFormat.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
-            encoder = MediaCodec.createEncoderByType("video/avc");
-            // configure() must come first: createInputSurface() is only legal on a configured encoder.
-            encoder.configure(encodeFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
-            // Surface input: the decoder renders straight into the encoder, so frames never travel
-            // through app memory and a 1080p video does not allocate a single Bitmap.
-            android.view.Surface surface = encoder.createInputSurface();
-            encoder.start();
-            // The decoder writes into the encoder's input surface.
-            decoder.setOutputSurface(surface);
-
-            muxer = new MediaMuxer(out.getAbsolutePath(), MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
-            // The video track is registered lazily from the encoder's real output format: the
-            // requested format carries no SPS/PPS, so an eagerly added track yields a broken file.
-            int[] outTrack = {-1};
-            // The audio track is copied, not re-encoded: re-encoding would cost time and quality
-            // for no size benefit at these bitrates.
-            boolean hasAudio = audioTrack >= 0;
-            int audioOutTrack = hasAudio ? muxer.addTrack(audioFormat) : -1;
-            if (rotation != 0) {
-                muxer.setOrientationHint(rotation);
-            }
-            boolean muxerStarted = false;
-
-            extractor.selectTrack(videoTrack);
-            extractor.seekTo(startMs * 1000, MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
-            // An unknown duration leaves endMs at Long.MAX_VALUE; multiplying that by 1000 wraps
-            // negative and would cut every sample away.
-            long endUs = endMs >= Long.MAX_VALUE / 2000 ? Long.MAX_VALUE : endMs * 1000;
-
-            boolean inputDone = false;
-            boolean outputDone = false;
-            MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
-            while (!outputDone) {
-                if (!inputDone) {
-                    int inIndex = decoder.dequeueInputBuffer(10_000);
-                    if (inIndex >= 0) {
-                        ByteBuffer buffer = decoder.getInputBuffer(inIndex);
-                        int sampleSize = extractor.readSampleData(buffer, 0);
-                        long sampleTime = extractor.getSampleTime();
-                        if (sampleSize < 0 || sampleTime > endUs) {
-                            decoder.queueInputBuffer(inIndex, 0, 0, 0,
-                                    MediaCodec.BUFFER_FLAG_END_OF_STREAM);
-                            inputDone = true;
-                        } else {
-                            // The decoder does take the extractor's flags, but only after the mapping:
-                            // a partial frame is a real decodable notion here, and it would otherwise
-                            // arrive as END_OF_STREAM and truncate the video.
-                            decoder.queueInputBuffer(inIndex, 0, sampleSize, sampleTime,
-                                    SampleFlags.forDecoderInput(extractor.getSampleFlags()));
-                            extractor.advance();
-                        }
-                    }
-                }
-                int outIndex = decoder.dequeueOutputBuffer(info, 10_000);
-                if (outIndex >= 0) {
-                    // Surface mode reports size == 0 for every frame, so size cannot decide whether
-                    // to render: always hand the frame to the encoder's input surface.
-                    decoder.releaseOutputBuffer(outIndex, true);
-                    if ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
-                        encoder.signalEndOfInputStream();
-                    }
-                }
-                int encIndex = encoder.dequeueOutputBuffer(info, 10_000);
-                if (encIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                    // Register both tracks from the encoder's real format, then start the muxer once.
-                    outTrack[0] = muxer.addTrack(encoder.getOutputFormat());
-                    if (!muxerStarted) {
-                        muxer.start();
-                        muxerStarted = true;
-                    }
-                } else if (encIndex >= 0) {
-                    ByteBuffer encoded = encoder.getOutputBuffer(encIndex);
-                    if (encoded != null && info.size > 0 && muxerStarted
-                            && (info.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
-                        encoded.position(info.offset);
-                        encoded.limit(info.offset + info.size);
-                        muxer.writeSampleData(outTrack[0], encoded, info);
-                    }
-                    encoder.releaseOutputBuffer(encIndex, false);
-                    if ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
-                        outputDone = true;
-                    }
-                }
-            }
-            if (!muxerStarted) {
-                throw new IOException("编码器没有输出视频格式，无法写入文件");
-            }
-
-            // Copy the audio samples for the same span. This runs after the video loop so the two
-            // extractor consumers never interleave on one track selection.
-            boolean audioCopied = false;
-            if (hasAudio) {
-                extractor.unselectTrack(videoTrack);
-                extractor.selectTrack(audioTrack);
-                extractor.seekTo(startMs * 1000, MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
-                MediaCodec.BufferInfo audioInfo = new MediaCodec.BufferInfo();
-                ByteBuffer audioBuffer = ByteBuffer.allocate(256 * 1024);
-                while (true) {
-                    int audioSize = extractor.readSampleData(audioBuffer, 0);
-                    long time = extractor.getSampleTime();
-                    if (audioSize < 0 || time > endUs) {
-                        break;
-                    }
-                    audioInfo.offset = 0;
-                    audioInfo.size = audioSize;
-                    // Rebase to the cut start so audio lines up with the re-encoded video, which also
-                    // begins at zero.
-                    audioInfo.presentationTimeUs = Math.max(0, time - startMs * 1000);
-                    audioInfo.flags = SampleFlags.forMuxer(extractor.getSampleFlags());
-                    muxer.writeSampleData(audioOutTrack, audioBuffer, audioInfo);
-                    audioCopied = true;
-                    extractor.advance();
-                }
-            }
-
-            muxer.stop();
-            if (out.length() == 0) {
-                throw new IOException("编码后没有产生数据，可能是所选分辨率不受设备编码器支持");
-            }
-            String name = ImageCompressTool.suggestName(
-                    MediaIo.displayName(ctx, uri), "compressed.mp4");
-            String audioReport = !hasAudio
-                    ? "原视频没有音轨。"
-                    : audioCopied
-                    ? "音轨已原样复制（" + audioFormat.getString(MediaFormat.KEY_MIME) + "，未重编码）。"
-                    : "原视频有音轨，但所选片段内没有音频采样，输出的这段没有声音。";
-            return new Result(out, name, "video/mp4",
-                    "压缩完成：" + srcW + "×" + srcH + " → " + outW + "×" + outH
-                            + "，视频目标码率 " + (bitrate / 1_000_000) + " Mbps"
-                            + "\n片段 " + formatDuration(startMs) + " – " + formatDuration(endMs)
-                            + "，文件大小 " + cn.xianhua.pocketkit.core.SizeFmt.bytes(out.length())
-                            + "\n" + audioReport);
-        } finally {
-            if (decoder != null) {
-                try {
-                    decoder.stop();
-                } catch (Exception ignored) {
-                    // Already stopped or never started successfully.
-                }
-                decoder.release();
-            }
-            if (encoder != null) {
-                try {
-                    encoder.stop();
-                } catch (Exception ignored) {
-                    // Same as above.
-                }
-                encoder.release();
-            }
-            if (muxer != null) {
-                try {
-                    muxer.release();
-                } catch (Exception ignored) {
-                    // Nothing to release safely after a failure.
-                }
-            }
-            extractor.release();
+    private static VideoEditSpec.CropRect resolveCropPreset(
+            int[] dims, int userRotation, int presetIndex) {
+        if (presetIndex <= 0 || dims == null) {
+            return VideoEditSpec.CropRect.FULL;
         }
+        float aspect;
+        switch (presetIndex) {
+            case 1:
+                aspect = 16f / 9f;
+                break;
+            case 2:
+                aspect = 9f / 16f;
+                break;
+            case 3:
+                aspect = 1f;
+                break;
+            case 4:
+                aspect = 4f / 3f;
+                break;
+            default:
+                return VideoEditSpec.CropRect.FULL;
+        }
+        int w = (userRotation == 90 || userRotation == 270) ? dims[1] : dims[0];
+        int h = (userRotation == 90 || userRotation == 270) ? dims[0] : dims[1];
+        return VideoEditSpec.CropRect.centerAspect(w, h, aspect);
+    }
+
+    /** Parses comma-separated ranges like {@code "00:00-00:10, 00:20-00:35"} into [startMs, endMs] pairs. */
+    public static List<long[]> parseSegmentRanges(String text, long totalDurationMs) {
+        if (text == null || text.trim().isEmpty()) {
+            throw new IllegalArgumentException("片段范围不能为空");
+        }
+        String[] tokens = text.split("[,，;；]");
+        List<long[]> ranges = new ArrayList<>();
+        for (String raw : tokens) {
+            String token = raw.trim();
+            if (token.isEmpty()) {
+                continue;
+            }
+            int dash = token.indexOf('-');
+            if (dash < 0) {
+                throw new IllegalArgumentException("片段「" + token + "」格式应为 起始-结束，例如 00:05-00:15");
+            }
+            long startMs = parseTime(token.substring(0, dash), 0L);
+            long endMs = parseTime(token.substring(dash + 1),
+                    totalDurationMs > 0 ? totalDurationMs : Long.MAX_VALUE);
+            if (totalDurationMs > 0 && endMs > totalDurationMs) {
+                endMs = totalDurationMs;
+            }
+            if (endMs <= startMs) {
+                throw new IllegalArgumentException("片段「" + token + "」结束时间必须晚于起始时间");
+            }
+            ranges.add(new long[]{startMs, endMs});
+        }
+        if (ranges.isEmpty()) {
+            throw new IllegalArgumentException("未解析到有效的时间片段");
+        }
+        return ranges;
     }
 
     /** Target size per preset; "keep original" also snaps to even numbers, which H.264 requires. */
@@ -678,24 +616,8 @@ public final class VideoTool implements Tool {
             case 3: return 4_000_000;
             case 4: return 8_000_000;
             default:
-                // Roughly 0.09 bits per pixel per frame at 30 fps: a quality/size balance that keeps
-                // ordinary footage watchable without the file ballooning.
                 return (int) Math.max(1_000_000L, Math.min(20_000_000L, (long) w * h * 3L));
         }
-    }
-
-    static int frameRate(MediaFormat format) {
-        if (format.containsKey(MediaFormat.KEY_FRAME_RATE)) {
-            try {
-                int fps = format.getInteger(MediaFormat.KEY_FRAME_RATE);
-                if (fps >= 1 && fps <= 120) {
-                    return fps;
-                }
-            } catch (Exception ignored) {
-                // Some encoders report a float here; fall through to the default.
-            }
-        }
-        return 30;
     }
 
     /** Parses "mm:ss" or "hh:mm:ss" or a raw seconds count into milliseconds. */
@@ -729,8 +651,8 @@ public final class VideoTool implements Tool {
         long minutes = (totalSeconds % 3600) / 60;
         long seconds = totalSeconds % 60;
         if (hours > 0) {
-            return String.format(java.util.Locale.US, "%d:%02d:%02d", hours, minutes, seconds);
+            return String.format(Locale.US, "%d:%02d:%02d", hours, minutes, seconds);
         }
-        return String.format(java.util.Locale.US, "%02d:%02d", minutes, seconds);
+        return String.format(Locale.US, "%02d:%02d", minutes, seconds);
     }
 }

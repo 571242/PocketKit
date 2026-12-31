@@ -9,37 +9,44 @@ import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import org.junit.Test;
 
-/** Pure-Java JUnit 4 tests for {@link AndroidAudioIo} WAV serialization and {@link AndroidAudioIo.AudioData}. */
+/** Pure-Java JUnit 4 tests for {@link AndroidAudioIo.ExportFormat} and {@link WavFormat} WAV serialization. */
 public final class AndroidAudioIoTest {
 
-    @Test
-    public void audioDataValidatesSamplesAndComputesSeconds() {
-        AndroidAudioIo.AudioData data = new AndroidAudioIo.AudioData(new float[16000], 16000);
-        assertEquals(1.0, data.seconds(), 1e-9);
-
-        try {
-            new AndroidAudioIo.AudioData(null, 16000);
-            fail("Expected IllegalArgumentException for null samples");
-        } catch (IllegalArgumentException expected) {
-        }
-        try {
-            new AndroidAudioIo.AudioData(new float[0], 16000);
-            fail("Expected IllegalArgumentException for empty samples");
-        } catch (IllegalArgumentException expected) {
-        }
+    private static PcmFrameSource monoSource(float[] samples, int sampleRate) {
+        return new PcmFrameSource() {
+            @Override public int sampleRate() { return sampleRate; }
+            @Override public int channels() { return 1; }
+            @Override public long totalFrames() { return samples.length; }
+            @Override public int readFrames(long startFrame, float[] out, int frameCount) {
+                if (startFrame < 0 || startFrame >= samples.length || frameCount <= 0) return 0;
+                int count = (int) Math.min(frameCount, samples.length - startFrame);
+                System.arraycopy(samples, (int) startFrame, out, 0, count);
+                return count;
+            }
+        };
     }
 
     @Test
-    public void writeWavEmitsValidRiffHeaderAndPcm16Samples() throws Exception {
+    public void exportFormatMetadataMatchesContainerTypes() {
+        assertEquals("audio/mp4", AndroidAudioIo.ExportFormat.M4A.mimeType);
+        assertEquals(".m4a", AndroidAudioIo.ExportFormat.M4A.extension);
+        assertEquals("audio/wav", AndroidAudioIo.ExportFormat.WAV.mimeType);
+        assertEquals(".wav", AndroidAudioIo.ExportFormat.WAV.extension);
+    }
+
+    @Test
+    public void writeStreamingEmitsValidRiffHeaderAndPcm16Samples() throws Exception {
         int sampleRate = 24000;
-        float[] samples = new float[]{0f, 1f, -1f, 0.5f, -0.5f, 1.8f, -2.5f};
-        AndroidAudioIo.AudioData audio = new AndroidAudioIo.AudioData(samples, sampleRate);
+        float[] samples = new float[]{
+                0f, 1f, -1f, 0.5f, -0.5f, 1.8f, -2.5f, Float.NaN, Float.POSITIVE_INFINITY
+        };
         ByteArrayOutputStream baos = new ByteArrayOutputStream();
 
-        AndroidAudioIo.writeWav(baos, audio, () -> false);
+        long written = WavFormat.writeStreaming(baos, monoSource(samples, sampleRate), null, () -> false);
 
         byte[] wav = baos.toByteArray();
         int pcmBytes = samples.length * 2;
+        assertEquals(WavFormat.HEADER_BYTES + pcmBytes, written);
         assertEquals(44 + pcmBytes, wav.length);
 
         ByteBuffer buf = ByteBuffer.wrap(wav).order(ByteOrder.LITTLE_ENDIAN);
@@ -56,7 +63,7 @@ public final class AndroidAudioIoTest {
         assertEquals("data", new String(wav, 36, 4, StandardCharsets.US_ASCII));
         assertEquals(pcmBytes, buf.getInt(40));
 
-        // Verify 16-bit LE PCM samples including clamping on >1 and <-1.
+        // Verify 16-bit LE PCM samples including clamping on >1, <-1, and non-finite -> 0.
         assertEquals((short) 0, buf.getShort(44));
         assertEquals((short) 32767, buf.getShort(46));
         assertEquals((short) -32768, buf.getShort(48));
@@ -64,13 +71,15 @@ public final class AndroidAudioIoTest {
         assertEquals((short) Math.round(-0.5f * 32768f), buf.getShort(52));
         assertEquals((short) 32767, buf.getShort(54));
         assertEquals((short) -32768, buf.getShort(56));
+        assertEquals((short) 0, buf.getShort(58));
+        assertEquals((short) 0, buf.getShort(60));
     }
 
     @Test
-    public void writeWavRespectsCancellationAndNullGuards() {
-        AndroidAudioIo.AudioData audio = new AndroidAudioIo.AudioData(new float[]{0.1f, -0.1f}, 16000);
+    public void writeStreamingRespectsCancellationAndNullGuards() {
+        PcmFrameSource source = monoSource(new float[]{0.1f, -0.1f}, 16000);
         try {
-            AndroidAudioIo.writeWav(new ByteArrayOutputStream(), audio, () -> true);
+            WavFormat.writeStreaming(new ByteArrayOutputStream(), source, null, () -> true);
             fail("Expected CancelledException");
         } catch (VoiceProcessor.CancelledException expected) {
             // Expected.
@@ -79,16 +88,16 @@ public final class AndroidAudioIoTest {
         }
 
         try {
-            AndroidAudioIo.writeWav((java.io.OutputStream) null, audio, () -> false);
-            fail("Expected IllegalStateException for null stream");
-        } catch (IllegalStateException expected) {
+            WavFormat.writeStreaming(null, source, null, () -> false);
+            fail("Expected IllegalArgumentException for null stream");
+        } catch (IllegalArgumentException expected) {
         } catch (Exception other) {
             fail("Unexpected exception: " + other);
         }
 
         try {
-            AndroidAudioIo.writeWav(new ByteArrayOutputStream(), null, () -> false);
-            fail("Expected IllegalArgumentException for null audio");
+            WavFormat.writeStreaming(new ByteArrayOutputStream(), null, null, () -> false);
+            fail("Expected IllegalArgumentException for null source");
         } catch (IllegalArgumentException expected) {
         } catch (Exception other) {
             fail("Unexpected exception: " + other);

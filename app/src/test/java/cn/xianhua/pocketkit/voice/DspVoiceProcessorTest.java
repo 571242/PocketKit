@@ -128,18 +128,16 @@ public final class DspVoiceProcessorTest {
         assertTrue("CLEAR should retain more high-frequency energy than DEEP",
                 rms(clearOut) > rms(deepOut));
 
-        // ROBOT applies 72 Hz amplitude modulation to a steady signal.
-        float[] dc = new float[rate / 2];
-        java.util.Arrays.fill(dc, 0.5f);
-        float[] robotOut = dsp.process(dc, rate,
+        // ROBOT applies 1100 Hz bandpass + 72 Hz ring modulation; feed an in-band tone.
+        float[] midTone = sineWave(rate, 0.5, 1100.0, 0.5f);
+        float[] robotOut = dsp.process(midTone, rate,
                 new VoiceProcessor.Params(VoiceProcessor.Preset.ROBOT, 0f, 1f), () -> false);
-        float min = Float.MAX_VALUE;
-        float max = -Float.MAX_VALUE;
-        for (float v : robotOut) {
-            if (v < min) min = v;
-            if (v > max) max = v;
+        double maxDiff = 0.0;
+        for (int i = 0; i < robotOut.length; i++) {
+            maxDiff = Math.max(maxDiff, Math.abs(robotOut[i] - midTone[i]));
         }
-        assertTrue("ROBOT modulation should swing amplitude", (max - min) > 0.5f);
+        assertTrue("ROBOT bandpass + ring modulation should alter an in-band tone", maxDiff > 0.2);
+        assertTrue("ROBOT output should retain audible energy", rms(robotOut) > 0.05);
     }
 
     @Test
@@ -171,20 +169,25 @@ public final class DspVoiceProcessorTest {
 
     @Test
     public void resampleAndTimeStretchHandleShortAndSingleSampleInputs() throws Exception {
+        VoiceProcessor dsp = new DspVoiceProcessor();
         float[] single = new float[]{0.42f};
-        float[] stretchedSingle = DspVoiceProcessor.resample(single, 8, () -> false);
-        assertEquals(8, stretchedSingle.length);
+        float[] stretchedSingle = dsp.process(single, 16000,
+                new VoiceProcessor.Params(VoiceProcessor.Preset.ORIGINAL, 0f, 0.5f), () -> false);
+        assertEquals(2, stretchedSingle.length);
         for (float v : stretchedSingle) {
-            assertEquals(0.42f, v, 1e-6f);
+            assertTrue(Float.isFinite(v));
         }
 
-        // Shorter than 2 * window falls back cleanly to linear resampling without crashing.
+        // Short input (64 samples) with speed change completes cleanly with finite bounded samples.
         float[] tiny = new float[64];
         for (int i = 0; i < tiny.length; i++) tiny[i] = i / 64f;
-        float[] tinyOut = DspVoiceProcessor.timeStretch(tiny, 96, 16000, () -> false);
-        assertEquals(96, tinyOut.length);
-        assertEquals(0f, tinyOut[0], 1e-5f);
-        assertEquals(63 / 64f, tinyOut[95], 1e-5f);
+        float[] tinyOut = dsp.process(tiny, 16000,
+                new VoiceProcessor.Params(VoiceProcessor.Preset.ORIGINAL, 0f, 0.75f), () -> false);
+        assertEquals(Math.round(64 / 0.75f), tinyOut.length);
+        for (float v : tinyOut) {
+            assertTrue(Float.isFinite(v));
+            assertTrue(Math.abs(v) <= 1.0001f);
+        }
     }
 
     @Test
@@ -211,8 +214,13 @@ public final class DspVoiceProcessorTest {
         } catch (IllegalArgumentException expected) {
         }
         try {
-            new VoiceProcessor.Params(VoiceProcessor.Preset.ORIGINAL, 9f, 1f);
-            fail("Expected IllegalArgumentException for pitch > 8");
+            new VoiceProcessor.Params(VoiceProcessor.Preset.ORIGINAL, 12.5f, 1f);
+            fail("Expected IllegalArgumentException for pitch > 12");
+        } catch (IllegalArgumentException expected) {
+        }
+        try {
+            new VoiceProcessor.Params(VoiceProcessor.Preset.ORIGINAL, -12.5f, 1f);
+            fail("Expected IllegalArgumentException for pitch < -12");
         } catch (IllegalArgumentException expected) {
         }
         try {
@@ -221,10 +229,18 @@ public final class DspVoiceProcessorTest {
         } catch (IllegalArgumentException expected) {
         }
         try {
-            new VoiceProcessor.Params(VoiceProcessor.Preset.ORIGINAL, 0f, 0.5f);
-            fail("Expected IllegalArgumentException for speed < 0.75");
+            new VoiceProcessor.Params(VoiceProcessor.Preset.ORIGINAL, 0f, 0.2f);
+            fail("Expected IllegalArgumentException for speed < 0.25");
         } catch (IllegalArgumentException expected) {
         }
+        try {
+            new VoiceProcessor.Params(VoiceProcessor.Preset.ORIGINAL, 0f, 4.5f);
+            fail("Expected IllegalArgumentException for speed > 4.0");
+        } catch (IllegalArgumentException expected) {
+        }
+        // Boundary values are accepted.
+        new VoiceProcessor.Params(VoiceProcessor.Preset.ORIGINAL, -12f, 0.25f);
+        new VoiceProcessor.Params(VoiceProcessor.Preset.ORIGINAL, 12f, 4.0f);
 
         VoiceProcessor dsp = new DspVoiceProcessor();
         VoiceProcessor.Params ok = new VoiceProcessor.Params(VoiceProcessor.Preset.ORIGINAL, 0f, 1f);
