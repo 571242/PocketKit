@@ -121,28 +121,61 @@ public final class VaultStore {
     }
 
     /**
-     * Saves an updated vault document atomically with a monotonic revision increment
-     * and a fresh 12-byte nonce. Reuses the existing vault salt if present, or generates
-     * a fresh 32-byte salt if creating the file for the first time.
+     * Saves an updated vault document atomically with a monotonic revision increment,
+     * a fresh per-save 32-byte random salt, and a fresh 12-byte nonce.
      */
     public synchronized VaultDocument save(VaultDocument document, char[] masterPassword) throws VaultException {
         Objects.requireNonNull(document, "document");
-        byte[] salt = null;
+        byte[] salt = Pkv1Envelope.generateSalt();
         long baseRevision = document.getRevision();
         try {
-            if (backend.exists()) {
-                byte[] existingRaw = readLocalEnvelope();
-                Pkv1Header existingHeader = Pkv1Envelope.inspectHeader(existingRaw);
-                salt = existingHeader.getSalt();
-            } else {
-                salt = Pkv1Envelope.generateSalt();
-            }
             VaultDocument nextDoc = document.withRevision(baseRevision + 1L, System.currentTimeMillis());
             persistEncrypted(nextDoc, masterPassword, salt);
             return nextDoc;
         } finally {
             VaultKeyDerivation.wipe(salt);
         }
+    }
+
+    /**
+     * Persists a pre-merged vault document atomically with a fresh 32-byte salt and
+     * fresh 12-byte nonce without altering its revision, returning the encrypted {@code PKV1} bytes.
+     */
+    synchronized byte[] persistAndReturnEnvelope(VaultDocument document, char[] masterPassword) throws VaultException {
+        Objects.requireNonNull(document, "document");
+        byte[] salt = Pkv1Envelope.generateSalt();
+        byte[] jsonBytes = null;
+        try {
+            jsonBytes = document.toJsonBytes();
+            byte[] envelope = Pkv1Envelope.encrypt(
+                    jsonBytes,
+                    masterPassword,
+                    salt,
+                    compressPayload,
+                    memoryKiB,
+                    iterations,
+                    parallelism);
+            backend.write(envelope);
+            return envelope;
+        } catch (VaultException ex) {
+            throw ex;
+        } catch (IOException ex) {
+            throw new VaultException(VaultException.ErrorCode.IO_ERROR, "Failed to persist vault atomically");
+        } finally {
+            VaultKeyDerivation.wipe(salt);
+            VaultKeyDerivation.wipe(jsonBytes);
+        }
+    }
+
+    /**
+     * Reads raw encrypted {@code PKV1} envelope bytes from the local store without decrypting,
+     * or returns {@code null} if the local vault does not exist yet.
+     */
+    public synchronized byte[] readEncryptedBytesOrNull() throws VaultException {
+        if (!backend.exists()) {
+            return null;
+        }
+        return readLocalEnvelope();
     }
 
     /**
@@ -245,6 +278,43 @@ public final class VaultStore {
         Objects.requireNonNull(in, "in");
         byte[] backupBytes = readBoundedStream(in, Pkv1Envelope.MAX_ENVELOPE_BYTES);
         return importBackupBytes(backupBytes, masterPassword);
+    }
+
+    /**
+     * Validates, decrypts, and deterministically merges an encrypted {@code PKV1} backup
+     * into the local vault (or imports directly if no local vault exists yet).
+     */
+    public synchronized VaultDocument importAndMergeBackupBytes(
+            byte[] backupBytes,
+            char[] masterPassword) throws VaultException {
+        Pkv1Envelope.inspectHeader(backupBytes);
+        byte[] plaintext = null;
+        byte[] freshSalt = null;
+        try {
+            plaintext = Pkv1Envelope.decrypt(backupBytes, masterPassword);
+            VaultDocument imported = VaultDocument.fromJsonBytes(plaintext);
+            VaultDocument target;
+            if (backend.exists()) {
+                VaultDocument local = unlock(masterPassword);
+                target = VaultMerger.merge(local, imported);
+            } else {
+                target = imported;
+            }
+            freshSalt = Pkv1Envelope.generateSalt();
+            persistEncrypted(target, masterPassword, freshSalt);
+            return target;
+        } finally {
+            VaultKeyDerivation.wipe(plaintext);
+            VaultKeyDerivation.wipe(freshSalt);
+        }
+    }
+
+    public synchronized VaultDocument importAndMergeBackup(
+            InputStream in,
+            char[] masterPassword) throws VaultException {
+        Objects.requireNonNull(in, "in");
+        byte[] backupBytes = readBoundedStream(in, Pkv1Envelope.MAX_ENVELOPE_BYTES);
+        return importAndMergeBackupBytes(backupBytes, masterPassword);
     }
 
     public synchronized VaultDocument importBackup(

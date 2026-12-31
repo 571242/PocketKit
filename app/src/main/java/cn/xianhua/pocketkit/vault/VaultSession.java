@@ -1,146 +1,119 @@
 package cn.xianhua.pocketkit.vault;
 
-import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.LinkedHashSet;
-import java.util.List;
-import java.util.Locale;
-import java.util.Set;
+import java.util.Objects;
 
 /**
- * In-memory unlocked vault session shared across {@code VaultActivity} tabs and catalog shortcuts,
- * plus pure-Java filtering and category/tag indexing helpers.
+ * Lockable in-memory session for an unlocked {@code PKV1} vault.
  *
- * <p>Calling {@link #lock()} wipes the held master password {@code char[]} and clears the
- * decrypted {@link VaultDocument} reference immediately.
+ * <p>Holds an owned copy of the master password {@code char[]} (master password only; no
+ * recovery keys or secondary key-wrapping layers) and zeroizes it immediately when
+ * {@link #lock()} or {@link #close()} is called.
  */
-public final class VaultSession {
+public final class VaultSession implements AutoCloseable {
 
-    public enum TabMode {
-        ALL,
-        CREDENTIALS,
-        TOTP
-    }
+    private final VaultStore store;
+    private char[] masterPasswordCopy;
+    private VaultDocument currentDocument;
+    private boolean locked;
 
-    private static final VaultSession SHARED = new VaultSession();
-
-    private VaultDocument document;
-    private char[] masterPassword;
-    private long unlockedAtEpochMs;
-
-    public VaultSession() {
-    }
-
-    public static VaultSession shared() {
-        return SHARED;
-    }
-
-    public synchronized boolean isUnlocked() {
-        return document != null && masterPassword != null && masterPassword.length > 0;
-    }
-
-    public synchronized void open(VaultDocument doc, char[] password) {
-        lock();
-        if (doc == null || password == null || password.length == 0) {
-            throw new IllegalArgumentException("Vault document and master password are required");
-        }
-        this.document = doc;
-        this.masterPassword = Arrays.copyOf(password, password.length);
-        this.unlockedAtEpochMs = System.currentTimeMillis();
-    }
-
-    public synchronized void updateDocument(VaultDocument doc) {
-        if (isUnlocked() && doc != null) {
-            this.document = doc;
-        }
-    }
-
-    public synchronized VaultDocument getDocument() {
-        return document;
-    }
-
-    public synchronized long getUnlockedAtEpochMs() {
-        return unlockedAtEpochMs;
+    private VaultSession(VaultStore store, char[] masterPassword, VaultDocument document) {
+        this.store = Objects.requireNonNull(store, "store");
+        this.masterPasswordCopy = Arrays.copyOf(masterPassword, masterPassword.length);
+        this.currentDocument = Objects.requireNonNull(document, "document");
+        this.locked = false;
     }
 
     /**
-     * Returns a defensive copy of the active master password; caller must wipe it after use.
+     * Creates a new vault with {@code masterPassword} and returns an unlocked session.
+     * The caller may wipe its own {@code masterPassword} array immediately after this call returns.
      */
-    public synchronized char[] copyMasterPassword() {
-        if (masterPassword == null) {
-            return null;
-        }
-        return Arrays.copyOf(masterPassword, masterPassword.length);
-    }
-
-    public synchronized void lock() {
-        VaultKeyDerivation.wipe(masterPassword);
-        masterPassword = null;
-        document = null;
-        unlockedAtEpochMs = 0L;
-    }
-
-    /**
-     * Collects all distinct non-empty categories present in the vault entries in stable order.
-     */
-    public static List<String> collectCategories(List<VaultEntry> entries) {
-        Set<String> categories = new LinkedHashSet<>();
-        if (entries != null) {
-            for (VaultEntry entry : entries) {
-                String cat = entry.getCategory();
-                if (cat != null && !cat.trim().isEmpty()) {
-                    categories.add(cat.trim());
-                }
-            }
-        }
-        return new ArrayList<>(categories);
+    public static VaultSession createAndUnlock(
+            VaultStore store,
+            VaultDocument initialDocument,
+            char[] masterPassword) throws VaultException {
+        Objects.requireNonNull(store, "store");
+        Objects.requireNonNull(initialDocument, "initialDocument");
+        validatePassword(masterPassword);
+        VaultDocument created = store.create(initialDocument, masterPassword);
+        return new VaultSession(store, masterPassword, created);
     }
 
     /**
-     * Filters vault entries by tab mode, optional category chip, and instant search query
-     * across issuer/title, account/username, URL, category, tags, and notes.
+     * Unlocks an existing vault using {@code masterPassword} and returns an unlocked session.
+     * The caller may wipe its own {@code masterPassword} array immediately after this call returns.
      */
-    public static List<VaultEntry> filterEntries(
-            List<VaultEntry> entries,
-            TabMode tabMode,
-            String selectedCategory,
-            String rawQuery) {
-        List<VaultEntry> result = new ArrayList<>();
-        if (entries == null || entries.isEmpty()) {
-            return result;
-        }
-        TabMode mode = tabMode == null ? TabMode.ALL : tabMode;
-        String categoryFilter = selectedCategory == null ? "" : selectedCategory.trim();
-        String query = rawQuery == null ? "" : rawQuery.trim().toLowerCase(Locale.ROOT);
+    public static VaultSession unlock(VaultStore store, char[] masterPassword) throws VaultException {
+        Objects.requireNonNull(store, "store");
+        validatePassword(masterPassword);
+        VaultDocument unlocked = store.unlock(masterPassword);
+        return new VaultSession(store, masterPassword, unlocked);
+    }
 
-        for (VaultEntry entry : entries) {
-            if (mode == TabMode.TOTP && entry.getType() != VaultEntry.Type.TOTP) {
-                continue;
-            }
-            if (mode == TabMode.CREDENTIALS && entry.getType() == VaultEntry.Type.TOTP) {
-                continue;
-            }
-            if (!categoryFilter.isEmpty() && !categoryFilter.equals(entry.getCategory().trim())) {
-                continue;
-            }
-            if (!query.isEmpty() && !matchesQuery(entry, query)) {
-                continue;
-            }
-            result.add(entry);
-        }
+    public synchronized boolean isLocked() {
+        return locked;
+    }
+
+    public synchronized VaultDocument getDocument() throws VaultException {
+        ensureUnlocked();
+        return currentDocument;
+    }
+
+    public synchronized VaultDocument save(VaultDocument updated) throws VaultException {
+        ensureUnlocked();
+        this.currentDocument = store.save(updated, masterPasswordCopy);
+        return this.currentDocument;
+    }
+
+    public synchronized VaultDocument upsertEntry(VaultEntry entry) throws VaultException {
+        ensureUnlocked();
+        return save(currentDocument.withUpsertedEntry(entry));
+    }
+
+    public synchronized VaultDocument deleteEntry(String entryId, long deletedAtEpochMs) throws VaultException {
+        ensureUnlocked();
+        return save(currentDocument.withDeletedEntry(entryId, deletedAtEpochMs));
+    }
+
+    public synchronized VaultSyncEngine.SyncResult sync(VaultSyncTransport transport) throws VaultException {
+        ensureUnlocked();
+        VaultSyncEngine.SyncResult result = VaultSyncEngine.sync(store, transport, masterPasswordCopy);
+        this.currentDocument = result.getDocument();
         return result;
     }
 
-    private static boolean matchesQuery(VaultEntry entry, String query) {
-        return contains(entry.getTitle(), query)
-                || contains(entry.getUsername(), query)
-                || contains(entry.getUrl(), query)
-                || contains(entry.getCategory(), query)
-                || contains(entry.getTags(), query)
-                || contains(entry.getNotes(), query);
+    /**
+     * Locks the session, zeroizing the held master password {@code char[]} in memory
+     * and clearing the in-memory decrypted document reference.
+     */
+    public synchronized void lock() {
+        if (!locked) {
+            VaultKeyDerivation.wipe(masterPasswordCopy);
+            masterPasswordCopy = null;
+            currentDocument = null;
+            locked = true;
+        }
     }
 
-    private static boolean contains(String haystack, String needleLower) {
-        return haystack != null && haystack.toLowerCase(Locale.ROOT).contains(needleLower);
+    @Override
+    public void close() {
+        lock();
+    }
+
+    /** Package-private for unit test verification of memory zeroization. */
+    synchronized char[] internalPasswordBufferForTest() {
+        return masterPasswordCopy;
+    }
+
+    private void ensureUnlocked() throws VaultException {
+        if (locked || masterPasswordCopy == null) {
+            throw new VaultException(VaultException.ErrorCode.AUTHENTICATION_FAILED, "Vault session is locked");
+        }
+    }
+
+    private static void validatePassword(char[] masterPassword) throws VaultException {
+        if (masterPassword == null || masterPassword.length == 0) {
+            throw new VaultException(VaultException.ErrorCode.INVALID_FORMAT, "Master password must not be empty");
+        }
     }
 }

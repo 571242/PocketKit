@@ -49,8 +49,8 @@ import cn.xianhua.pocketkit.vault.VaultDocument;
 import cn.xianhua.pocketkit.vault.VaultEntry;
 import cn.xianhua.pocketkit.vault.VaultException;
 import cn.xianhua.pocketkit.vault.VaultKeyDerivation;
-import cn.xianhua.pocketkit.vault.VaultSession;
 import cn.xianhua.pocketkit.vault.VaultStore;
+import cn.xianhua.pocketkit.vault.VaultWorkspaceSession;
 
 /**
  * Unified offline encrypted vault ({@code S01}) and TOTP authenticator ({@code S02}).
@@ -106,11 +106,11 @@ public final class VaultActivity extends BaseToolActivity {
     }
 
     private VaultStore vaultStore;
-    private VaultSession session;
+    private VaultWorkspaceSession session;
     private SharedPreferences prefs;
     private Handler uiHandler;
 
-    private VaultSession.TabMode activeTab = VaultSession.TabMode.ALL;
+    private VaultWorkspaceSession.TabMode activeTab = VaultWorkspaceSession.TabMode.ALL;
     private String selectedCategory = "";
     private String searchQuery = "";
     private int clipboardClearSeconds = DEFAULT_CLIPBOARD_CLEAR_SEC;
@@ -161,7 +161,7 @@ public final class VaultActivity extends BaseToolActivity {
 
         uiHandler = new Handler(Looper.getMainLooper());
         vaultStore = VaultStore.forContext(this);
-        session = VaultSession.shared();
+        session = VaultWorkspaceSession.shared();
         prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
         clipboardClearSeconds = prefs.getInt(KEY_CLIPBOARD_CLEAR_SEC, DEFAULT_CLIPBOARD_CLEAR_SEC);
 
@@ -173,18 +173,18 @@ public final class VaultActivity extends BaseToolActivity {
         if (state != null) {
             String savedTab = state.getString("active_tab", "");
             if ("TOTP".equals(savedTab)) {
-                activeTab = VaultSession.TabMode.TOTP;
+                activeTab = VaultWorkspaceSession.TabMode.TOTP;
             } else if ("CREDENTIALS".equals(savedTab)) {
-                activeTab = VaultSession.TabMode.CREDENTIALS;
+                activeTab = VaultWorkspaceSession.TabMode.CREDENTIALS;
             } else if ("ALL".equals(savedTab)) {
-                activeTab = VaultSession.TabMode.ALL;
+                activeTab = VaultWorkspaceSession.TabMode.ALL;
             } else {
-                activeTab = TOOL_ID_TOTP.equals(toolId) ? VaultSession.TabMode.TOTP : VaultSession.TabMode.ALL;
+                activeTab = TOOL_ID_TOTP.equals(toolId) ? VaultWorkspaceSession.TabMode.TOTP : VaultWorkspaceSession.TabMode.ALL;
             }
             selectedCategory = state.getString("selected_category", "");
             searchQuery = state.getString("search_query", "");
         } else {
-            activeTab = TOOL_ID_TOTP.equals(toolId) ? VaultSession.TabMode.TOTP : VaultSession.TabMode.ALL;
+            activeTab = TOOL_ID_TOTP.equals(toolId) ? VaultWorkspaceSession.TabMode.TOTP : VaultWorkspaceSession.TabMode.ALL;
         }
 
         contentContainer = new LinearLayout(this);
@@ -399,9 +399,9 @@ public final class VaultActivity extends BaseToolActivity {
         tabBar.setPadding(dp(4), dp(4), dp(4), dp(4));
         tabBar.setBackground(ToolUi.fill(subtleBg, dp(14), borderColor, dp(1)));
 
-        tabTotpBtn = makeTabView("TOTP 验证码", VaultSession.TabMode.TOTP);
-        tabCredBtn = makeTabView("密码与笔记", VaultSession.TabMode.CREDENTIALS);
-        tabAllBtn = makeTabView("全部", VaultSession.TabMode.ALL);
+        tabTotpBtn = makeTabView("TOTP 验证码", VaultWorkspaceSession.TabMode.TOTP);
+        tabCredBtn = makeTabView("密码与笔记", VaultWorkspaceSession.TabMode.CREDENTIALS);
+        tabAllBtn = makeTabView("全部", VaultWorkspaceSession.TabMode.ALL);
 
         tabBar.addView(tabTotpBtn, new LinearLayout.LayoutParams(0, dp(40), 1f));
         tabBar.addView(tabCredBtn, new LinearLayout.LayoutParams(0, dp(40), 1f));
@@ -457,7 +457,7 @@ public final class VaultActivity extends BaseToolActivity {
         renderEntryList();
     }
 
-    private TextView makeTabView(String label, VaultSession.TabMode mode) {
+    private TextView makeTabView(String label, VaultWorkspaceSession.TabMode mode) {
         TextView tab = new TextView(this);
         tab.setText(label);
         tab.setGravity(Gravity.CENTER);
@@ -475,9 +475,9 @@ public final class VaultActivity extends BaseToolActivity {
     }
 
     private void updateTabStyles() {
-        applyTabStyle(tabTotpBtn, activeTab == VaultSession.TabMode.TOTP);
-        applyTabStyle(tabCredBtn, activeTab == VaultSession.TabMode.CREDENTIALS);
-        applyTabStyle(tabAllBtn, activeTab == VaultSession.TabMode.ALL);
+        applyTabStyle(tabTotpBtn, activeTab == VaultWorkspaceSession.TabMode.TOTP);
+        applyTabStyle(tabCredBtn, activeTab == VaultWorkspaceSession.TabMode.CREDENTIALS);
+        applyTabStyle(tabAllBtn, activeTab == VaultWorkspaceSession.TabMode.ALL);
     }
 
     private void applyTabStyle(TextView tab, boolean selected) {
@@ -502,7 +502,7 @@ public final class VaultActivity extends BaseToolActivity {
         Set<String> allCategories = new LinkedHashSet<>();
         allCategories.add("");
         if (doc != null) {
-            allCategories.addAll(VaultSession.collectCategories(doc.getEntries()));
+            allCategories.addAll(VaultWorkspaceSession.collectCategories(doc.getEntries()));
         }
         allCategories.addAll(PRESET_CATEGORIES);
 
@@ -538,7 +538,7 @@ public final class VaultActivity extends BaseToolActivity {
         if (doc == null) {
             return;
         }
-        List<VaultEntry> allEntries = doc.getEntries();
+        List<VaultEntry> allEntries = doc.getActiveEntries();
         int totpCount = 0;
         int credCount = 0;
         for (VaultEntry entry : allEntries) {
@@ -554,13 +554,13 @@ public final class VaultActivity extends BaseToolActivity {
                     + " · 本地加密 (.pkv1) · WebDAV/GitHub 同步就绪");
         }
 
-        List<VaultEntry> filtered = VaultSession.filterEntries(
+        List<VaultEntry> filtered = VaultWorkspaceSession.filterEntries(
                 allEntries, activeTab, selectedCategory, searchQuery);
 
         if (filtered.isEmpty()) {
             LinearLayout emptyCard = makeCard();
             TextView title = new TextView(this);
-            title.setText(activeTab == VaultSession.TabMode.TOTP
+            title.setText(activeTab == VaultWorkspaceSession.TabMode.TOTP
                     ? "暂无 TOTP 动态口令"
                     : "当前筛选下暂无条目");
             ToolUi.text(title, ink, 16);
@@ -568,7 +568,7 @@ public final class VaultActivity extends BaseToolActivity {
             emptyCard.addView(title);
 
             TextView tip = new TextView(this);
-            tip.setText(activeTab == VaultSession.TabMode.TOTP
+            tip.setText(activeTab == VaultWorkspaceSession.TabMode.TOTP
                     ? "点击上方「+ TOTP」通过相机扫码、粘贴 otpauth:// 链接或手动输入 Base32 密钥绑定新服务（适合逐步迁移新 2FA 绑定）。"
                     : "可以切换标签、清空搜索词，或点击上方按钮新建 TOTP / 密码 / 安全笔记。");
             ToolUi.text(tip, muted, 13);
@@ -995,7 +995,9 @@ public final class VaultActivity extends BaseToolActivity {
                     : VaultEntry.newTotp(issuer);
             VaultEntry updated = entryBuilder
                     .title(issuer)
+                    .issuer(issuer)
                     .username(account)
+                    .account(account)
                     .totpSecret(normalizedSecret)
                     .totpDigits(digits)
                     .totpPeriodSeconds(period)

@@ -147,13 +147,13 @@ public class TotpEngineTest {
                 .build();
 
         List<VaultEntry> all = Arrays.asList(cred, totp, bankTotp);
-        assertEquals(2, VaultSession.filterEntries(all, VaultSession.TabMode.TOTP, "", "").size());
-        assertEquals(1, VaultSession.filterEntries(all, VaultSession.TabMode.CREDENTIALS, "", "").size());
-        assertEquals(2, VaultSession.filterEntries(all, VaultSession.TabMode.ALL, "开发", "github").size());
-        assertEquals(1, VaultSession.filterEntries(all, VaultSession.TabMode.TOTP, "开发", "2fa").size());
-        assertEquals(Arrays.asList("开发", "金融"), VaultSession.collectCategories(all));
+        assertEquals(2, VaultWorkspaceSession.filterEntries(all, VaultWorkspaceSession.TabMode.TOTP, "", "").size());
+        assertEquals(1, VaultWorkspaceSession.filterEntries(all, VaultWorkspaceSession.TabMode.CREDENTIALS, "", "").size());
+        assertEquals(2, VaultWorkspaceSession.filterEntries(all, VaultWorkspaceSession.TabMode.ALL, "开发", "github").size());
+        assertEquals(1, VaultWorkspaceSession.filterEntries(all, VaultWorkspaceSession.TabMode.TOTP, "开发", "2fa").size());
+        assertEquals(Arrays.asList("开发", "金融"), VaultWorkspaceSession.collectCategories(all));
 
-        VaultSession session = new VaultSession();
+        VaultWorkspaceSession session = new VaultWorkspaceSession();
         char[] pwd = "master-pass".toCharArray();
         session.open(VaultDocument.of(all), pwd);
         assertTrue(session.isUnlocked());
