@@ -178,7 +178,9 @@ public class MediaToolsActivity extends BaseToolActivity implements Host {
             case "A08":
                 return "纯本机 MediaCodec + OpenGL ES 2.0 离线视频编辑：支持快速无损裁剪/改方向、"
                         + "帧精确裁剪、多段分割拼接、多视频合并、画面裁切、旋转翻转、0.5x~2.0x 音画同步变速、"
-                        + "SRT/WebVTT 字幕烧录与 H.264/AAC 压缩，支持实时进度与随时取消。";
+                        + "SRT/WebVTT 字幕烧录、H.264/AAC 压缩、音频静音/替换/BGM 混音（视频流无损复制），"
+                        + "以及 WAV/M4A/OGG(API 29+)/MP4/WebM 离线格式转换与多文件批量队列（单文件损坏不中断其余项，"
+                        + "支持实时进度与随时取消；缺少 HEVC/VP9/Opus 编码器时自动兼容回退并说明）。";
             case "004":
                 return "打开图片后点击取色，显示 HEX / RGB / HSL；也可输入坐标取色。"
                         + "点击位置会按显示矩阵逆变换回原图像素，缩放下不会取错。";
@@ -256,8 +258,9 @@ public class MediaToolsActivity extends BaseToolActivity implements Host {
                         + "背景杂乱或反光时会数错。结果图上会标出每个被计数的物体供核对，"
                         + "并对「粘连」这种典型失败给出提示。";
             case "080":
-                return "从视频无损提取音轨（不重新编码），"
-                        + "输出格式跟随源音轨（AAC/M4A、MP3、Opus、Vorbis）；无音轨会明确告知。";
+                return "容器安全的视频音频提取（支持单选与多选批量处理）：AAC 无损封装为 M4A，Opus/Vorbis "
+                        + "无损封装为 OGG（API 29+）或 WebM；MP3、PCM 等不兼容封装的音轨自动通过 MediaCodec "
+                        + "解码转码为 AAC/M4A 或 16-bit PCM WAV，并如实报告实际输出模式；无音轨会明确告知。";
             default:
                 return "该功能暂不可用。";
         }

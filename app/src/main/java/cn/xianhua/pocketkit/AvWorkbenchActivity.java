@@ -140,6 +140,7 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
 
     @Override protected void onCreate(Bundle state) {
         getIntent().putExtra("title", ToolCatalog.name("V01", "影音工作台"));
+        getIntent().putExtra(WorkbenchTabBar.EXTRA_HIDE_TABS, true);
         super.onCreate(state);
         if (!supports(toolId)) {
             note("这个工具暂时不可用。");

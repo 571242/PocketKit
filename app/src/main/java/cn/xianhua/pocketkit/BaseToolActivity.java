@@ -84,6 +84,15 @@ public abstract class BaseToolActivity extends Activity {
         header.addView(copyOutputBtn, new LinearLayout.LayoutParams(-2, dp(38)));
 
         root.addView(header);
+        if (!"MainActivity".equals(getClass().getSimpleName())
+                && !getIntent().getBooleanExtra(WorkbenchTabBar.EXTRA_HIDE_TABS, false)) {
+            HorizontalScrollView tabBar = WorkbenchTabBar.create(this, toolId, surface, accent, muted);
+            if (tabBar != null) {
+                LinearLayout.LayoutParams tabLp = new LinearLayout.LayoutParams(-1, -2);
+                tabLp.setMargins(0, dp(2), 0, dp(6));
+                root.addView(tabBar, tabLp);
+            }
+        }
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         body = new LinearLayout(this);
