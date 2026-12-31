@@ -13,7 +13,6 @@ import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
-import cn.xianhua.pocketkit.RemovedToolNotice;
 import cn.xianhua.pocketkit.ToolUi;
 import cn.xianhua.pocketkit.core.SizeFmt;
 import java.util.ArrayList;
@@ -30,6 +29,7 @@ import java.util.Set;
  * <p>集中管理可选扩展包的单包静默安装、多包批量安装、实时进度与错误重试、磁盘字节统计与一键卸载。
  */
 public final class ToolPackManagerSheet {
+    public static final String DATA_SAFE_NOTE = "你的本地文件和个人数据未被删除。";
     private static final int ERROR_COLOR = 0xFFB3261E;
     private static final int INSTALLED_BADGE_COLOR = 0xFF167E72;
 
@@ -105,7 +105,7 @@ public final class ToolPackManagerSheet {
 
         body.addView(caption(
                 "未安装的可选扩展包不会出现在首页目录中，保持主界面清爽。可在此按需单包或批量静默安装，也可随时一键卸载回收空间。"
-                        + RemovedToolNotice.DATA_SAFE_NOTE,
+                        + DATA_SAFE_NOTE,
                 muted, 13, false));
 
         // Top storage summary card
