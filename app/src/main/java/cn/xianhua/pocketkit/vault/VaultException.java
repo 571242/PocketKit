@@ -19,6 +19,10 @@ public final class VaultException extends IOException {
         AUTHENTICATION_FAILED,
         CORRUPT_PAYLOAD,
         VAULT_NOT_FOUND,
+        VAULT_ALREADY_EXISTS,
+        SYNC_CONFLICT,
+        SYNC_AUTH_FAILED,
+        SYNC_NETWORK_ERROR,
         IO_ERROR
     }
 

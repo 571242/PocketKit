@@ -1,5 +1,6 @@
 package cn.xianhua.pocketkit;
 
+import android.annotation.SuppressLint;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Color;
@@ -10,6 +11,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.Editable;
+import android.text.TextUtils;
 import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.View;
@@ -19,14 +21,21 @@ import android.widget.*;
 import java.util.*;
 
 public final class MainActivity extends BaseToolActivity {
+    private static final String SCOPE_HOME = "首页";
+    private static final String SCOPE_CATEGORIES = "分类";
+    private static final String SCOPE_FILES = "文件";
+    private static final String SCOPE_SECURITY = "安全";
+    private static final String ALL_CATEGORIES = "全部分类";
+
     private static final class NavHolder {
         final String key;
         final LinearLayout item;
+        final ToolIconView icon;
         final TextView label;
         final Drawable activeBg;
         final Drawable inactiveBg;
-        NavHolder(String key, LinearLayout item, TextView label, Drawable activeBg, Drawable inactiveBg) {
-            this.key = key; this.item = item; this.label = label; this.activeBg = activeBg; this.inactiveBg = inactiveBg;
+        NavHolder(String key, LinearLayout item, ToolIconView icon, TextView label, Drawable activeBg, Drawable inactiveBg) {
+            this.key = key; this.item = item; this.icon = icon; this.label = label; this.activeBg = activeBg; this.inactiveBg = inactiveBg;
         }
     }
 
@@ -71,6 +80,33 @@ public final class MainActivity extends BaseToolActivity {
         }
     }
 
+    private static final class HubCardHolder {
+        final LinearLayout card;
+        final ToolIconView icon;
+        final GradientDrawable iconBg;
+        final TextView badge;
+        final TextView title;
+        final TextView preview;
+        Runnable action;
+        int lastTintColor;
+        boolean tintInitialized;
+        HubCardHolder(LinearLayout card, ToolIconView icon, GradientDrawable iconBg, TextView badge, TextView title, TextView preview) {
+            this.card = card; this.icon = icon; this.iconBg = iconBg; this.badge = badge; this.title = title; this.preview = preview;
+        }
+    }
+
+    private static final class HubSpec {
+        final String iconKey;
+        final String categoryKey;
+        final String title;
+        final String badge;
+        final String preview;
+        final Runnable action;
+        HubSpec(String iconKey, String categoryKey, String title, String badge, String preview, Runnable action) {
+            this.iconKey = iconKey; this.categoryKey = categoryKey; this.title = title; this.badge = badge; this.preview = preview; this.action = action;
+        }
+    }
+
     private List<ToolRegistry.Entry> tools = new ArrayList<>();
     private final List<String> recent = new ArrayList<>();
     private final Map<String, NavHolder> navigation = new LinkedHashMap<>();
@@ -85,11 +121,25 @@ public final class MainActivity extends BaseToolActivity {
     private HorizontalScrollView filterScroll;
     private cn.xianhua.pocketkit.proxy.ProxyQuickPanel proxyPanel;
     private TextView pageTitle, pageHint, resultCount, updateBtn;
-    private String scope = "常用", category = "全部分类";
-    private String lastRenderedScope, lastRenderedCategory;
+    private String scope = SCOPE_HOME, category = ALL_CATEGORIES;
+    private String lastRenderedHeaderKey, lastRenderedCategory;
     private Typeface mediumTypeface;
+    private Handler mainHandler;
     private SearchDebouncer searchDebouncer;
+    private cn.xianhua.pocketkit.packs.PackInstallCoordinator packCoordinator;
+    private cn.xianhua.pocketkit.packs.PackInstallCoordinator.Listener packCatalogListener;
+    private final Runnable registryReloadListener = () -> {
+        if (mainHandler != null) {
+            mainHandler.post(() -> {
+                if (!isFinishing() && !isDestroyed() && results != null) {
+                    lastRenderedHeaderKey = null;
+                    reload();
+                }
+            });
+        }
+    };
     private ReusablePool<CardHolder> cardPool;
+    private ReusablePool<HubCardHolder> hubCardPool;
     private ReusablePool<RowHolder> rowPool;
     private ReusablePool<View> spacerPool;
     private ReusablePool<TextView> headingPool;
@@ -97,6 +147,8 @@ public final class MainActivity extends BaseToolActivity {
     private ReusablePool<ActionHolder> actionPool;
     private int columns;
     private boolean dark;
+    private PredictiveBackBridge.Handle backHandle = PredictiveBackBridge.Handle.NOOP;
+    private boolean backSyncActive;
 
     @Override protected void onCreate(Bundle state) {
         try {
@@ -118,7 +170,19 @@ public final class MainActivity extends BaseToolActivity {
         if (!"cn.xianhua.pocketkit.OPEN_TOOL".equals(intent.getAction())) return;
         String id = intent.getStringExtra("tool_id");
         intent.setAction(Intent.ACTION_MAIN); intent.removeExtra("tool_id");
-        if (id != null) openId(ToolCatalog.canonicalId(id));
+        if (id != null) openId(id);
+    }
+
+    private static String normalizeScope(String raw) {
+        if (SCOPE_CATEGORIES.equals(raw) || "全部".equals(raw)) return SCOPE_CATEGORIES;
+        if (SCOPE_FILES.equals(raw)) return SCOPE_FILES;
+        if (SCOPE_SECURITY.equals(raw)) return SCOPE_SECURITY;
+        return SCOPE_HOME;
+    }
+
+    private static String normalizeCategory(String raw) {
+        if (raw == null || ALL_CATEGORIES.equals(raw) || !ToolCatalog.CATEGORIES.contains(raw)) return ALL_CATEGORIES;
+        return raw;
     }
 
     private void createHome(Bundle state) {
@@ -132,73 +196,83 @@ public final class MainActivity extends BaseToolActivity {
             if (!canonical.isEmpty() && !recent.contains(canonical)) recent.add(canonical);
         }
         if (state != null) {
-            scope = state.getString("scope", "常用");
-            category = state.getString("category", "全部分类");
+            scope = normalizeScope(state.getString("scope", SCOPE_HOME));
+            category = normalizeCategory(state.getString("category", ALL_CATEGORIES));
         }
-        if (!"全部".equals(scope)) scope = "常用";
         columns = getResources().getConfiguration().screenWidthDp < 360 || getResources().getConfiguration().fontScale > 1.25f ? 1 : 2;
         cardPool = new ReusablePool<>(this::createCardHolder);
+        hubCardPool = new ReusablePool<>(this::createHubCardHolder);
         rowPool = new ReusablePool<>(this::createRowHolder);
         spacerPool = new ReusablePool<>(() -> new View(this));
         headingPool = new ReusablePool<>(this::createSectionHeading);
         hintPool = new ReusablePool<>(this::createSectionHint);
         actionPool = new ReusablePool<>(this::createActionHolder);
-        Handler mainHandler = new Handler(Looper.getMainLooper());
+        mainHandler = new Handler(Looper.getMainLooper());
         searchDebouncer = new SearchDebouncer(new SearchDebouncer.Scheduler() {
             @Override public void postDelayed(Runnable task, long delayMs) { mainHandler.postDelayed(task, delayMs); }
             @Override public void removeCallbacks(Runnable task) { mainHandler.removeCallbacks(task); }
         }, this::render);
+        initToolPacks();
         root.getChildAt(0).setVisibility(View.GONE);
         root.setFocusableInTouchMode(true); root.requestFocus();
-        body.setPadding(0, dp(16), 0, dp(20));
+
+        // Persistent sticky top chrome: header + overflow/update + global search bar.
+        LinearLayout topBar = new LinearLayout(this);
+        topBar.setOrientation(LinearLayout.VERTICAL);
+        topBar.setPadding(0, dp(10), 0, dp(6));
+
         LinearLayout heading = new LinearLayout(this); heading.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout headingCopy = new LinearLayout(this); headingCopy.setOrientation(LinearLayout.VERTICAL);
-        pageTitle = text("拾用", ink, 30, true); headingCopy.addView(pageTitle);
-        pageHint = text("你的随身工具箱", muted, 14, false); pageHint.setPadding(0, dp(4), 0, 0); headingCopy.addView(pageHint);
+        pageTitle = text("拾用", ink, 26, true); headingCopy.addView(pageTitle);
+        pageHint = text("你的随身工具箱", muted, 13, false); pageHint.setPadding(0, dp(2), 0, 0); headingCopy.addView(pageHint);
         heading.addView(headingCopy, new LinearLayout.LayoutParams(0, -2, 1));
-        // One small entry, only on the full tool list; the home page keeps a clean header.
         updateBtn = text("⋯", accent, 20, true);
         updateBtn.setGravity(Gravity.CENTER);
         updateBtn.setPadding(0, 0, 0, 0);
         updateBtn.setMinWidth(dp(44)); updateBtn.setMinHeight(dp(44));
-        updateBtn.setVisibility(View.GONE);
         updateBtn.setBackground(ToolUi.ripple(this, Color.TRANSPARENT, dp(12), Color.TRANSPARENT, 0));
-        updateBtn.setContentDescription("关于、免责声明与更新");
-        updateBtn.setOnClickListener(v -> new cn.xianhua.pocketkit.update.UpdateSheet(this, ink, muted, surface, accent).show());
+        boolean hasLabs = !ToolCatalog.ARCHIVED.isEmpty();
+        updateBtn.setContentDescription(hasLabs ? "设置、实验室与更新" : "关于、设置与更新");
+        updateBtn.setOnClickListener(v -> new cn.xianhua.pocketkit.update.UpdateSheet(
+                this, ink, muted, surface, accent, hasLabs ? this::openLabs : null, () -> openToolPackManager(null)).show());
         heading.addView(updateBtn);
-        body.addView(heading);
+        topBar.addView(heading);
 
         LinearLayout searchBox = new LinearLayout(this); searchBox.setGravity(Gravity.CENTER_VERTICAL);
         searchBox.setPadding(dp(14), 0, dp(12), 0); searchBox.setBackground(ToolUi.fill(surface, dp(18), Color.TRANSPARENT, 0));
         searchBox.addView(new ToolIconView(this, "search", muted), new LinearLayout.LayoutParams(dp(22), dp(22)));
         search = new EditText(this); search.setId(R.id.home_search); search.setSingleLine(true); search.setHint("搜索工具、用途或编号");
-        search.setTextColor(ink); search.setHintTextColor(muted); search.setTextSize(15); search.setPadding(dp(10), dp(12), 0, dp(12));
+        search.setTextColor(ink); search.setHintTextColor(muted); search.setTextSize(15); search.setPadding(dp(10), dp(10), 0, dp(10));
         search.setBackgroundColor(Color.TRANSPARENT); search.setContentDescription("搜索全部工具");
         search.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
         search.setOnEditorActionListener((v, action, event) -> { hideKeyboard(); return true; });
-        searchBox.addView(search, new LinearLayout.LayoutParams(0, dp(52), 1));
+        searchBox.addView(search, new LinearLayout.LayoutParams(0, dp(48), 1));
         TextView clear = text("清除", accent, 13, true); clear.setGravity(Gravity.CENTER); clear.setMinHeight(dp(48));
         clear.setContentDescription("清除搜索"); clear.setOnClickListener(v -> search.setText("")); clear.setVisibility(View.GONE);
         searchBox.addView(clear, new LinearLayout.LayoutParams(dp(48), -1));
-        LinearLayout.LayoutParams searchLp = new LinearLayout.LayoutParams(-1, -2); searchLp.setMargins(0, dp(20), 0, dp(16)); body.addView(searchBox, searchLp);
+        LinearLayout.LayoutParams searchLp = new LinearLayout.LayoutParams(-1, -2); searchLp.setMargins(0, dp(12), 0, dp(4));
+        topBar.addView(searchBox, searchLp);
         if (state != null) search.setText(state.getString("query", ""));
         clear.setVisibility(search.length() == 0 ? View.GONE : View.VISIBLE);
+        root.addView(topBar, 1, new LinearLayout.LayoutParams(-1, -2));
 
+        body.setPadding(0, dp(6), 0, dp(20));
         cn.xianhua.pocketkit.proxy.ProxyState.get().init(this);
         proxyPanel = new cn.xianhua.pocketkit.proxy.ProxyQuickPanel(this, ink, muted, surface, accent);
         LinearLayout.LayoutParams proxyLp = new LinearLayout.LayoutParams(-1, -2);
-        proxyLp.setMargins(0, dp(14), 0, 0);
+        proxyLp.setMargins(0, dp(4), 0, dp(8));
         body.addView(proxyPanel, proxyLp);
 
         filters = new LinearLayout(this); filters.setOrientation(LinearLayout.VERTICAL); body.addView(filters);
         buildFilters();
-        resultCount = text("", muted, 13, false); resultCount.setPadding(dp(2), dp(18), 0, dp(4)); body.addView(resultCount);
+        resultCount = text("", muted, 13, false); resultCount.setPadding(dp(2), dp(8), 0, dp(4)); body.addView(resultCount);
         results = new LinearLayout(this); results.setOrientation(LinearLayout.VERTICAL); body.addView(results);
         buildNavigation();
         search.addTextChangedListener(new TextWatcher() {
             public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
             public void onTextChanged(CharSequence s, int start, int before, int count) {
                 clear.setVisibility(s.length() == 0 ? View.GONE : View.VISIBLE);
+                syncBackInterception();
                 searchDebouncer.onQueryChanged(s);
             }
             public void afterTextChanged(Editable s) { }
@@ -209,22 +283,31 @@ public final class MainActivity extends BaseToolActivity {
     private void buildNavigation() {
         LinearLayout nav = new LinearLayout(this); nav.setGravity(Gravity.CENTER_VERTICAL);
         nav.setPadding(dp(4), dp(6), dp(4), dp(6)); nav.setBackground(ToolUi.fill(surface, dp(22), Color.TRANSPARENT, 0));
-        String[] labels = {"常用", "全部", "管理器", "连点器"}; String[] icons = {"star", "grid", "文件管理", "自动化"};
+        String[] labels = {SCOPE_HOME, SCOPE_CATEGORIES, SCOPE_FILES, SCOPE_SECURITY};
+        String[] icons = {"home", "grid", "文件与存储", "安全与隐私"};
         for (int i = 0; i < labels.length; i++) {
-            String label = labels[i]; LinearLayout item = new LinearLayout(this); item.setOrientation(LinearLayout.VERTICAL); item.setGravity(Gravity.CENTER);
-            item.addView(new ToolIconView(this, icons[i], accent), new LinearLayout.LayoutParams(-1, dp(23)));
+            String label = labels[i];
+            String iconKey = icons[i];
+            LinearLayout item = new LinearLayout(this); item.setOrientation(LinearLayout.VERTICAL); item.setGravity(Gravity.CENTER);
+            ToolIconView iconView = new ToolIconView(this, iconKey, muted);
+            item.addView(iconView, new LinearLayout.LayoutParams(-1, dp(23)));
             TextView caption = text(label, muted, 12, false); caption.setGravity(Gravity.CENTER); caption.setIncludeFontPadding(false);
             caption.setPadding(0, dp(4), 0, 0); item.addView(caption, new LinearLayout.LayoutParams(-1, -2));
             Drawable activeBg = ToolUi.ripple(this, tint(accent), dp(16), Color.TRANSPARENT, 0);
             Drawable inactiveBg = ToolUi.ripple(this, Color.TRANSPARENT, dp(16), Color.TRANSPARENT, 0);
             item.setBackground(inactiveBg);
-            item.setFocusable(true); item.setContentDescription(label); item.setOnClickListener(v -> {
+            item.setFocusable(true); item.setContentDescription(label);
+            item.setOnClickListener(v -> {
                 hideKeyboard();
-                if ("管理器".equals(label)) { openId("M01"); return; }
-                if ("连点器".equals(label)) { startActivity(new Intent(this, AutomationToolsActivity.class).putExtra("tool_id", "C01").putExtra("title", "连点器")); return; }
-                scope = label; renderNow(); ((ScrollView)body.getParent()).smoothScrollTo(0, 0);
+                if (search != null && search.length() > 0) search.setText("");
+                if (SCOPE_CATEGORIES.equals(label) && SCOPE_CATEGORIES.equals(scope) && !ALL_CATEGORIES.equals(category)) {
+                    category = ALL_CATEGORIES;
+                }
+                scope = label;
+                renderNow();
+                scrollToTop();
             });
-            navigation.put(label, new NavHolder(label, item, caption, activeBg, inactiveBg));
+            navigation.put(label, new NavHolder(label, item, iconView, caption, activeBg, inactiveBg));
             nav.addView(item, new LinearLayout.LayoutParams(0, dp(58), 1));
         }
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2); lp.setMargins(0, dp(6), 0, dp(8)); root.addView(nav, lp);
@@ -232,7 +315,7 @@ public final class MainActivity extends BaseToolActivity {
 
     private void buildFilters() {
         filterLabels.clear();
-        filterLabels.add("全部分类");
+        filterLabels.add(ALL_CATEGORIES);
         filterLabels.addAll(ToolCatalog.CATEGORIES);
         filterChips.clear();
         filterScroll = new HorizontalScrollView(this);
@@ -248,7 +331,7 @@ public final class MainActivity extends BaseToolActivity {
             Drawable activeBg = ToolUi.ripple(this, accent, dp(16), Color.TRANSPARENT, 0);
             Drawable inactiveBg = ToolUi.ripple(this, surface, dp(16), Color.TRANSPARENT, 0);
             chip.setBackground(inactiveBg);
-            chip.setOnClickListener(v -> { category = label; renderNow(); });
+            chip.setOnClickListener(v -> { category = label; renderNow(); scrollToTop(); });
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
             lp.setMargins(0, 0, dp(8), 0);
             chips.addView(chip, lp);
@@ -256,14 +339,6 @@ public final class MainActivity extends BaseToolActivity {
         }
         filterScroll.addView(chips);
         filters.addView(filterScroll);
-        TextView choose = actionText("选择分类  ▾", () -> {
-            String[] choices = filterLabels.toArray(new String[0]);
-            new android.app.AlertDialog.Builder(this).setTitle("按用途找工具").setSingleChoiceItems(choices, filterLabels.indexOf(category), (dialog, which) -> {
-                category = choices[which]; dialog.dismiss(); renderNow();
-            }).setNegativeButton("取消", null).show();
-        });
-        choose.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
-        filters.addView(choose);
         filters.setVisibility(View.GONE);
     }
 
@@ -277,46 +352,84 @@ public final class MainActivity extends BaseToolActivity {
         else render();
     }
 
+    private void scrollToTop() {
+        if (body != null && body.getParent() instanceof ScrollView) {
+            ((ScrollView) body.getParent()).smoothScrollTo(0, 0);
+        }
+    }
+
+    private void openCategory(String targetCategory) {
+        scope = SCOPE_CATEGORIES;
+        category = normalizeCategory(targetCategory);
+        renderNow();
+        scrollToTop();
+    }
+
+    private void updateHeaderAndNav(boolean searching, int visibleCount) {
+        String headerKey = searching ? "search" : scope + "|" + (SCOPE_CATEGORIES.equals(scope) ? category : "");
+        if (!Objects.equals(lastRenderedHeaderKey, headerKey)) {
+            if (searching) {
+                pageTitle.setText("全局搜索");
+                pageHint.setText("支持标题、用途、别名与编号");
+            } else if (SCOPE_HOME.equals(scope)) {
+                pageTitle.setText("拾用");
+                pageHint.setText("你的随身工具箱");
+            } else if (SCOPE_CATEGORIES.equals(scope)) {
+                if (ALL_CATEGORIES.equals(category)) {
+                    pageTitle.setText("分类目录");
+                    pageHint.setText("9 大场景分组 · 共 " + visibleCount + " 个工具");
+                } else {
+                    pageTitle.setText(category);
+                    pageHint.setText("分类详情 · 点击下方切换或返回总览");
+                }
+            } else if (SCOPE_FILES.equals(scope)) {
+                pageTitle.setText("文件与存储");
+                pageHint.setText("双窗口管理、压缩提取与存储清理");
+            } else {
+                pageTitle.setText("安全与隐私");
+                pageHint.setText("脱敏打码、密钥净化与本地加密");
+            }
+            for (NavHolder holder : navigation.values()) {
+                boolean active = !searching && scope.equals(holder.key);
+                holder.item.setSelected(active);
+                holder.item.setBackground(active ? holder.activeBg : holder.inactiveBg);
+                holder.icon.setIcon(navIconKey(holder.key), active ? accent : muted);
+                holder.label.setTextColor(active ? accent : muted);
+                holder.label.setTypeface(null, active ? Typeface.BOLD : Typeface.NORMAL);
+            }
+            lastRenderedHeaderKey = headerKey;
+        }
+        if (updateBtn != null) updateBtn.setVisibility(View.VISIBLE);
+    }
+
+    private static String navIconKey(String key) {
+        if (SCOPE_HOME.equals(key)) return "home";
+        if (SCOPE_CATEGORIES.equals(key)) return "grid";
+        if (SCOPE_FILES.equals(key)) return "文件与存储";
+        return "安全与隐私";
+    }
+
     private void render() {
         if (results == null) return;
         String query = search.getText().toString().trim().toLowerCase(Locale.ROOT);
         boolean searching = !query.isEmpty();
-        if (!Objects.equals(lastRenderedScope, scope)) {
-            pageTitle.setText("全部".equals(scope) ? "工具库" : "拾用");
-            pageHint.setText("全部".equals(scope) ? "按用途整理，想用的更好找" : "你的随身工具箱");
-            for (NavHolder holder : navigation.values()) {
-                boolean active = scope.equals(holder.key);
-                holder.item.setSelected(active);
-                holder.item.setBackground(active ? holder.activeBg : holder.inactiveBg);
-                holder.label.setTextColor(active ? accent : muted);
-                holder.label.setTypeface(null, active ? Typeface.BOLD : Typeface.NORMAL);
-            }
-            lastRenderedScope = scope;
-        }
 
-        if (proxyPanel != null) proxyPanel.setVisibility(!searching && "常用".equals(scope) ? View.VISIBLE : View.GONE);
-        if (updateBtn != null) updateBtn.setVisibility("全部".equals(scope) && !searching ? View.VISIBLE : View.GONE);
-        updateFilters(searching);
-
-        List<ToolRegistry.Entry> filtered = new ArrayList<>();
+        List<ToolRegistry.Entry> visibleTools = new ArrayList<>();
+        Map<String, List<ToolRegistry.Entry>> byCategory = new LinkedHashMap<>();
+        for (String cat : ToolCatalog.CATEGORIES) byCategory.put(cat, new ArrayList<>());
         for (ToolRegistry.Entry e : tools) {
             if (!e.ready || !ToolCatalog.visible(e.id)) continue;
-            if (!searching && "常用".equals(scope) && "C01".equals(e.id)) continue; // Also available in the dedicated navigation entry.
-            if (searching) {
-                if (!e.searchText.contains(query)) continue;
-            } else if ("常用".equals(scope)) {
-                if (!pinned.contains(e.id) && !recent.contains(e.id)) continue;
-            } else if (!"全部分类".equals(category) && !category.equals(e.category)) continue;
-            filtered.add(e);
+            visibleTools.add(e);
+            List<ToolRegistry.Entry> bucket = byCategory.get(e.category);
+            if (bucket != null) bucket.add(e);
         }
-        boolean common = "常用".equals(scope) && !searching;
-        if (common) filtered.sort(Comparator.comparingInt((ToolRegistry.Entry e) -> pinned.contains(e.id) ? 0 : 1)
-                .thenComparingInt(e -> pinned.contains(e.id) ? 0 : recent.indexOf(e.id)));
-        else filtered.sort(Comparator.comparingInt((ToolRegistry.Entry e) -> ToolCatalog.order(e.category))
-                .thenComparingInt(e -> pinned.contains(e.id) ? 0 : 1));
-        resultCount.setText(searching ? "找到 " + filtered.size() + " 个工具 · 搜索全部分类" : common ? "常用工具 · 长按卡片可置顶" : category + " · " + filtered.size() + " 个工具");
+
+        updateHeaderAndNav(searching, visibleTools.size());
+        if (proxyPanel != null) proxyPanel.setVisibility(!searching && SCOPE_HOME.equals(scope) ? View.VISIBLE : View.GONE);
+        updateFilters(searching);
 
         cardPool.beginFrame();
+        hubCardPool.beginFrame();
         rowPool.beginFrame();
         spacerPool.beginFrame();
         headingPool.beginFrame();
@@ -324,37 +437,189 @@ public final class MainActivity extends BaseToolActivity {
         actionPool.beginFrame();
         desiredResults.clear();
 
+        if (searching) {
+            renderSearch(query);
+        } else if (SCOPE_HOME.equals(scope)) {
+            renderHome(visibleTools, byCategory);
+        } else if (SCOPE_CATEGORIES.equals(scope)) {
+            renderCategories(byCategory, visibleTools.size());
+        } else if (SCOPE_FILES.equals(scope)) {
+            renderFilesTab(byCategory.getOrDefault("文件与存储", Collections.emptyList()));
+        } else {
+            renderSecurityTab(byCategory.getOrDefault("安全与隐私", Collections.emptyList()));
+        }
+
+        reconcileChildren(results, desiredResults, null);
+        cardPool.forEachUnused(h -> h.entry = null);
+        hubCardPool.forEachUnused(h -> h.action = null);
+        syncBackInterception();
+    }
+
+    private void renderSearch(String query) {
+        boolean includeLabsInSearch = !ToolCatalog.ARCHIVED.isEmpty()
+                && prefs != null && prefs.getBoolean(LabsSheet.PREF_SHOW_LABS_IN_SEARCH, false);
+        List<ToolRegistry.Entry> filtered = new ArrayList<>();
+        for (ToolRegistry.Entry e : tools) {
+            if (!e.ready) continue;
+            if (!ToolCatalog.visibleInSearch(e.id, includeLabsInSearch)) continue;
+            if (e.searchText.contains(query)) filtered.add(e);
+        }
+        filtered.sort(Comparator.comparingInt((ToolRegistry.Entry e) -> ToolCatalog.order(e.category))
+                .thenComparingInt(e -> pinned.contains(ToolCatalog.canonicalId(e.id)) ? 0 : 1));
+        resultCount.setText("找到 " + filtered.size() + " 个工具 · 搜索全部分类");
         if (filtered.isEmpty()) {
-            if (common) {
-                section("从这里开始", "用过的工具会自动出现在这里");
-                List<ToolRegistry.Entry> recommended = new ArrayList<>();
-                for (String id : new String[]{"034", "011", "051", "064"}) for (ToolRegistry.Entry e : tools) if (id.equals(e.id) && e.ready) recommended.add(e);
-                addGrid(recommended);
-                desiredResults.add(acquireAction("查看全部工具", () -> { scope = "全部"; renderNow(); }));
-            } else {
-                section("没有找到匹配工具", "试试名称、用途或编号，例如：图片、录音、PDF");
-                desiredResults.add(acquireAction("清除搜索与分类", () -> { category = "全部分类"; search.setText(""); renderNow(); }));
-            }
-            reconcileChildren(results, desiredResults, null);
-            cardPool.forEachUnused(h -> h.entry = null);
+            section("没有找到匹配工具", "试试名称、用途或编号，例如：图片、录音、PDF、代理");
+            desiredResults.add(acquireAction("清除搜索", () -> search.setText("")));
             return;
         }
-        String current = ""; List<ToolRegistry.Entry> group = new ArrayList<>();
+        String current = "";
+        List<ToolRegistry.Entry> group = new ArrayList<>();
         for (ToolRegistry.Entry e : filtered) {
-            String next = common ? pinned.contains(e.id) ? "置顶工具" : "最近使用" : e.category;
-            if (!next.equals(current)) {
+            if (!e.category.equals(current)) {
                 if (!group.isEmpty()) addGrid(group);
-                group = new ArrayList<>(); current = next; section(current, "");
+                group = new ArrayList<>();
+                current = e.category;
+                section(current, "");
             }
             group.add(e);
         }
         if (!group.isEmpty()) addGrid(group);
-        reconcileChildren(results, desiredResults, null);
-        cardPool.forEachUnused(h -> h.entry = null);
+    }
+
+    private void renderHome(List<ToolRegistry.Entry> visibleTools, Map<String, List<ToolRegistry.Entry>> byCategory) {
+        resultCount.setText("快捷工作台与常用工具 · 长按卡片可置顶");
+
+        section("快捷工作台", "");
+        List<HubSpec> workbenches = Arrays.asList(
+                new HubSpec("影音工作台", "影音工作台", "影音工作台",
+                        byCategory.getOrDefault("影音工作台", Collections.emptyList()).size() + " 项",
+                        previewNames(byCategory.get("影音工作台")),
+                        () -> openCategory("影音工作台")),
+                new HubSpec("图片处理", "图片处理", "图片处理",
+                        byCategory.getOrDefault("图片处理", Collections.emptyList()).size() + " 项",
+                        previewNames(byCategory.get("图片处理")),
+                        () -> openCategory("图片处理")),
+                new HubSpec("文档与 PDF", "文档与 PDF", "文档与 PDF",
+                        byCategory.getOrDefault("文档与 PDF", Collections.emptyList()).size() + " 项",
+                        previewNames(byCategory.get("文档与 PDF")),
+                        () -> openCategory("文档与 PDF")),
+                new HubSpec("安全与隐私", "安全与隐私", "安全与隐私",
+                        byCategory.getOrDefault("安全与隐私", Collections.emptyList()).size() + " 项",
+                        previewNames(byCategory.get("安全与隐私")),
+                        () -> { scope = SCOPE_SECURITY; renderNow(); scrollToTop(); })
+        );
+        addHubGrid(workbenches);
+
+        List<ToolRegistry.Entry> pinnedEntries = new ArrayList<>();
+        List<ToolRegistry.Entry> recentEntries = new ArrayList<>();
+        for (ToolRegistry.Entry e : visibleTools) {
+            if (pinned.contains(e.id)) pinnedEntries.add(e);
+            else if (recent.contains(e.id)) recentEntries.add(e);
+        }
+        recentEntries.sort(Comparator.comparingInt(e -> recent.indexOf(e.id)));
+
+        if (pinnedEntries.isEmpty() && recentEntries.isEmpty()) {
+            section("从这里开始", "用过的工具会自动出现在最近使用中");
+            List<ToolRegistry.Entry> recommended = new ArrayList<>();
+            for (String id : new String[]{"A03", "011", "051", "064"}) {
+                for (ToolRegistry.Entry e : visibleTools) if (id.equals(e.id)) recommended.add(e);
+            }
+            addGrid(recommended);
+            desiredResults.add(acquireAction("浏览 9 大分类目录", () -> {
+                scope = SCOPE_CATEGORIES;
+                category = ALL_CATEGORIES;
+                renderNow();
+                scrollToTop();
+            }));
+            return;
+        }
+        if (!pinnedEntries.isEmpty()) {
+            section("常用置顶", "");
+            addGrid(pinnedEntries);
+        }
+        if (!recentEntries.isEmpty()) {
+            section("最近使用", "");
+            addGrid(recentEntries);
+        }
+    }
+
+    private void renderCategories(Map<String, List<ToolRegistry.Entry>> byCategory, int totalVisible) {
+        if (ALL_CATEGORIES.equals(category)) {
+            resultCount.setText("9 大分类目录 · 共 " + totalVisible + " 个工具");
+            List<HubSpec> hubs = new ArrayList<>(ToolCatalog.CATEGORIES.size());
+            for (String cat : ToolCatalog.CATEGORIES) {
+                List<ToolRegistry.Entry> entries = byCategory.getOrDefault(cat, Collections.emptyList());
+                hubs.add(new HubSpec(cat, cat, cat, entries.size() + " 项", previewNames(entries), () -> openCategory(cat)));
+            }
+            addHubGrid(hubs);
+            return;
+        }
+
+        List<ToolRegistry.Entry> entries = new ArrayList<>(byCategory.getOrDefault(category, Collections.emptyList()));
+        entries.sort(Comparator.comparingInt(e -> pinned.contains(e.id) ? 0 : 1));
+        resultCount.setText(category + " · " + entries.size() + " 个工具");
+        desiredResults.add(acquireAction("← 返回 9 大分类", () -> {
+            category = ALL_CATEGORIES;
+            renderNow();
+            scrollToTop();
+        }));
+        if (entries.isEmpty()) {
+            section("当前分类暂无可用工具", "");
+            return;
+        }
+        addGrid(entries);
+    }
+
+    private void renderFilesTab(List<ToolRegistry.Entry> fileTools) {
+        resultCount.setText("文件与存储 · 共 " + fileTools.size() + " 个工具");
+        addFullWidthHubCard(new HubSpec(
+                "文件与存储", "文件与存储", "双窗口管理器", "核心入口",
+                "MT 风格双窗口浏览、ZIP/APK 免解压提取、文本对比与十六进制编辑",
+                () -> openId("M01")
+        ));
+
+        section("快捷操作", "");
+        List<HubSpec> shortcuts = Arrays.asList(
+                new HubSpec("文件与存储", "文件与存储", "压缩与解压", "F03", "ZIP / 7z / RAR 打包与解压", () -> openId("F03")),
+                new HubSpec("文件与存储", "文件与存储", "压缩包浏览", "M02", "免解压浏览与提取压缩包内容", () -> openId("M02")),
+                new HubSpec("文件与存储", "文件与存储", "大文件清理", "076", "扫描占用空间的大文件", () -> openId("076")),
+                new HubSpec("文件与存储", "文件与存储", "重复文件查找", "F01", "按 SHA-256 查重与清理", () -> openId("F01"))
+        );
+        addHubGrid(shortcuts);
+
+        section("全部文件与存储工具", "");
+        List<ToolRegistry.Entry> sorted = new ArrayList<>(fileTools);
+        sorted.sort(Comparator.comparingInt(e -> pinned.contains(e.id) ? 0 : 1));
+        addGrid(sorted);
+    }
+
+    private void renderSecurityTab(List<ToolRegistry.Entry> securityTools) {
+        resultCount.setText("安全与隐私 · 共 " + securityTools.size() + " 个工具");
+        addFullWidthHubCard(new HubSpec(
+                "安全与隐私", "安全与隐私", "本地加密保险库与验证器", "PKV1 安全域",
+                "离线 Argon2id + AES-256-GCM 保险库与 TOTP 正在收口接入，所有隐私工具集中于此",
+                () -> Toast.makeText(this, "PKV1 加密保险库与 TOTP 入口已预留于安全与隐私中心", Toast.LENGTH_SHORT).show()
+        ));
+
+        section("安全与隐私工具", "离线本地处理，不上传敏感数据");
+        List<ToolRegistry.Entry> sorted = new ArrayList<>(securityTools);
+        sorted.sort(Comparator.comparingInt(e -> pinned.contains(e.id) ? 0 : 1));
+        addGrid(sorted);
+    }
+
+    private String previewNames(List<ToolRegistry.Entry> entries) {
+        if (entries == null || entries.isEmpty()) return "暂无工具";
+        StringBuilder sb = new StringBuilder();
+        int limit = Math.min(3, entries.size());
+        for (int i = 0; i < limit; i++) {
+            if (i > 0) sb.append(" · ");
+            sb.append(entries.get(i).name);
+        }
+        return sb.toString();
     }
 
     private void updateFilters(boolean searching) {
-        boolean visible = "全部".equals(scope) && !searching;
+        boolean visible = SCOPE_CATEGORIES.equals(scope) && !ALL_CATEGORIES.equals(category) && !searching;
         int targetVisibility = visible ? View.VISIBLE : View.GONE;
         if (filters.getVisibility() != targetVisibility) filters.setVisibility(targetVisibility);
         if (!visible) return;
@@ -384,6 +649,33 @@ public final class MainActivity extends BaseToolActivity {
             TextView hint = hintPool.acquire();
             hint.setText(subtitle);
             desiredResults.add(hint);
+        }
+    }
+
+    private void addFullWidthHubCard(HubSpec spec) {
+        HubCardHolder holder = hubCardPool.acquire();
+        bindHubCard(holder, spec);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.setMargins(0, dp(4), 0, dp(10));
+        holder.card.setLayoutParams(lp);
+        desiredResults.add(holder.card);
+    }
+
+    private void addHubGrid(List<HubSpec> specs) {
+        for (int start = 0; start < specs.size(); start += columns) {
+            RowHolder rowHolder = rowPool.acquire();
+            rowSlots.clear();
+            for (int column = 0; column < columns; column++) {
+                if (start + column < specs.size()) {
+                    HubCardHolder holder = hubCardPool.acquire();
+                    bindHubCard(holder, specs.get(start + column));
+                    rowSlots.add(holder.card);
+                } else {
+                    rowSlots.add(spacerPool.acquire());
+                }
+            }
+            reconcileChildren(rowHolder.row, rowSlots, rowHolder.slotParams);
+            desiredResults.add(rowHolder.row);
         }
     }
 
@@ -425,15 +717,15 @@ public final class MainActivity extends BaseToolActivity {
     }
 
     private TextView createSectionHeading() {
-        TextView heading = text("", ink, 18, true);
-        heading.setPadding(dp(2), dp(16), 0, dp(10));
+        TextView heading = text("", ink, 17, true);
+        heading.setPadding(dp(2), dp(14), 0, dp(8));
         heading.setLayoutParams(new LinearLayout.LayoutParams(-1, -2));
         return heading;
     }
 
     private TextView createSectionHint() {
-        TextView hint = text("", muted, 14, false);
-        hint.setPadding(dp(2), 0, 0, dp(14));
+        TextView hint = text("", muted, 13, false);
+        hint.setPadding(dp(2), 0, 0, dp(10));
         hint.setLayoutParams(new LinearLayout.LayoutParams(-1, -2));
         return hint;
     }
@@ -465,6 +757,55 @@ public final class MainActivity extends BaseToolActivity {
         return new RowHolder(row, params);
     }
 
+    private HubCardHolder createHubCardHolder() {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(15), dp(14), dp(14), dp(14));
+        card.setBackground(ToolUi.ripple(this, surface, dp(20), Color.TRANSPARENT, 0));
+        card.setMinimumHeight(dp(122));
+        card.setFocusable(true);
+        LinearLayout top = new LinearLayout(this);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        ToolIconView icon = new ToolIconView(this, "", accent);
+        icon.setPadding(dp(7), dp(7), dp(7), dp(7));
+        GradientDrawable iconBg = ToolUi.fill(tint(accent), dp(12), Color.TRANSPARENT, 0);
+        icon.setBackground(iconBg);
+        top.addView(icon, new LinearLayout.LayoutParams(dp(38), dp(38)));
+        TextView badge = text("", accent, 12, true);
+        badge.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        badge.setPadding(dp(8), 0, dp(2), 0);
+        top.addView(badge, new LinearLayout.LayoutParams(0, -2, 1));
+        card.addView(top);
+        TextView title = text("", ink, 16, true);
+        title.setPadding(0, dp(10), 0, dp(4));
+        card.addView(title);
+        TextView preview = text("", muted, 12, false);
+        preview.setMaxLines(2);
+        preview.setEllipsize(TextUtils.TruncateAt.END);
+        preview.setLineSpacing(dp(2), 1);
+        card.addView(preview);
+        HubCardHolder holder = new HubCardHolder(card, icon, iconBg, badge, title, preview);
+        card.setOnClickListener(v -> { if (holder.action != null) holder.action.run(); });
+        return holder;
+    }
+
+    private void bindHubCard(HubCardHolder holder, HubSpec spec) {
+        holder.action = spec.action;
+        int color = categoryColor(spec.categoryKey);
+        holder.icon.setIcon(spec.iconKey, color);
+        int tintColor = tint(color);
+        if (!holder.tintInitialized || holder.lastTintColor != tintColor) {
+            holder.tintInitialized = true;
+            holder.lastTintColor = tintColor;
+            holder.iconBg.setColor(tintColor);
+        }
+        holder.badge.setText(spec.badge);
+        holder.badge.setTextColor(color);
+        holder.title.setText(spec.title);
+        holder.preview.setText(spec.preview);
+        holder.card.setContentDescription(spec.title + "，" + spec.badge + "，" + spec.preview);
+    }
+
     private CardHolder createCardHolder() {
         LinearLayout card = new LinearLayout(this); card.setOrientation(LinearLayout.VERTICAL); card.setPadding(dp(15), dp(15), dp(13), dp(15));
         card.setBackground(ToolUi.ripple(this, surface, dp(20), Color.TRANSPARENT, 0)); card.setMinimumHeight(dp(146)); card.setFocusable(true);
@@ -477,13 +818,14 @@ public final class MainActivity extends BaseToolActivity {
         star.setPadding(dp(8), 0, dp(3), 0); star.setFocusable(true);
         top.addView(star, new LinearLayout.LayoutParams(0, -2, 1)); card.addView(top);
         TextView name = text("", ink, 16, true); name.setPadding(0, dp(12), 0, dp(5)); card.addView(name);
-        TextView detail = text("", muted, 12, false); detail.setMaxLines(2); detail.setEllipsize(android.text.TextUtils.TruncateAt.END); detail.setLineSpacing(dp(2), 1); card.addView(detail);
+        TextView detail = text("", muted, 12, false); detail.setMaxLines(2); detail.setEllipsize(TextUtils.TruncateAt.END); detail.setLineSpacing(dp(2), 1); card.addView(detail);
         CardHolder holder = new CardHolder(card, icon, iconBg, star, name, detail);
         star.setOnClickListener(v -> { if (holder.entry != null) toolOptions(holder.entry); });
         card.setOnClickListener(v -> { if (holder.entry != null) open(holder.entry); });
         card.setOnLongClickListener(v -> {
             if (holder.entry == null) return true;
-            boolean added = pinned.add(holder.entry.id); if (!added) pinned.remove(holder.entry.id);
+            String pinId = ToolCatalog.canonicalId(holder.entry.id);
+            boolean added = pinned.add(pinId); if (!added) pinned.remove(pinId);
             prefs.edit().putStringSet("pinned", new HashSet<>(pinned)).apply();
             Toast.makeText(this, added ? "已置顶到常用" : "已取消置顶", Toast.LENGTH_SHORT).show(); renderNow(); return true;
         });
@@ -500,7 +842,7 @@ public final class MainActivity extends BaseToolActivity {
             holder.lastTintColor = tintColor;
             holder.iconBg.setColor(tintColor);
         }
-        boolean isPinned = pinned.contains(e.id);
+        boolean isPinned = pinned.contains(ToolCatalog.canonicalId(e.id));
         holder.star.setText(isPinned ? "★  ⋯" : "⋯");
         holder.star.setContentDescription(e.name + "更多操作，置顶或添加桌面快捷方式");
         holder.name.setText(e.name);
@@ -510,10 +852,11 @@ public final class MainActivity extends BaseToolActivity {
     }
 
     private void toolOptions(ToolRegistry.Entry entry) {
+        String pinId = ToolCatalog.canonicalId(entry.id);
         new android.app.AlertDialog.Builder(this).setTitle(entry.name)
-                .setItems(new String[]{pinned.contains(entry.id) ? "取消置顶" : "置顶到常用", "添加桌面快捷方式"}, (dialog, which) -> {
+                .setItems(new String[]{pinned.contains(pinId) ? "取消置顶" : "置顶到常用", "添加桌面快捷方式"}, (dialog, which) -> {
                     if (which == 1) { pinToLauncher(entry); return; }
-                    if (!pinned.add(entry.id)) pinned.remove(entry.id);
+                    if (!pinned.add(pinId)) pinned.remove(pinId);
                     prefs.edit().putStringSet("pinned", new HashSet<>(pinned)).apply(); renderNow();
                 }).setNegativeButton("关闭", null).show();
     }
@@ -536,33 +879,114 @@ public final class MainActivity extends BaseToolActivity {
     }
 
     private int categoryColor(String group) {
-        int[] light = {0xFF7353B7,0xFF3269B5,0xFF087F92,0xFF8A5797,0xFF346DA8,0xFF997021,0xFFB05351,0xFF937326,0xFF167E72,0xFF4C7190,0xFF885CC0};
-        int[] night = {0xFFC5ADF4,0xFF9BBCFF,0xFF7CD6DF,0xFFDEA9E7,0xFF9ACBFF,0xFFE3C57E,0xFFFFB2AD,0xFFE5C884,0xFF87D9CA,0xFFAACDEB,0xFFC7ABF2};
-        int index = ToolCatalog.order(group); return (dark ? night : light)[Math.min(index, light.length - 1)];
+        int[] light = {0xFF087F92, 0xFF7353B7, 0xFF3269B5, 0xFF167E72, 0xFF937326, 0xFFB05351, 0xFF8A5797, 0xFF4C7190, 0xFF346DA8};
+        int[] night = {0xFF7CD6DF, 0xFFC5ADF4, 0xFF9BBCFF, 0xFF87D9CA, 0xFFE5C884, 0xFFFFB2AD, 0xFFDEA9E7, 0xFFAACDEB, 0xFF9ACBFF};
+        int index = ToolCatalog.order(group);
+        return (dark ? night : light)[Math.min(index, light.length - 1)];
     }
+
     private int tint(int color) {
         float weight = dark ? .13f : .09f;
         return Color.rgb(Math.round(Color.red(surface)*(1-weight)+Color.red(color)*weight), Math.round(Color.green(surface)*(1-weight)+Color.green(color)*weight), Math.round(Color.blue(surface)*(1-weight)+Color.blue(color)*weight));
     }
+
     private TextView text(String value, int color, float size, boolean bold) {
         TextView v = new TextView(this); v.setText(value); ToolUi.text(v, color, size);
         if (bold) v.setTypeface(mediumTypeface != null ? mediumTypeface : Typeface.create("sans-serif-medium", Typeface.NORMAL)); return v;
     }
+
     private TextView actionText(String label, Runnable action) {
         TextView v = text(label, accent, 14, true); v.setPadding(dp(4), dp(10), dp(4), dp(10)); v.setMinHeight(dp(48)); v.setGravity(Gravity.CENTER_VERTICAL);
         v.setFocusable(true); v.setBackground(ToolUi.ripple(this, Color.TRANSPARENT, dp(12), Color.TRANSPARENT, 0)); v.setOnClickListener(view -> action.run()); return v;
     }
+
     private void hideKeyboard() {
         search.clearFocus(); InputMethodManager keyboard = (InputMethodManager)getSystemService(INPUT_METHOD_SERVICE);
         if (keyboard != null) keyboard.hideSoftInputFromWindow(search.getWindowToken(), 0);
     }
-    private void openId(String id) {
-        for (ToolRegistry.Entry e : tools) {
-            if (id.equals(e.id)) { open(e); return; }
+    private void initToolPacks() {
+        cn.xianhua.pocketkit.packs.PackStore store = new cn.xianhua.pocketkit.packs.PackStore(
+                getFilesDir().toPath().resolve(cn.xianhua.pocketkit.packs.PackStore.DIR_NAME));
+        packCoordinator = new cn.xianhua.pocketkit.packs.PackInstallCoordinator(
+                store, new cn.xianhua.pocketkit.packs.HttpPackDownloader(this));
+        packCatalogListener = new cn.xianhua.pocketkit.packs.PackInstallCoordinator.Listener() {
+            @Override public void onStateChanged(cn.xianhua.pocketkit.packs.PackInstallCoordinator.PackState state) { }
+            @Override public void onBatchChanged(cn.xianhua.pocketkit.packs.PackInstallCoordinator.BatchSummary summary) { }
+            @Override public void onCatalogMutated(List<cn.xianhua.pocketkit.packs.PackStore.InstalledPack> installed) {
+                syncInstalledPacksToRegistry(installed);
+            }
+        };
+        packCoordinator.addListener(packCatalogListener);
+        ToolRegistry.addReloadListener(registryReloadListener);
+        packCoordinator.refreshFromDiskAsync(cn.xianhua.pocketkit.packs.PackCatalog.all(), () -> {
+            List<cn.xianhua.pocketkit.packs.PackStore.InstalledPack> installed = store.listInstalled();
+            if (!installed.isEmpty() || !ToolRegistry.dynamicEntries().isEmpty()) {
+                syncInstalledPacksToRegistry(installed);
+            }
+        });
+    }
+
+    private static void syncInstalledPacksToRegistry(List<cn.xianhua.pocketkit.packs.PackStore.InstalledPack> installed) {
+        List<ToolRegistry.Entry> dynamic = new ArrayList<>();
+        if (installed != null) {
+            for (cn.xianhua.pocketkit.packs.PackStore.InstalledPack pack : installed) {
+                dynamic.add(ToolRegistry.Entry.dynamicPack(
+                        pack.toolId, pack.name, pack.category, pack.description, pack.module));
+            }
         }
+        ToolRegistry.setDynamicEntries(dynamic);
+    }
+
+    private void openToolPackManager(String focusToolId) {
+        if (packCoordinator == null || isFinishing() || isDestroyed()) return;
+        new cn.xianhua.pocketkit.packs.ToolPackManagerSheet(
+                this, packCoordinator, ink, muted, surface, accent).show(focusToolId);
+    }
+
+    private void openLabs() {
+        if (ToolCatalog.ARCHIVED.isEmpty()) return;
+        new LabsSheet(this, prefs, tools, ink, muted, surface, accent, new LabsSheet.Listener() {
+            @Override public void onOpenArchivedTool(ToolRegistry.Entry entry) { open(entry); }
+            @Override public void onShowInSearchChanged(boolean enabled) { renderNow(); }
+        }, () -> openToolPackManager(null)).show();
+    }
+
+    private void openId(String id) {
+        if (id == null || id.isEmpty()) return;
+        ToolRegistry.Entry directPack = findEntry(id);
+        if (directPack != null && directPack.optionalPack) {
+            open(directPack, id);
+            return;
+        }
+        String canonical = ToolCatalog.canonicalId(id);
+        String launchId = ToolCatalog.resolveLaunchToolId(id);
+        ToolRegistry.Entry target = findEntry(launchId);
+        if (target == null) target = findEntry(canonical);
+        if (target != null) { open(target, canonical); return; }
         Toast.makeText(this, "工具暂不可用，请重新打开应用后重试", Toast.LENGTH_SHORT).show();
     }
+    private ToolRegistry.Entry findEntry(String id) {
+        for (ToolRegistry.Entry e : tools) {
+            if (id.equals(e.id)) return e;
+        }
+        return null;
+    }
     private void open(ToolRegistry.Entry e) {
+        open(e, ToolCatalog.canonicalId(e.id));
+    }
+    private void open(ToolRegistry.Entry e, String canonicalId) {
+        if (e.optionalPack && (e.module == null || e.module.isEmpty())) {
+            hideKeyboard();
+            recent.remove(canonicalId); recent.add(0, canonicalId); if (recent.size() > 20) recent.remove(recent.size() - 1);
+            prefs.edit().putString("recent", String.join(",", recent)).apply();
+            new android.app.AlertDialog.Builder(this)
+                    .setTitle(e.name + "（已安装扩展包）")
+                    .setMessage("该可选扩展包已安装并启用，等待配套动态运行时接入入口后即可直接执行。\n\n" + cn.xianhua.pocketkit.packs.ToolPackManagerSheet.DATA_SAFE_NOTE)
+                    .setPositiveButton("管理扩展包", (dialog, which) -> openToolPackManager(e.id))
+                    .setNegativeButton("关闭", null)
+                    .show();
+            return;
+        }
         if (!e.ensureReady()) {
             String message = e.limitation == null || e.limitation.trim().isEmpty() ? "该功能尚未接通，暂不可用。" : e.limitation;
             Toast.makeText(this, message, Toast.LENGTH_LONG).show();
@@ -570,22 +994,85 @@ public final class MainActivity extends BaseToolActivity {
             return;
         }
         try {
-            hideKeyboard(); startActivity(new Intent(this, e.activityClass()).putExtra("tool_id", e.id).putExtra("title", e.name));
-            recent.remove(e.id); recent.add(0, e.id); if (recent.size() > 20) recent.remove(recent.size() - 1);
+            hideKeyboard();
+            String displayTitle = ToolCatalog.name(canonicalId, e.name);
+            startActivity(new Intent(this, e.activityClass())
+                    .putExtra("tool_id", e.id)
+                    .putExtra("title", displayTitle)
+                    .putExtra(WorkbenchTabBar.EXTRA_ANCHOR, canonicalId));
+            recent.remove(canonicalId); recent.add(0, canonicalId); if (recent.size() > 20) recent.remove(recent.size() - 1);
             prefs.edit().putString("recent", String.join(",", recent)).apply();
         } catch (Exception ex) { fail(ex); }
     }
+
+    @Override protected void onStart() {
+        super.onStart();
+        backSyncActive = true;
+        syncBackInterception();
+    }
+
+    @Override protected void onStop() {
+        backSyncActive = false;
+        backHandle = PredictiveBackBridge.unregister(backHandle);
+        super.onStop();
+    }
+
+    private boolean shouldInterceptBack() {
+        if (search != null && search.length() > 0) return true;
+        if (SCOPE_CATEGORIES.equals(scope) && !ALL_CATEGORIES.equals(category)) return true;
+        return !SCOPE_HOME.equals(scope);
+    }
+
+    private void syncBackInterception() {
+        boolean intercept = backSyncActive && !isFinishing() && !isDestroyed() && shouldInterceptBack();
+        backHandle = PredictiveBackBridge.sync(this, backHandle, intercept, this::onPredictiveBackInvoked);
+    }
+
+    private void onPredictiveBackInvoked() {
+        if (!handleBackNavigation()) {
+            finish();
+        }
+    }
+
+    private boolean handleBackNavigation() {
+        if (search != null && search.length() > 0) {
+            search.setText("");
+            syncBackInterception();
+            return true;
+        }
+        if (SCOPE_CATEGORIES.equals(scope) && !ALL_CATEGORIES.equals(category)) {
+            category = ALL_CATEGORIES;
+            renderNow();
+            scrollToTop();
+            syncBackInterception();
+            return true;
+        }
+        if (!SCOPE_HOME.equals(scope)) {
+            scope = SCOPE_HOME;
+            renderNow();
+            scrollToTop();
+            syncBackInterception();
+            return true;
+        }
+        return false;
+    }
+
+    @SuppressLint("GestureBackNavigation")
+    @Override public void onBackPressed() {
+        if (!handleBackNavigation()) {
+            super.onBackPressed();
+        }
+    }
+
     @Override protected void onSaveInstanceState(Bundle out) {
         out.putString("scope", scope); out.putString("category", category); out.putString("query", search == null ? "" : search.getText().toString()); super.onSaveInstanceState(out);
     }
+
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == cn.xianhua.pocketkit.proxy.ProxyQuickPanel.REQ_VPN_PERMISSION) {
             if (resultCode == RESULT_OK) cn.xianhua.pocketkit.proxy.PocketVpnService.start(this);
             else {
-                // Status is already DISCONNECTED here, so setStatus() short-circuits without
-                // notifying anyone and the switch stayed visually ON. Republishing the same state
-                // re-syncs every listener instead.
                 cn.xianhua.pocketkit.proxy.ProxyState state = cn.xianhua.pocketkit.proxy.ProxyState.get();
                 state.setError("已取消 VPN 授权，未连接");
                 state.refreshStatus();
@@ -593,6 +1080,7 @@ public final class MainActivity extends BaseToolActivity {
             }
         }
     }
+
     private void syncUserLists() {
         if (prefs == null) return;
         Set<String> nextPinned = new HashSet<>();
@@ -608,6 +1096,7 @@ public final class MainActivity extends BaseToolActivity {
         recent.addAll(nextRecent);
         if (changed) renderNow();
     }
+
     @Override protected void onResume() {
         super.onResume();
         if (results != null) {
@@ -615,7 +1104,13 @@ public final class MainActivity extends BaseToolActivity {
             else syncUserLists();
         }
     }
+
     @Override protected void onDestroy() {
+        ToolRegistry.removeReloadListener(registryReloadListener);
+        if (packCoordinator != null) {
+            packCoordinator.removeListener(packCatalogListener);
+            packCoordinator.shutdown();
+        }
         if (searchDebouncer != null) searchDebouncer.cancel();
         super.onDestroy();
     }

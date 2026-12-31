@@ -430,8 +430,9 @@ public final class ProxyRulesSelfTest {
         check(proxySuffix > exactDirect, "exact direct exceptions precede broad proxy suffixes");
         check(chinaDomains > exactDirect, "suffixes follow exact domains");
         int lastSuffix = lastIndexOfField(route, "domain_suffix");
-        check(quicReject > lastSuffix, "local quic reject follows domain rules, got " + quicReject);
-        check(cnCidr > quicReject, "CN cidr after quic reject");
+        check(cnCidr > lastSuffix, "CN cidr follows domain rules, got " + cnCidr);
+        check(quicReject > cnCidr, "local quic reject follows CN cidr, got " + quicReject);
+        check(route.getJSONObject(quicReject).optBoolean("no_drop", false), "local quic reject sets no_drop=true");
         check("proxy".equals(root.getJSONObject("route").getString("final")), "final is proxy");
 
         JSONArray dnsRules = root.getJSONObject("dns").getJSONArray("rules");
