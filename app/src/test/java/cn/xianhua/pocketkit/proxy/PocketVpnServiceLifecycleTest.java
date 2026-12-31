@@ -4,7 +4,10 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
+import android.content.Intent;
 import android.net.VpnService;
+import android.os.PowerManager;
+import cn.xianhua.pocketkit.proxy.PocketVpnService.PowerTransition;
 import cn.xianhua.pocketkit.proxy.PocketVpnService.StartCommandDecision;
 import java.lang.reflect.Modifier;
 import java.nio.charset.StandardCharsets;
@@ -48,6 +51,9 @@ public final class PocketVpnServiceLifecycleTest {
         test.filterValidOutboundsStopsImmediatelyWhenCancelled();
         test.activeStateFieldsAreVolatileAndHotReloadReadsLiveSessionOnWorker();
         test.fallbackValidationUsesBasePreCheckAndCancellation();
+        test.powerTransitionStateMachineDeduplicatesAndRespectsLifecycle();
+        test.notificationPrePostGatingRespectsInteractivePausedThrottleAndDiff();
+        test.powerReceiverCorePausedAndWakeupGatingContractsHold();
         System.out.println("PocketVpnServiceLifecycleTest PASS");
     }
 
@@ -519,9 +525,140 @@ public final class PocketVpnServiceLifecycleTest {
                 coreBody.contains("filterValidOutbounds("));
     }
 
+    @Test
+    public void powerTransitionStateMachineDeduplicatesAndRespectsLifecycle() {
+        // Ignored when not running, stopping, or destroyed.
+        assertEquals(PowerTransition.NONE, PocketVpnService.decidePowerTransition(
+                PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED, true, false, false, false, false));
+        assertEquals(PowerTransition.NONE, PocketVpnService.decidePowerTransition(
+                PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED, true, true, true, false, false));
+        assertEquals(PowerTransition.NONE, PocketVpnService.decidePowerTransition(
+                PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED, true, true, false, true, false));
+        assertEquals(PowerTransition.NONE, PocketVpnService.decidePowerTransition(
+                Intent.ACTION_SCREEN_ON, false, false, false, false, true));
+
+        // Entering Doze pauses once and deduplicates repeated pause intents.
+        assertEquals(PowerTransition.PAUSE, PocketVpnService.decidePowerTransition(
+                PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED, true, true, false, false, false));
+        assertEquals(PowerTransition.NONE, PocketVpnService.decidePowerTransition(
+                PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED, true, true, false, false, true));
+
+        // Exiting Doze wakes once and deduplicates repeated wake intents.
+        assertEquals(PowerTransition.WAKE, PocketVpnService.decidePowerTransition(
+                PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED, false, true, false, false, true));
+        assertEquals(PowerTransition.NONE, PocketVpnService.decidePowerTransition(
+                PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED, false, true, false, false, false));
+
+        // Screen on wakes when paused and deduplicates when active.
+        assertEquals(PowerTransition.WAKE, PocketVpnService.decidePowerTransition(
+                Intent.ACTION_SCREEN_ON, false, true, false, false, true));
+        assertEquals(PowerTransition.NONE, PocketVpnService.decidePowerTransition(
+                Intent.ACTION_SCREEN_ON, false, true, false, false, false));
+
+        // Screen off does not immediately pause active background traffic.
+        assertEquals(PowerTransition.NONE, PocketVpnService.decidePowerTransition(
+                Intent.ACTION_SCREEN_OFF, false, true, false, false, false));
+    }
+
+    @Test
+    public void notificationPrePostGatingRespectsInteractivePausedThrottleAndDiff() {
+        assertFalse("non-interactive screen must suppress notification posts",
+                PocketVpnService.shouldPostNotificationUpdate(false, false, 10_000L, 0L, "new", "old"));
+        assertFalse("paused core must suppress notification posts",
+                PocketVpnService.shouldPostNotificationUpdate(true, true, 10_000L, 0L, "new", "old"));
+        assertFalse("unchanged text must suppress notification posts",
+                PocketVpnService.shouldPostNotificationUpdate(true, false, 10_000L, 0L, "same", "same"));
+        assertFalse("updates within 2s window must be throttled before main.post",
+                PocketVpnService.shouldPostNotificationUpdate(true, false, 5_500L, 4_000L, "new", "old"));
+        assertTrue("interactive update after >=2s with changed text must post",
+                PocketVpnService.shouldPostNotificationUpdate(true, false, 6_000L, 4_000L, "new", "old"));
+        assertTrue("first interactive update with lastPostMs=0 must post",
+                PocketVpnService.shouldPostNotificationUpdate(true, false, 500L, 0L, "new", ""));
+    }
+
+    @Test
+    public void powerReceiverCorePausedAndWakeupGatingContractsHold() throws Exception {
+        assertTrue("corePaused must be volatile",
+                Modifier.isVolatile(PocketVpnService.class.getDeclaredField("corePaused").getModifiers()));
+        assertTrue("screenInteractive must be volatile",
+                Modifier.isVolatile(PocketVpnService.class.getDeclaredField("screenInteractive").getModifiers()));
+
+        String serviceSource = readServiceSource();
+
+        // onCreate dynamic receiver registration with RECEIVER_NOT_EXPORTED on API 33+
+        int onCreateStart = serviceSource.indexOf("@Override public void onCreate()");
+        int onCreateEnd = serviceSource.indexOf("private boolean promoteToForeground(", onCreateStart);
+        String onCreateBody = serviceSource.substring(onCreateStart, onCreateEnd);
+        assertTrue("onCreate must register ACTION_SCREEN_OFF, ACTION_SCREEN_ON, ACTION_DEVICE_IDLE_MODE_CHANGED",
+                onCreateBody.contains("Intent.ACTION_SCREEN_OFF")
+                        && onCreateBody.contains("Intent.ACTION_SCREEN_ON")
+                        && onCreateBody.contains("PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED")
+                        && onCreateBody.contains("Context.RECEIVER_NOT_EXPORTED")
+                        && onCreateBody.contains("Build.VERSION_CODES.TIRAMISU"));
+
+        // onDestroy safe unregistration
+        int onDestroyStart = serviceSource.indexOf("@Override public void onDestroy()");
+        int onDestroyEnd = serviceSource.indexOf("private Notification notification(", onDestroyStart);
+        String onDestroyBody = serviceSource.substring(onDestroyStart, onDestroyEnd);
+        assertTrue("onDestroy must unregister powerStateReceiver inside IllegalArgumentException catch",
+                onDestroyBody.contains("unregisterReceiver(powerStateReceiver)")
+                        && onDestroyBody.contains("catch (IllegalArgumentException"));
+
+        // closeCore resets corePaused
+        int closeStart = serviceSource.indexOf("private void closeCore()");
+        int closeEnd = serviceSource.indexOf("private void fail(", closeStart);
+        String closeBody = serviceSource.substring(closeStart, closeEnd);
+        assertTrue("closeCore must reset corePaused = false",
+                closeBody.contains("corePaused = false;"));
+
+        // handlePowerEvent serializes on worker under CORE_LOCK with full guards
+        int powerStart = serviceSource.indexOf("private void handlePowerEvent(");
+        int powerEnd = serviceSource.indexOf("private String formatNotificationText(", powerStart);
+        String powerBody = serviceSource.substring(powerStart, powerEnd);
+        assertTrue("handlePowerEvent must execute on worker under CORE_LOCK and invoke current.pause()/wake()",
+                powerBody.contains("worker.execute(")
+                        && powerBody.contains("synchronized (CORE_LOCK)")
+                        && powerBody.contains("coreOwner != PocketVpnService.this")
+                        && powerBody.contains("current.pause()")
+                        && powerBody.contains("current.wake()")
+                        && powerBody.contains("updateNotification(true)"));
+
+        // startCoreLocked uses enabled nodes only
+        int coreStart = serviceSource.indexOf("private void startCoreLocked(");
+        int coreEnd = serviceSource.indexOf("private static void initializeCore(", coreStart);
+        String coreBody = serviceSource.substring(coreStart, coreEnd);
+        assertTrue("startCoreLocked must iterate profiles.getEnabledNodes()",
+                coreBody.contains("profiles.getEnabledNodes()"));
+        assertFalse("startCoreLocked must not iterate profiles.getNodes()",
+                coreBody.contains("profiles.getNodes()"));
+
+        // Option 1 UI/state source contracts
+        String proxyStateSource = readProxySource("ProxyState.java");
+        int emitStart = proxyStateSource.indexOf("private void emit(");
+        int emitEnd = proxyStateSource.indexOf("public void addListener(", emitStart);
+        assertTrue("ProxyState.emit must short-circuit when listeners.isEmpty()",
+                proxyStateSource.substring(emitStart, emitEnd).contains("if (listeners.isEmpty()) return;"));
+
+        String quickPanelSource = readProxySource("ProxyQuickPanel.java");
+        assertTrue("ProxyQuickPanel must override onWindowVisibilityChanged to gate listener registration",
+                quickPanelSource.contains("onWindowVisibilityChanged(int visibility)")
+                        && quickPanelSource.contains("updateListenerRegistration()"));
+
+        String activitySource = readProxySource("ProxyActivity.java");
+        assertTrue("ProxyActivity must guard durationTicker and onStatusChanged with isStarted",
+                activitySource.contains("private boolean isStarted;")
+                        && activitySource.contains("isStarted = true;")
+                        && activitySource.contains("isStarted = false;")
+                        && activitySource.contains("if (!isStarted) return;"));
+    }
+
     private static String readServiceSource() throws Exception {
-        Path rel = Path.of("app/src/main/java/cn/xianhua/pocketkit/proxy/PocketVpnService.java");
-        Path file = Files.isRegularFile(rel) ? rel : Path.of("src/main/java/cn/xianhua/pocketkit/proxy/PocketVpnService.java");
+        return readProxySource("PocketVpnService.java");
+    }
+
+    private static String readProxySource(String fileName) throws Exception {
+        Path rel = Path.of("app/src/main/java/cn/xianhua/pocketkit/proxy/" + fileName);
+        Path file = Files.isRegularFile(rel) ? rel : Path.of("src/main/java/cn/xianhua/pocketkit/proxy/" + fileName);
         return new String(Files.readAllBytes(file), StandardCharsets.UTF_8);
     }
 }

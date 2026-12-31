@@ -52,6 +52,7 @@ public final class ProxyState {
                 .putString("outbound_mode", mode.name()).putString("last_selected_proxy", selectedProxy).apply();
     }
     private void emit(Consumer<StateListener> callback) {
+        if (listeners.isEmpty()) return;
         main.post(() -> { for (StateListener listener : listeners) try { callback.accept(listener); } catch (RuntimeException ignored) { } });
     }
     public void addListener(StateListener listener) {
@@ -142,6 +143,7 @@ public final class ProxyState {
         if (uploadSpeedBps > peakUploadBps) peakUploadBps = uploadSpeedBps;
         if (downloadSpeedBps > peakDownloadBps) peakDownloadBps = downloadSpeedBps;
         totalUpload += Math.max(0, deltaUp); totalDownload += Math.max(0, deltaDown);
+        if (listeners.isEmpty()) return;
         long sent = totalUpload, received = totalDownload;
         emit(l -> l.onTrafficUpdated(Math.max(0, up), Math.max(0, down), sent, received));
     }

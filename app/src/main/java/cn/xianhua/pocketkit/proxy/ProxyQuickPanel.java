@@ -35,6 +35,9 @@ public final class ProxyQuickPanel extends LinearLayout implements ProxyState.St
     private TextView totalText;
 
     private boolean isUpdatingUi = false;
+    private boolean attached = false;
+    private boolean windowVisible = false;
+    private boolean listenerRegistered = false;
 
     public ProxyQuickPanel(Activity activity, int ink, int muted, int surface, int accent) {
         super(activity);
@@ -263,19 +266,42 @@ public final class ProxyQuickPanel extends LinearLayout implements ProxyState.St
         }
     }
 
-    @Override
-    protected void onAttachedToWindow() {
-        super.onAttachedToWindow();
-        ProxyState.get().addListener(this);
-        if (ProxyState.get().getStatus() == ProxyState.Status.CONNECTED
-                && ("未检测".equals(ProxyState.get().getOutboundIp()) || "未连接".equals(ProxyState.get().getOutboundIp()))) {
-            OutboundIpDetector.refresh();
+    private void updateListenerRegistration() {
+        boolean shouldListen = attached && windowVisible;
+        if (shouldListen == listenerRegistered) return;
+        listenerRegistered = shouldListen;
+        if (shouldListen) {
+            ProxyState.get().addListener(this);
+            if (ProxyState.get().getStatus() == ProxyState.Status.CONNECTED
+                    && ("未检测".equals(ProxyState.get().getOutboundIp()) || "未连接".equals(ProxyState.get().getOutboundIp()))) {
+                OutboundIpDetector.refresh();
+            }
+        } else {
+            ProxyState.get().removeListener(this);
+            handler.removeCallbacksAndMessages(null);
         }
     }
 
     @Override
+    protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        attached = true;
+        windowVisible = getWindowVisibility() == VISIBLE;
+        updateListenerRegistration();
+    }
+
+    @Override
+    protected void onWindowVisibilityChanged(int visibility) {
+        super.onWindowVisibilityChanged(visibility);
+        windowVisible = visibility == VISIBLE;
+        updateListenerRegistration();
+    }
+
+    @Override
     protected void onDetachedFromWindow() {
-        ProxyState.get().removeListener(this);
+        attached = false;
+        windowVisible = false;
+        updateListenerRegistration();
         super.onDetachedFromWindow();
     }
 

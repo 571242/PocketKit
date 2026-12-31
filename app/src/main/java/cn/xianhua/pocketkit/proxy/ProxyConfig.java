@@ -408,6 +408,7 @@ public final class ProxyConfig {
             urltest.put("url", "http://www.gstatic.com/generate_204");
             urltest.put("interval", "5m");
             urltest.put("tolerance", 50);
+            urltest.put("idle_timeout", "15m");
             urltest.put("interrupt_exist_connections", false);
             outbounds.add(urltest);
 

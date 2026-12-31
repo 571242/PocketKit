@@ -140,10 +140,13 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
     private TextView btnDualExit, btnSiteMatrix;
     private LinearLayout siteMatrixContainer;
 
+    private boolean isStarted;
+
     private final Runnable durationTicker = new Runnable() {
         @Override public void run() {
+            if (!isStarted) return;
             refreshHeroHeader();
-            if (ProxyState.get().getStatus() == ProxyState.Status.CONNECTED) {
+            if (isStarted && ProxyState.get().getStatus() == ProxyState.Status.CONNECTED) {
                 handler.postDelayed(this, 1000L);
             }
         }
@@ -2454,6 +2457,7 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
     @Override
     protected void onStart() {
         super.onStart();
+        isStarted = true;
         reconcileSelection(false);
         ProxyState.get().addListener(this);
         if (ProxyState.get().getStatus() == ProxyState.Status.CONNECTED) {
@@ -2469,6 +2473,7 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
 
     @Override
     protected void onStop() {
+        isStarted = false;
         handler.removeCallbacks(durationTicker);
         ProxyState.get().removeListener(this);
         // 切入后台立即急停带宽测速，严防后台偷跑流量
@@ -2490,6 +2495,7 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
     @Override
     public void onStatusChanged(ProxyState.Status status) {
         handler.post(() -> {
+            if (!isStarted) return;
             updateDot(status);
             btnMainToggle.setEnabled(status != ProxyState.Status.DISCONNECTING);
             handler.removeCallbacks(durationTicker);
@@ -2498,7 +2504,7 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
                     tvStatusSubtitle.setText("已连接 · " + ProxyState.get().getSelectedProxy());
                     btnMainToggle.setText("断开");
                     btnMainToggle.setBackground(ToolUi.ripple(this, COLOR_RED, dp(14), Color.TRANSPARENT, 0));
-                    handler.post(durationTicker);
+                    if (isStarted) handler.post(durationTicker);
                     break;
                 case CONNECTING:
                     tvStatusSubtitle.setText("正在建立代理隧道…");
