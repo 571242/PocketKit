@@ -861,6 +861,15 @@
     ]
   },
   {
+    "id": "I04",
+    "name": "证件照制作",
+    "category": "图片编辑",
+    "module": "IdPhotoActivity",
+    "enhancements": [
+      "一寸/二寸/小一寸/护照/签证 300 DPI 标准尺寸裁剪、头肩辅助线、纯色边缘泛洪换底（白/蓝/红）与 4R（6寸）排版 JPG/PNG 导出"
+    ]
+  },
+  {
     "id": "U01",
     "name": "USB 采集卡显示屏",
     "category": "设备测量",
