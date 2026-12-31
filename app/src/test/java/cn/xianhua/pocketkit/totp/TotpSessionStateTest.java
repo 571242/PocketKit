@@ -1,5 +1,6 @@
 package cn.xianhua.pocketkit.totp;
 
+import cn.xianhua.pocketkit.TestPaths;
 import cn.xianhua.pocketkit.vault.VaultDocument;
 import cn.xianhua.pocketkit.vault.VaultEntry;
 import cn.xianhua.pocketkit.vault.VaultStore;
@@ -142,5 +143,95 @@ public class TotpSessionStateTest {
         assertEquals("287082", restored.generateCode(59L));
         restored.wipe();
         assertTrue(restored.isWiped());
+    }
+
+    @Test
+    public void totpActivityDeletionPersistsTombstoneAndHidesDeletedAccount() throws Exception {
+        File dir = tempFolder.newFolder("totp-tombstone");
+        VaultStore store = VaultStore.forDirectory(dir);
+        char[] password = "MasterPassword-Tombstone-Test".toCharArray();
+
+        VaultEntry totp1 = TotpAccount.toVaultEntry(
+                "totp-1", "GitHub", "alice@example.com",
+                "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", 6, 30, TotpGenerator.Algorithm.SHA1);
+        VaultEntry totp2 = TotpAccount.toVaultEntry(
+                "totp-2", "GitLab", "bob@example.com",
+                "MFRGGZDFMZTWQ2LK", 6, 30, TotpGenerator.Algorithm.SHA1);
+
+        VaultDocument initial = store.create(VaultDocument.of(Arrays.asList(totp1, totp2)), password);
+        assertEquals(2, TotpActivity.extractTotpAccounts(initial).size());
+
+        long deletedAt = 1_700_000_000_000L;
+        VaultDocument deletedDoc = TotpActivity.markEntryDeleted(initial, "totp-1", deletedAt);
+        VaultDocument saved = store.save(deletedDoc, password);
+
+        // Tombstone remains in persisted entries with deleted=true, while active list hides it.
+        assertEquals(2, saved.getEntries().size());
+        VaultEntry tombstoned = saved.getEntries().get(0);
+        assertEquals("totp-1", tombstoned.getId());
+        assertTrue(tombstoned.isDeleted());
+        assertEquals(deletedAt, tombstoned.getUpdatedAtEpochMs());
+        assertEquals(initial.getEntries().get(0).getRevision() + 1L, tombstoned.getRevision());
+
+        List<TotpAccount> activeAccounts = TotpActivity.extractTotpAccounts(saved);
+        assertEquals(1, activeAccounts.size());
+        assertEquals("totp-2", activeAccounts.get(0).getId());
+        TotpSessionState.wipeAccounts(activeAccounts);
+    }
+
+    @Test
+    public void unlockWithoutDuplicateMasterKeySucceedsAndWipesOnLock() throws Exception {
+        File dir = tempFolder.newFolder("totp-single-kdf");
+        VaultStore store = VaultStore.forDirectory(dir);
+        char[] createPw = "MasterPassword-SingleKdf".toCharArray();
+
+        VaultDocument created = TotpActivity.unlockOrCreateVault(store, true, createPw);
+        assertEquals(0, created.getEntries().size());
+
+        char[] unlockPw = "MasterPassword-SingleKdf".toCharArray();
+        VaultDocument unlocked = TotpActivity.unlockOrCreateVault(store, false, unlockPw);
+        assertEquals(created.getVaultId(), unlocked.getVaultId());
+
+        byte[] secret = "12345678901234567890".getBytes(StandardCharsets.US_ASCII);
+        TotpAccount acc = new TotpAccount("id-1", "GitHub", "alice", secret, 6, 30, TotpGenerator.Algorithm.SHA1);
+
+        TotpSessionState session = new TotpSessionState();
+        session.unlock(unlockPw, unlocked, Collections.singletonList(acc));
+        assertTrue(session.isUnlocked());
+
+        session.lock();
+        assertFalse(session.isUnlocked());
+        assertArrayEquals(new char[unlockPw.length], unlockPw);
+        assertArrayEquals(new byte[secret.length], secret);
+        assertTrue(acc.isWiped());
+    }
+
+    @Test
+    public void totpActivityLifecycleAndSingleKdfContracts() throws Exception {
+        // Host JVM <clinit> safety check (required by tools/release-coverage.py).
+        assertTrue(TotpActivity.supports("T01"));
+
+        String source = TestPaths.readRepoFile(
+                "app/src/main/java/cn/xianhua/pocketkit/totp/TotpActivity.java");
+
+        // Requirement 2: persistDeletedEntry uses markEntryDeleted -> VaultDocument.withDeletedEntry.
+        assertTrue(source.contains("baseDoc.withDeletedEntry(entryId, deletedAtEpochMs)"));
+
+        // Requirement 3: onDestroy does not wipe all messages / cancel app-scoped clipboard clear.
+        assertFalse("onDestroy must not call removeCallbacksAndMessages(null)",
+                source.contains("removeCallbacksAndMessages(null)"));
+        assertTrue(source.contains("TotpClipboardClearScheduler.getInstance().scheduleClear("));
+
+        // Requirement 4a: onStart clears sensitive views when grace period expires.
+        int onStartIdx = source.indexOf("protected void onStart()");
+        int onFocusIdx = source.indexOf("public void onWindowFocusChanged(");
+        assertTrue(onStartIdx > 0 && onFocusIdx > onStartIdx);
+        String onStartBody = source.substring(onStartIdx, onFocusIdx);
+        assertTrue("onStart must call clearSensitiveViewsAndLockUi on timeout",
+                onStartBody.contains("clearSensitiveViewsAndLockUi("));
+
+        // Requirement 4b: TotpActivity must not call VaultKeyDerivation.deriveMasterKey directly.
+        assertFalse("TotpActivity must not derive master key a second time on unlock",
+                source.contains("VaultKeyDerivation.deriveMasterKey("));
     }
 }

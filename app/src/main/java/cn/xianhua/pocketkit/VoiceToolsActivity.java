@@ -108,8 +108,9 @@ public class VoiceToolsActivity extends BaseToolActivity {
     private TtsHelper ttsHelper;
     private File synthesizedInput;
     private String inputMode;
+    private Spinner inputModeSpinner;
+    private boolean updatingInputSpinner;
     private final Map<String, LinearLayout> inputPanels = new LinkedHashMap<>();
-    private final Map<String, TextView> inputTabs = new LinkedHashMap<>();
 
     @Override
     protected void onCreate(Bundle state) {
@@ -186,48 +187,43 @@ public class VoiceToolsActivity extends BaseToolActivity {
         return id == null || id.isEmpty() ? "缺少 tool_id。" : "暂时没有这个音频工具。";
     }
 
+    private static final String[] INPUT_MODE_IDS = { "048", "V01", "V02" };
+    private static final String[] INPUT_MODE_LABELS = { "文字配音", "录音变声", "导入音频" };
+
     private void buildInputSwitcher() {
-        LinearLayout tabs = new LinearLayout(this);
-        tabs.setPadding(0, dp(8), 0, dp(12));
-        body.addView(tabs);
-        String[] ids = { "048", "V01", "V02" };
-        String[] labels = { "文字配音", "录音变声", "导入音频" };
-        for (int i = 0; i < ids.length; i++) {
-            String mode = ids[i];
-            TextView tab = new TextView(this);
-            tab.setText(labels[i]);
-            ToolUi.text(tab, muted, 14);
-            tab.setGravity(Gravity.CENTER);
-            tab.setMinHeight(dp(52));
-            tab.setPadding(dp(4), dp(10), dp(4), dp(10));
-            tab.setFocusable(true);
-            tab.setOnClickListener(v -> {
+        inputModeSpinner = select("输入来源", INPUT_MODE_LABELS);
+        inputModeSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override
+            public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
+                if (updatingInputSpinner || position < 0 || position >= INPUT_MODE_IDS.length) return;
+                String mode = INPUT_MODE_IDS[position];
+                if (mode.equals(inputMode)) return;
                 if (operationRunning.get()) {
                     show("请先停止或取消当前任务，再切换输入方式。");
+                    syncInputSpinnerSelection();
                     return;
                 }
-                if (!mode.equals(inputMode)) {
-                    inputMode = mode;
-                    refreshInputMode();
-                }
-            });
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1);
-            lp.setMargins(0, 0, i < 2 ? dp(6) : 0, 0);
-            tabs.addView(tab, lp);
-            inputTabs.put(mode, tab);
-        }
+                inputMode = mode;
+                refreshInputMode();
+            }
+
+            @Override
+            public void onNothingSelected(AdapterView<?> parent) {}
+        });
         LinearLayout page = body;
-        for (String mode : ids) {
+        for (String mode : INPUT_MODE_IDS) {
             LinearLayout panel = new LinearLayout(this);
             panel.setOrientation(LinearLayout.VERTICAL);
             panel.setPadding(dp(16), dp(10), dp(16), dp(16));
             panel.setBackground(ToolUi.fill(surface, dp(20), Color.TRANSPARENT, 0));
+            LinearLayout.LayoutParams panelLp = new LinearLayout.LayoutParams(-1, -2);
+            panelLp.topMargin = dp(8);
             body = panel;
             if ("048".equals(mode)) buildTextInput();
             else if ("V01".equals(mode)) buildRecorderInput();
             else buildFileInput();
             body = page;
-            page.addView(panel);
+            page.addView(panel, panelLp);
             inputPanels.put(mode, panel);
         }
     }
@@ -236,15 +232,23 @@ public class VoiceToolsActivity extends BaseToolActivity {
         for (Map.Entry<String, LinearLayout> panel : inputPanels.entrySet()) {
             panel.getValue().setVisibility(panel.getKey().equals(inputMode) ? View.VISIBLE : View.GONE);
         }
-        for (Map.Entry<String, TextView> entry : inputTabs.entrySet()) {
-            boolean selected = entry.getKey().equals(inputMode);
-            TextView tab = entry.getValue();
-            tab.setSelected(selected);
-            tab.setTextColor(selected ? surface : muted);
-            tab.setBackground(ToolUi.ripple(this, selected ? accent : surface, dp(14), Color.TRANSPARENT, 0));
-        }
+        syncInputSpinnerSelection();
         if (convertButton != null) {
             convertButton.setText("048".equals(inputMode) ? "合成并渲染效果" : "渲染效果");
+        }
+    }
+
+    private void syncInputSpinnerSelection() {
+        if (inputModeSpinner == null) return;
+        for (int i = 0; i < INPUT_MODE_IDS.length; i++) {
+            if (INPUT_MODE_IDS[i].equals(inputMode)) {
+                if (inputModeSpinner.getSelectedItemPosition() != i) {
+                    updatingInputSpinner = true;
+                    inputModeSpinner.setSelection(i, false);
+                    updatingInputSpinner = false;
+                }
+                break;
+            }
         }
     }
 

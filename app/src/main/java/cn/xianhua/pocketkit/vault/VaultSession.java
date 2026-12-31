@@ -1,6 +1,8 @@
 package cn.xianhua.pocketkit.vault;
 
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Objects;
 
 /**
@@ -13,6 +15,7 @@ import java.util.Objects;
 public final class VaultSession implements AutoCloseable {
 
     private final VaultStore store;
+    private final List<Runnable> lockListeners = new ArrayList<>();
     private char[] masterPasswordCopy;
     private VaultDocument currentDocument;
     private boolean locked;
@@ -83,15 +86,59 @@ public final class VaultSession implements AutoCloseable {
     }
 
     /**
-     * Locks the session, zeroizing the held master password {@code char[]} in memory
-     * and clearing the in-memory decrypted document reference.
+     * Registers a callback invoked when {@link #lock()} or {@link #close()} runs.
+     * If the session is already locked, {@code listener} is invoked immediately.
      */
-    public synchronized void lock() {
-        if (!locked) {
+    public void addLockListener(Runnable listener) {
+        Objects.requireNonNull(listener, "listener");
+        boolean alreadyLocked;
+        synchronized (this) {
+            alreadyLocked = locked;
+            if (!alreadyLocked && !lockListeners.contains(listener)) {
+                lockListeners.add(listener);
+            }
+        }
+        if (alreadyLocked) {
+            notifyListenerSafely(listener);
+        }
+    }
+
+    /**
+     * Unregisters a previously added lock listener.
+     */
+    public synchronized void removeLockListener(Runnable listener) {
+        if (listener != null) {
+            lockListeners.remove(listener);
+        }
+    }
+
+    /**
+     * Locks the session, zeroizing the held master password {@code char[]} in memory,
+     * clearing the in-memory decrypted document reference, and notifying lock listeners.
+     */
+    public void lock() {
+        List<Runnable> listenersToNotify;
+        synchronized (this) {
+            if (locked) {
+                return;
+            }
             VaultKeyDerivation.wipe(masterPasswordCopy);
             masterPasswordCopy = null;
             currentDocument = null;
             locked = true;
+            listenersToNotify = new ArrayList<>(lockListeners);
+            lockListeners.clear();
+        }
+        for (Runnable listener : listenersToNotify) {
+            notifyListenerSafely(listener);
+        }
+    }
+
+    private static void notifyListenerSafely(Runnable listener) {
+        try {
+            listener.run();
+        } catch (RuntimeException ignored) {
+            // Never allow a faulty listener to prevent lock completion or other listeners from running.
         }
     }
 
