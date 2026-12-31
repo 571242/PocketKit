@@ -1,7 +1,9 @@
 package cn.xianhua.pocketkit;
 
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Set;
 
 /** Verified one-line user descriptions; limitations stay inside tools. */
 public final class ToolDescriptions {
@@ -12,46 +14,44 @@ public final class ToolDescriptions {
         COPY.put("I02", "取样背景或文字，贴到图片里修字");
         COPY.put("I03", "抠章签名、图片与 PDF 盖章加水印、PDF 加密解密与图层提取验真");
         COPY.put("I04", "一寸/二寸/护照签证 300 DPI 头肩引导裁剪、纯色换底与 6 寸 4R 排版导出");
-        COPY.put("N01", "同一局域网，浏览器互传文件与文字");
+        COPY.put("N01", "局域网浏览器互传文件与文字，支持切换 FTP 共享");
         COPY.put("N02", "无痕浏览，退出即清除，可冻结会话下次接着看");
         COPY.put("N03", "从分享链接提取视频、音频和网页文字");
         COPY.put("F01", "按文件内容查重，确认后再清理");
         COPY.put("F02", "预览批量改名，替换、加前后缀与序号");
-        COPY.put("F03", "创建 ZIP，解压 ZIP、7z 与 RAR");
+        COPY.put("F03", "创建与解压 ZIP/7z/RAR，支持压缩包免解压直览提取");
         COPY.put("V03", "悬浮录音与变声，拖到侧边收起，点击小球展开");
         COPY.put("C02", "本机识别开屏跳过按钮，支持排除应用");
-        COPY.put("V01", "文字配音、录音与导入音频，共用音色试听导出");
+        COPY.put("V01", "文字配音、录音变声、悬浮录音、视频压缩裁剪与音轨提取");
         COPY.put("V02", "导入音频，在本机转换音效并导出新文件");
-        COPY.put("M01", "MT 风格双窗管理本地、压缩包免解压、APK 透视与远程目录");
+        COPY.put("M01", "双窗口管理本地/远程目录，内置文本对比、十六进制与哈希校验");
         COPY.put("M02", "免解压直览 ZIP/7z/RAR/APK，支持增删改提取与加密解密");
         COPY.put("M03", "深度透视应用签名、反编译 AXML 并导出安装包与图标");
         COPY.put("M04", "Myers 算法双窗差异对比，字符级高亮并支持导出补丁");
         COPY.put("M05", "增强十六进制编辑器，支持分页修改、搜索与多进制检查");
         COPY.put("M06", "计算与核对文件 MD5、SHA-1、SHA-256、SHA-512 与 CRC32");
         COPY.put("P01", "多订阅代理、HTTP 204 并发测速、实时带宽仪表盘与分流诊断");
-        COPY.put("N04", "网卡全景、TCP Ping、并发端口扫描、局域网雷达与 TLS 证书检查");
+        COPY.put("N04", "端口扫描、局域网雷达、域名、IP、测速、短链与网页源码");
+        COPY.put("N05", "持久登录态极简浏览器，内置脚本支持后台挂机与视频助手");
         COPY.put("N06", "Wake-on-LAN 局域网唤醒、设备档案与 IPv4/IPv6 CIDR 子网计算拆分");
-        COPY.put("D02", "时间戳、JWT 离线验签、JSON/URL 拆解、正则高亮与全量文本哈希");
+        COPY.put("D02", "编码转换、JWT/JSON/正则/哈希、密钥与链接净化、进制/Base64/摩斯");
         COPY.put("D03", "加密随机口令与信息熵评估、UUID v7 生成、分享链接去追踪净化");
         COPY.put("D05", "Argon2id + AES-256-GCM 零知识离线密码与安全笔记保险库，支持分类检索、加密备份与密文同步");
         COPY.put("104", "查询词语的近义词和反义词");
         COPY.put("105", "查询地区邮政编码");
         COPY.put("106", "查询历史上的当天事件");
-        COPY.put("110", "查询京东优惠券信息");
         COPY.put("111", "打开 QQ 指定会话");
-        COPY.put("112", "查询淘宝优惠券信息");
         COPY.put("113", "使用图片搜索番剧信息");
-        COPY.put("002", "转换 HEX、RGB 等常见颜色格式");
+        COPY.put("002", "颜色码转换、配色方案、图片取色器与渐变背景制作");
         COPY.put("003", "根据基础颜色生成配色方案");
         COPY.put("004", "从图片中选取颜色并查看色值");
         COPY.put("005", "在画布上自由绘图");
         COPY.put("007", "合成 GIF 或拆分动画帧");
         COPY.put("008", "生成渐变效果图片");
-        COPY.put("009", "生成手机壁纸图片");
         COPY.put("010", "将图片上传并生成链接");
-        COPY.put("011", "调整图片尺寸或压缩质量");
+        COPY.put("011", "图片压缩、基础裁剪旋转、清晰度增强、拉伸修复与分辨率提升");
         COPY.put("012", "查看照片 EXIF 信息并清除隐私元数据");
-        COPY.put("013", "将多张图片拼接成一张长图");
+        COPY.put("013", "多图拼接、九宫格切图、文字转图与像素文字化");
         COPY.put("014", "在图片和 Base64 文本间转换");
         COPY.put("015", "给图片添加文字水印");
         COPY.put("018", "将图片切分为九宫格");
@@ -81,7 +81,7 @@ public final class ToolDescriptions {
         COPY.put("046", "拆分文本并辅助选词");
         COPY.put("048", "使用系统语音朗读文字");
         COPY.put("050", "根据身高体重计算 BMI");
-        COPY.put("051", "进行基础数学计算");
+        COPY.put("051", "科学计算器、单位/汇率换算、日期时间计算、BMI 与大写金额");
         COPY.put("052", "换算不同货币汇率");
         COPY.put("053", "计算两个日期之间的时间");
         COPY.put("054", "制作横向滚动的手持弹幕");
@@ -92,20 +92,20 @@ public final class ToolDescriptions {
         COPY.put("061", "记录并计算比赛分数");
         COPY.put("062", "以全屏方式显示时间");
         COPY.put("063", "换算时分秒等时间长度");
-        COPY.put("064", "设置倒计时提醒");
+        COPY.put("064", "倒计时、番茄时钟、全屏翻页时间屏幕与纪念日");
         COPY.put("065", "使用番茄工作法安排专注时间");
         COPY.put("066", "换算长度、面积等常用单位");
-        COPY.put("067", "显示设备方向和指南针读数");
+        COPY.put("067", "指南针、水平仪、金属探测、噪音分贝测量与屏幕直尺");
         COPY.put("068", "显示设备水平倾斜角度");
         COPY.put("069", "读取磁场强度变化");
         COPY.put("070", "读取环境声音分贝变化");
         COPY.put("071", "保留定时录制入口并生成通用自动化脚本");
-        COPY.put("C01", "编辑、保存并执行本地自动化脚本");
+        COPY.put("C01", "录制回放自动化连点脚本，内置定时抢票助手");
         COPY.put("072", "贴边立尺、游标卡尺测距与屏幕测量校准");
         COPY.put("073", "让设备按指定模式振动");
         COPY.put("074", "扫描并清理安装包文件");
-        COPY.put("075", "查看和管理已安装应用");
-        COPY.put("076", "查找指定范围内的大文件");
+        COPY.put("075", "查看管理已安装应用，支持 APK 提取导出与签名透视");
+        COPY.put("076", "统一清理大文件、安装包、重复文件、空文件夹与空文件");
         COPY.put("077", "查看设备硬件和系统信息");
         COPY.put("078", "查找空文件夹并清理");
         COPY.put("079", "查找空文件并清理");
@@ -117,29 +117,33 @@ public final class ToolDescriptions {
         COPY.put("087", "在本机创建一条通知提醒");
         COPY.put("088", "生成短链接或还原短链接");
         COPY.put("089", "获取网页源代码文本");
-        COPY.put("093", "按号码查询归属地区");
-        COPY.put("094", "查询汉字读音和释义");
+        COPY.put("094", "查询汉字读音释义，支持词语近义词与反义词查询");
         COPY.put("095", "查看每日世界资讯摘要");
         COPY.put("096", "生成一副对联");
         COPY.put("097", "查询快递物流信息");
-        COPY.put("098", "按名称查询垃圾分类");
-        COPY.put("099", "查询成语释义和用法");
-        COPY.put("A01", "合并、拆分、旋转或删除 PDF 页面");
+        COPY.put("A01", "PDF 合并拆分旋转删页、图片转 PDF 与 PDF 转图片");
         COPY.put("A02", "在图片与 PDF 页面之间转换");
-        COPY.put("A03", "扫描文档并校正边缘和阴影");
+        COPY.put("A03", "文档扫描切边去阴影、离线 OCR 识字与图片表格识别");
         COPY.put("A04", "识别人脸和敏感文本并自动打码");
         COPY.put("A08", "压缩视频并裁剪片段");
         COPY.put("B02", "按单位价格比较商品成本");
         COPY.put("B05", "记录账目、收据报销和周期付款");
         COPY.put("D01", "通过相机和倾角估算距离与高度");
-        COPY.put("D04", "全屏坏点灰阶检测、多点触控轨迹网格与键鼠手柄外设输入测试");
-        COPY.put("L01", "把系统定位改到地图上选定的地点");
+        COPY.put("D04", "屏幕坏点触控外设测试、设备硬件信息与马达震动测试");
+        COPY.put("L01", "修改系统定位坐标或沿自定路线匀速移动模拟足迹");
         COPY.put("L02", "沿一条自定路线匀速移动，模拟走出的足迹");
+        COPY.put("U01", "连接 USB HDMI 采集卡低延迟预览画面、音频透传与一键截屏");
     }
     private ToolDescriptions() {}
     public static String get(ToolRegistry.Entry entry) {
         String value = COPY.get(entry.id);
         return value == null ? entry.name : value;
+    }
+    static boolean has(String id) {
+        return COPY.containsKey(id);
+    }
+    static Set<String> definedIds() {
+        return Collections.unmodifiableSet(COPY.keySet());
     }
 }
 
