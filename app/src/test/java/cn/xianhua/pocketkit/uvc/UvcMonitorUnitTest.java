@@ -29,7 +29,7 @@ public final class UvcMonitorUnitTest {
 
     @Test
     public void catalogRegistersU01InDeviceCategoryWithKeywords() {
-        assertEquals("设备测量", ToolCatalog.category("U01", ""));
+        assertEquals("设备与系统", ToolCatalog.category("U01", ""));
         String kw = ToolCatalog.keywords("U01").toLowerCase();
         assertTrue("keywords should contain uvc", kw.contains("uvc"));
         assertTrue("keywords should contain hdmi", kw.contains("hdmi"));

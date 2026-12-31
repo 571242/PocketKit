@@ -20,11 +20,11 @@ public final class AutoclickerUiContractTest {
         String tools = read(root, "app/src/main/java/cn/xianhua/pocketkit/AutomationToolsActivity.java");
         String editor = read(root, "app/src/main/java/cn/xianhua/pocketkit/AutomationEditor.java");
 
-        // Home: C01 replaces the old About navigation slot without adding a separate footer row.
-        require(main.contains("\"常用\".equals(scope) && \"C01\".equals(e.id)"), "common grid avoids duplicating the persistent autoclicker entry");
-        require(main.contains("连点器") && main.contains("nav.addView(") && !main.contains("autoclickerModule("), "autoclicker shares the navigation row");
+        // Home: C01 is organized under 设备与系统 in the 9-category directory without a hardcoded bottom-bar shortcut.
+        require("设备与系统".equals(ToolCatalog.category("C01", "")), "C01 is categorized under 设备与系统");
+        require(main.contains("nav.addView(") && !main.contains("autoclickerModule("), "navigation uses the 4-tab bar without a separate footer row");
         require(!main.contains("setText(\"说明\")"), "old About navigation slot is replaced");
-        require(main.contains("AutomationToolsActivity.class") && main.contains("putExtra(\"tool_id\", \"C01\")"), "navigation opens the workbench itself");
+        require(main.contains("e.activityClass()") && main.contains("putExtra(\"tool_id\", e.id)"), "catalog entries launch their workbench activities");
 
         // Workbench: the three primary entries, my-script run/edit, and a real delete confirmation.
         require(tools.contains("\"录制操作\"") && tools.contains("\"快速连点\"") && tools.contains("\"新建脚本\""), "primary workbench actions");

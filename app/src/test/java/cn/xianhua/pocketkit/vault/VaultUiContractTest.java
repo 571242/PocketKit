@@ -26,7 +26,7 @@ public class VaultUiContractTest {
         assertFalse(VaultActivity.supports("D04"));
         assertTrue(VaultActivity.limitation("K01").contains("Argon2id"));
 
-        assertEquals("文字处理", ToolCatalog.category("K01", "UNMAPPED"));
+        assertEquals("安全与隐私", ToolCatalog.category("K01", "UNMAPPED"));
         assertEquals("离线密码保险库", ToolCatalog.name("K01", ""));
         assertTrue(ToolCatalog.keywords("K01").contains("安全笔记"));
         assertTrue(ToolCatalog.keywords("K01").contains("vault"));
