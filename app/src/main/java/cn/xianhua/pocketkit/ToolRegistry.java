@@ -5,15 +5,20 @@ import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.lang.reflect.Method;
 import java.util.*;
+import java.util.concurrent.CopyOnWriteArrayList;
 import org.json.*;
 
-/** 工具目录注册表：解析内置工具清单并叠加已安装独立 `.apk` 插件，按需反射探测各模块实现就绪状态。 */
+/** 工具目录注册表：解析内置工具清单并叠加已安装独立 `.apk` 插件与可选扩展包，按需反射探测各模块实现就绪状态，提供进程内缓存与动态重载。 */
 public final class ToolRegistry {
     private static final String PACK_BRIDGE_CLASS = "cn.xianhua.pocketkit.pack.PackRegistryBridge";
     private static volatile List<Entry> cached;
+    private static volatile List<Entry> dynamicEntries = Collections.emptyList();
+    private static final List<Runnable> RELOAD_LISTENERS = new CopyOnWriteArrayList<>();
 
     public static final class Entry {
         public final String id, rawName, name, category, module, searchText;
+        public final boolean optionalPack;
+        public final String packDescription;
         public final List<String> enhancements = new ArrayList<>();
         public final boolean isPlugin;
         public final String packId;
@@ -32,6 +37,8 @@ public final class ToolRegistry {
             isPlugin = false;
             packId = null;
             pluginDescription = "";
+            optionalPack = false;
+            packDescription = "";
             JSONArray extras = json.optJSONArray("enhancements");
             if (extras != null) for (int i = 0; i < extras.length(); i++) enhancements.add(extras.getString(i));
             String titleTokens = rawName.equals(name) ? name : (name + " " + rawName);
@@ -48,6 +55,8 @@ public final class ToolRegistry {
             this.isPlugin = true;
             this.packId = packId;
             this.pluginDescription = description == null ? "" : description;
+            this.optionalPack = false;
+            this.packDescription = "";
             if (enhancements != null) this.enhancements.addAll(enhancements);
             this.ready = true;
             this.limitation = "";
@@ -62,7 +71,28 @@ public final class ToolRegistry {
             return new Entry(id, name, category, description, keywords, enhancements, packId);
         }
 
+        private Entry(String id, String name, String category, String description, String module) {
+            this.id = id;
+            this.rawName = name;
+            this.name = name;
+            this.category = category;
+            this.module = module == null ? "" : module;
+            this.isPlugin = false;
+            this.packId = null;
+            this.pluginDescription = "";
+            this.optionalPack = true;
+            this.packDescription = description == null ? "" : description;
+            this.searchText = (name + " " + id + " " + category + " " + this.packDescription).toLowerCase(Locale.ROOT);
+        }
+
+        public static Entry dynamicPack(String id, String name, String category, String description, String module) {
+            return new Entry(id, name, category, description, module);
+        }
+
         public Class<?> activityClass() throws ClassNotFoundException {
+            if (module == null || module.isEmpty()) {
+                throw new ClassNotFoundException("Optional pack runtime module not bound: " + id);
+            }
             Class<?> type = resolvedActivityClass;
             if (type != null) return type;
             type = Class.forName("cn.xianhua.pocketkit." + module);
@@ -71,6 +101,11 @@ public final class ToolRegistry {
         }
 
         public boolean ensureReady() {
+            if (optionalPack && (module == null || module.isEmpty())) {
+                ready = true;
+                verified = true;
+                return true;
+            }
             if (!verified) {
                 synchronized (this) {
                     if (!verified) {
@@ -103,6 +138,39 @@ public final class ToolRegistry {
 
     private ToolRegistry() {}
 
+    public static void addReloadListener(Runnable listener) {
+        if (listener != null) RELOAD_LISTENERS.add(listener);
+    }
+
+    public static void removeReloadListener(Runnable listener) {
+        if (listener != null) RELOAD_LISTENERS.remove(listener);
+    }
+
+    public static void invalidateCache() {
+        synchronized (ToolRegistry.class) {
+            cached = null;
+        }
+    }
+
+    /** 更新已安装的可选扩展包动态条目，清空缓存并通知监听者刷新目录。 */
+    public static void setDynamicEntries(List<Entry> entries) {
+        synchronized (ToolRegistry.class) {
+            if (entries == null || entries.isEmpty()) {
+                dynamicEntries = Collections.emptyList();
+            } else {
+                dynamicEntries = Collections.unmodifiableList(new ArrayList<>(entries));
+            }
+            cached = null;
+        }
+        for (Runnable listener : RELOAD_LISTENERS) {
+            listener.run();
+        }
+    }
+
+    public static List<Entry> dynamicEntries() {
+        return dynamicEntries;
+    }
+
     public static List<Entry> load(Context context) throws IOException, JSONException {
         List<Entry> current = cached;
         if (current != null) return current;
@@ -113,7 +181,7 @@ public final class ToolRegistry {
         }
     }
 
-    /** 清除进程内目录缓存与插件运行时缓存，重新合并内置工具与已安装 `.apk` 插件列表。 */
+    /** 清除进程内目录缓存与插件运行时缓存，重新合并内置工具、已安装 `.apk` 插件与可选扩展包列表。 */
     public static List<Entry> reload(Context context) throws IOException, JSONException {
         synchronized (ToolRegistry.class) {
             cached = null;
@@ -124,7 +192,7 @@ public final class ToolRegistry {
     }
 
     /**
-     * 纯 Java 合并逻辑：将静态内置条目与动态插件条目合并为不可变列表。
+     * 纯 Java 合并逻辑：将静态内置条目与动态插件/扩展包条目合并为不可变列表。
      * 安全约束：插件不能覆盖已存在的静态内置工具编号；退役或新增工具编号可由插件补充提供。
      */
     public static List<Entry> mergeEntries(List<Entry> staticEntries, List<Entry> pluginEntries) {
@@ -138,9 +206,11 @@ public final class ToolRegistry {
         Set<String> pluginIds = new HashSet<>();
         if (pluginEntries != null) {
             for (Entry e : pluginEntries) {
-                if (e != null && ids.add(e.id)) {
+                if (e != null && e.id != null && ids.add(e.id)) {
                     merged.add(e);
-                    pluginIds.add(e.id);
+                    if (e.isPlugin) {
+                        pluginIds.add(e.id);
+                    }
                 }
             }
         }
@@ -164,7 +234,14 @@ public final class ToolRegistry {
         }
 
         List<Entry> pluginEntries = invokeBridgeLoadPlugins(context);
-        return mergeEntries(staticEntries, pluginEntries);
+        List<Entry> dynamic = dynamicEntries;
+        if (dynamic.isEmpty()) {
+            return mergeEntries(staticEntries, pluginEntries);
+        }
+        List<Entry> combinedOverlay = new ArrayList<>(pluginEntries.size() + dynamic.size());
+        combinedOverlay.addAll(pluginEntries);
+        combinedOverlay.addAll(dynamic);
+        return mergeEntries(staticEntries, combinedOverlay);
     }
 
     @SuppressWarnings("unchecked")

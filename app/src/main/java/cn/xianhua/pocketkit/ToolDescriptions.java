@@ -39,12 +39,16 @@ public final class ToolDescriptions {
         COPY.put("D05", "OpenAI 兼容 API 连通性延迟测试、参数预设与多轮流式对话");
         COPY.put("104", "查询词语的近义词和反义词");
         COPY.put("105", "查询地区邮政编码");
+        COPY.put("106", "查询历史上的当天事件");
+        COPY.put("111", "打开 QQ 指定会话");
+        COPY.put("113", "使用图片搜索番剧信息");
         COPY.put("002", "颜色码转换、配色方案、图片取色器与渐变背景制作");
         COPY.put("003", "根据基础颜色生成配色方案");
         COPY.put("004", "从图片中选取颜色并查看色值");
         COPY.put("005", "在画布上自由绘图");
         COPY.put("007", "合成 GIF 或拆分动画帧");
         COPY.put("008", "生成渐变效果图片");
+        COPY.put("010", "将图片上传并生成链接");
         COPY.put("011", "图片压缩、基础裁剪旋转、清晰度增强、拉伸修复与分辨率提升");
         COPY.put("012", "查看照片 EXIF 信息并清除隐私元数据");
         COPY.put("013", "多图拼接、九宫格切图、文字转图与像素文字化");
@@ -53,6 +57,7 @@ public final class ToolDescriptions {
         COPY.put("018", "将图片切分为九宫格");
         COPY.put("019", "把图片转换为像素化文字效果");
         COPY.put("020", "生成二维码或读取二维码内容");
+        COPY.put("022", "使用图片搜索相似内容");
         COPY.put("023", "裁剪、旋转和调整图片");
         COPY.put("024", "制作简单的表情图片");
         COPY.put("025", "把文字排版生成图片");
@@ -113,7 +118,9 @@ public final class ToolDescriptions {
         COPY.put("088", "生成短链接或还原短链接");
         COPY.put("089", "获取网页源代码文本");
         COPY.put("094", "查询汉字读音释义，支持词语近义词与反义词查询");
+        COPY.put("095", "查看每日世界资讯摘要");
         COPY.put("096", "生成一副对联");
+        COPY.put("097", "查询快递物流信息");
         COPY.put("A01", "PDF 合并拆分旋转删页、图片转 PDF 与 PDF 转图片");
         COPY.put("A02", "在图片与 PDF 页面之间转换");
         COPY.put("A03", "文档扫描切边去阴影、离线 OCR 识字与图片表格识别");
@@ -129,8 +136,12 @@ public final class ToolDescriptions {
     }
     private ToolDescriptions() {}
     public static String get(ToolRegistry.Entry entry) {
+        if (entry == null) return "";
         if (entry.isPlugin && entry.pluginDescription != null && !entry.pluginDescription.trim().isEmpty()) {
             return entry.pluginDescription;
+        }
+        if (entry.optionalPack && entry.packDescription != null && !entry.packDescription.isEmpty()) {
+            return entry.packDescription;
         }
         String value = COPY.get(entry.id);
         return value == null ? entry.name : value;
