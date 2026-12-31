@@ -20,7 +20,8 @@ public final class VaultEntry {
 
     public enum Type {
         CREDENTIAL("credential"),
-        SECURE_NOTE("secure_note");
+        SECURE_NOTE("secure_note"),
+        TOTP("totp");
 
         private final String wireValue;
 
@@ -38,6 +39,9 @@ public final class VaultEntry {
             }
             if ("secure_note".equals(value)) {
                 return SECURE_NOTE;
+            }
+            if ("totp".equals(value)) {
+                return TOTP;
             }
             throw new VaultException(VaultException.ErrorCode.CORRUPT_PAYLOAD, "Unknown vault entry type");
         }
@@ -77,6 +81,10 @@ public final class VaultEntry {
 
     public static Builder newSecureNote(String title) {
         return new Builder(Type.SECURE_NOTE, title);
+    }
+
+    public static Builder newTotp(String title) {
+        return new Builder(Type.TOTP, title);
     }
 
     public Builder toBuilder() {
