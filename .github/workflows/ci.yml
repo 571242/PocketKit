@@ -165,7 +165,12 @@ jobs:
           set -euo pipefail
           mkdir -p .scratch/proxy-repair
           if [ ! -f .scratch/proxy-repair/org.json.jar ]; then
-            curl -fsSL "https://repo1.maven.org/maven2/org/json/json/20240303/json-20240303.jar" -o .scratch/proxy-repair/org.json.jar
+            GRADLE_JSON_JAR="$(find "${GRADLE_USER_HOME:-$HOME/.gradle}/caches/modules-2/files-2.1/org.json/json/20240303" -name 'json-20240303.jar' 2>/dev/null | sort | tail -n 1 || true)"
+            if [ -n "${GRADLE_JSON_JAR}" ] && [ -f "${GRADLE_JSON_JAR}" ]; then
+              cp "${GRADLE_JSON_JAR}" .scratch/proxy-repair/org.json.jar
+            else
+              curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors "https://repo1.maven.org/maven2/org/json/json/20240303/json-20240303.jar" -o .scratch/proxy-repair/org.json.jar
+            fi
           fi
           python3 tools/startup-selftest/run.py
           python3 tools/startup-selftest/insets_order.py
