@@ -13,6 +13,8 @@ import android.hardware.usb.UsbInterface;
 import android.hardware.usb.UsbManager;
 import android.os.Build;
 
+import androidx.core.content.ContextCompat;
+
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -185,11 +187,7 @@ public final class UvcUsbHelper {
             filter.addAction(ACTION_USB_PERMISSION);
             filter.addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED);
             filter.addAction(UsbManager.ACTION_USB_DEVICE_DETACHED);
-            if (Build.VERSION.SDK_INT >= 33) {
-                appContext.registerReceiver(usbReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
-            } else {
-                appContext.registerReceiver(usbReceiver, filter);
-            }
+            ContextCompat.registerReceiver(appContext, usbReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED);
             registered = true;
         }
     }
