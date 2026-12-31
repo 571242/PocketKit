@@ -23,6 +23,12 @@ public final class RemoteClients {
 
     public static RemoteClient open(RemoteSession session, String password) throws IOException {
         if (session == null) throw new IOException("没有选择连接");
+        RemoteClient raw = openRaw(session, password);
+        return SafeRemoteClient.wrap(session, password, raw);
+    }
+
+    static RemoteClient openRaw(RemoteSession session, String password) throws IOException {
+        if (session == null) throw new IOException("没有选择连接");
         switch (session.protocol) {
             case SMB: return new SmbClient(session, password);
             case FTP: return new FtpClient(session, password);

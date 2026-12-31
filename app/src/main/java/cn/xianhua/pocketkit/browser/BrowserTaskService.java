@@ -32,6 +32,7 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
+import cn.xianhua.pocketkit.ServiceStartGuard;
 import java.io.ByteArrayInputStream;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -82,11 +83,12 @@ public final class BrowserTaskService extends Service {
         context.startForegroundService(intent);
     }
 
-    public static void stopTask(Context context, String taskId) {
+    public static boolean stopTask(Context context, String taskId) {
+        if (context == null) return false;
         Intent intent = new Intent(context, BrowserTaskService.class)
                 .setAction(ACTION_STOP_TASK)
                 .putExtra(EXTRA_TASK_ID, taskId);
-        context.startService(intent);
+        return ServiceStartGuard.startService(context, intent).succeeded();
     }
 
     public static void stopAll(Context context) {
@@ -269,18 +271,16 @@ public final class BrowserTaskService extends Service {
 
     private boolean startInForeground() {
         lastForegroundError = null;
-        try {
-            Notification notification = buildNotification();
-            if (Build.VERSION.SDK_INT >= 34) {
-                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
-            } else {
-                startForeground(NOTIFICATION_ID, notification);
-            }
-            return true;
-        } catch (RuntimeException ex) {
-            lastForegroundError = ex.getMessage();
+        ServiceStartGuard.Result result = ServiceStartGuard.startForeground(
+                this,
+                NOTIFICATION_ID,
+                buildNotification(),
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+        if (result.isBlocked()) {
+            lastForegroundError = result.errorMessage();
             return false;
         }
+        return true;
     }
 
     private Notification buildNotification() {

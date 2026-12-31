@@ -8,11 +8,34 @@ import android.net.VpnService;
 import android.os.Build;
 import android.service.quicksettings.Tile;
 import android.service.quicksettings.TileService;
+import cn.xianhua.pocketkit.ServiceStartGuard;
 
 /**
  * 系统下拉控制中心快捷磁贴：一键启停代理，实时显示当前模式与节点。
  */
 public final class ProxyTileService extends TileService {
+
+    interface TileClickActions {
+        boolean stopVpn();
+        boolean stopVpnServiceFallback();
+        boolean startVpn();
+        void openWorkbench();
+        void syncTile();
+    }
+
+    static void handleStopClick(TileClickActions actions) {
+        if (!actions.stopVpn()) {
+            actions.stopVpnServiceFallback();
+        }
+        actions.syncTile();
+    }
+
+    static void handleStartClick(TileClickActions actions) {
+        if (!actions.startVpn()) {
+            actions.openWorkbench();
+        }
+        actions.syncTile();
+    }
 
     public static void requestRefresh(Context context) {
         if (context == null) return;
@@ -38,8 +61,7 @@ public final class ProxyTileService extends TileService {
         ProxyState.Status status = state.getStatus();
         if (status == ProxyState.Status.DISCONNECTING) return;
         if (status == ProxyState.Status.CONNECTED || status == ProxyState.Status.CONNECTING) {
-            PocketVpnService.stop(this);
-            syncTile();
+            handleStopClick(createTileClickActions());
             return;
         }
         // 非直连模式若尚未选有效节点，尝试自动选中首个可用节点；仍无节点或未获 VPN 授权则跳转代理工作台
@@ -61,8 +83,32 @@ public final class ProxyTileService extends TileService {
             openProxyWorkbench();
             return;
         }
-        PocketVpnService.start(this);
-        syncTile();
+        handleStartClick(createTileClickActions());
+    }
+
+    private TileClickActions createTileClickActions() {
+        return new TileClickActions() {
+            @Override public boolean stopVpn() {
+                return PocketVpnService.stop(ProxyTileService.this);
+            }
+
+            @Override public boolean stopVpnServiceFallback() {
+                return ServiceStartGuard.stopService(
+                        ProxyTileService.this, new Intent(ProxyTileService.this, PocketVpnService.class)).succeeded();
+            }
+
+            @Override public boolean startVpn() {
+                return PocketVpnService.start(ProxyTileService.this);
+            }
+
+            @Override public void openWorkbench() {
+                openProxyWorkbench();
+            }
+
+            @Override public void syncTile() {
+                ProxyTileService.this.syncTile();
+            }
+        };
     }
 
     private void syncTile() {

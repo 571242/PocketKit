@@ -877,5 +877,23 @@
     "enhancements": [
       "USB OTG 连接 HDMI 采集卡（MS2109/MS2130 等）低延迟 UVC 画面预览、UAC 音频透传、缩放旋转镜像与一键截屏"
     ]
+  },
+  {
+    "id": "D04",
+    "name": "屏幕与输入测试",
+    "category": "设备测量",
+    "module": "ScreenTestActivity",
+    "enhancements": [
+      "全屏纯色坏点与烧屏检测、连续与阶梯灰阶色带测试、多点触控轨迹压感监测、触控网格盲区覆盖检测，以及实体按键、鼠标、手柄与外接键盘实时输入事件日志"
+    ]
+  },
+  {
+    "id": "N06",
+    "name": "局域网唤醒与子网计算",
+    "category": "网络工具",
+    "module": "DeviceToolsActivity",
+    "enhancements": [
+      "Wake-on-LAN 设备档案管理、102 字节 UDP 魔术包发送、Wi-Fi 定向广播推导、唤醒后在线检测与历史记录，以及 IPv4/IPv6 CIDR 子网计算与网段拆分"
+    ]
   }
 ]

@@ -21,8 +21,8 @@ public final class ToolCatalog {
         group("时间效率", "057 062 064 065 087");
         group("生活查询", "054 056 061 095 097 105 106 111 113 B05");
         group("文件管理", "074 075 076 078 079 M01 M02 M03 M04 M05 M06 F01 F02 F03");
-        group("网络工具", "081 083 084 086 088 089 N01 N02 N03 N04 N05 P01");
-        group("设备测量", "067 068 069 070 072 073 077 L01 L02 D01 U01");
+        group("网络工具", "081 083 084 086 088 089 N01 N02 N03 N04 N05 N06 P01");
+        group("设备测量", "067 068 069 070 072 073 077 L01 L02 D01 D04 U01");
         group("自动化", "071 C01 C02");
     }
     private ToolCatalog() { }
@@ -54,8 +54,10 @@ public final class ToolCatalog {
             case "P01": return "网络代理与测速";
             case "N04": return "局域网与端口诊断仪";
             case "N05": return "脚本浏览器";
+            case "N06": return "局域网唤醒与子网计算";
             case "D02": return "开发者编码工作台";
             case "D03": return "密钥生成与链接净化";
+            case "D04": return "屏幕与输入测试";
             default: return fallback;
         }
     }
@@ -64,6 +66,7 @@ public final class ToolCatalog {
             // 新接入与核心旗舰套件
             case "P01": return "代理 VPN 节点 订阅 测速 测速台 带宽 延迟 抖动 分流 规则 sing-box clash vless vmess trojan ss hysteria2 hy2 speedtest ping";
             case "N04": return "局域网 LAN 端口扫描 port scan TCP ping DNS 对比 TLS SSL 证书 HTTPS 网卡 网关 路由 设备雷达 诊断";
+            case "N06": return "wol wake wake-on-lan magic packet 魔术包 唤醒 局域网唤醒 远程开机 mac cidr subnet 子网 子网掩码 网段 广播地址 子网拆分 ipv4 ipv6";
             case "D02": return "开发者 编码 时间戳 timestamp unix 时区 JWT 验签 JSON 格式化 美化 压缩 URL 解码 正则 regex 哈希 hash md5 sha256 sha512 crc32 hmac";
             case "D03": return "密码 密钥 生成器 password SecureRandom 熵 UUID v4 v7 hex token 链接净化 去追踪 utm spm vd_source 分享链接 隐私";
             case "M01": return "MT 管理器 双窗 双窗口 文件管理 压缩包 免解压 APK AXML 代码编辑 语法高亮 Hex 十六进制 Diff 对比 权限 chmod SFTP SMB WebDAV Termux";
@@ -87,6 +90,7 @@ public final class ToolCatalog {
             case "F02": return "批量改名 重命名 文件名 序号 替换 前后缀 rename";
             case "F03": return "ZIP 7z RAR 压缩 解压 打包 密码 AES archive";
             case "D01": return "测距 测高 距离 高度 相机 三角测量 倾角 校准";
+            case "D04": return "屏幕 坏点 烧屏 灰阶 色带 触控 多点触控 轨迹 压感 断触 网格 输入 外设 鼠标 滚轮 手柄 摇杆 扳机 键盘 实体按键 screen display dead pixel burn-in grayscale multitouch touch grid input mouse wheel gamepad controller joystick keyboard keycode";
             case "U01": return "UVC UAC USB HDMI 采集卡 便携显示屏 外接显示器 监视器 监控 投屏 OTG MS2109 MS2130 声音透传 音频透传 capture card portable display monitor external screen";
             case "L01": return "模拟定位 修改位置 虚拟位置 定位 打卡 GPS mock 位置伪装";
             case "L02": return "模拟足迹 轨迹 路线 移动 散步 跑步 路线模拟 位置";
