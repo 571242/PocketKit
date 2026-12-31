@@ -474,8 +474,13 @@ public final class ManagerStore {
             case "7z": return "application/x-7z-compressed";
             case "rar": return "application/vnd.rar";
         }
-        String type = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext);
-        return type == null ? "application/octet-stream" : type;
+        try {
+            MimeTypeMap map = MimeTypeMap.getSingleton();
+            String type = map == null ? null : map.getMimeTypeFromExtension(ext);
+            return type == null ? "application/octet-stream" : type;
+        } catch (RuntimeException ignored) {
+            return "application/octet-stream";
+        }
     }
 
     public List<Node> list(Node dir) throws Exception {
