@@ -17,6 +17,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.*;
+import cn.xianhua.pocketkit.totp.TotpActivity;
 import java.util.*;
 
 public final class MainActivity extends BaseToolActivity {
@@ -588,8 +589,11 @@ public final class MainActivity extends BaseToolActivity {
         resultCount.setText("安全与隐私 · 共 " + securityTools.size() + " 个工具");
         addFullWidthHubCard(new HubSpec(
                 "安全与隐私", "安全与隐私", "本地加密保险库与验证器", "PKV1 安全域",
-                "离线 Argon2id + AES-256-GCM 保险库与 TOTP 正在收口接入，所有隐私工具集中于此",
-                () -> Toast.makeText(this, "PKV1 加密保险库与 TOTP 入口已预留于安全与隐私中心", Toast.LENGTH_SHORT).show()
+                "离线 Argon2id + AES-256-GCM 本地加密保险库与 TOTP 动态口令验证器",
+                () -> {
+                    hideKeyboard();
+                    startActivity(new Intent(this, TotpActivity.class));
+                }
         ));
 
         section("安全与隐私工具", "离线本地处理，不上传敏感数据");

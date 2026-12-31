@@ -1,7 +1,7 @@
 package cn.xianhua.pocketkit.totp;
 
+import java.io.ByteArrayOutputStream;
 import java.net.URI;
-import java.net.URLDecoder;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
@@ -340,8 +340,51 @@ public final class TotpGenerator {
         return map;
     }
 
-    private static String urlDecode(String value) {
-        return URLDecoder.decode(value, StandardCharsets.UTF_8);
+    /**
+     * Strict RFC 3986 UTF-8 percent-decoding that preserves literal {@code +} characters.
+     */
+    static String urlDecode(String value) {
+        if (value == null || value.isEmpty()) {
+            return "";
+        }
+        int len = value.length();
+        ByteArrayOutputStream out = new ByteArrayOutputStream(len);
+        for (int i = 0; i < len; i++) {
+            char c = value.charAt(i);
+            if (c == '%') {
+                if (i + 2 >= len) {
+                    throw new IllegalArgumentException("Invalid percent-encoding in otpauth URI");
+                }
+                int hi = hexDigit(value.charAt(i + 1));
+                int lo = hexDigit(value.charAt(i + 2));
+                if (hi < 0 || lo < 0) {
+                    throw new IllegalArgumentException("Invalid percent-encoding in otpauth URI");
+                }
+                out.write((hi << 4) | lo);
+                i += 2;
+            } else if (c < 0x80) {
+                out.write(c);
+            } else {
+                int codePoint = value.codePointAt(i);
+                byte[] utf8 = new String(Character.toChars(codePoint)).getBytes(StandardCharsets.UTF_8);
+                out.write(utf8, 0, utf8.length);
+                i += Character.charCount(codePoint) - 1;
+            }
+        }
+        return new String(out.toByteArray(), StandardCharsets.UTF_8);
+    }
+
+    private static int hexDigit(char c) {
+        if (c >= '0' && c <= '9') {
+            return c - '0';
+        }
+        if (c >= 'A' && c <= 'F') {
+            return c - 'A' + 10;
+        }
+        if (c >= 'a' && c <= 'f') {
+            return c - 'a' + 10;
+        }
+        return -1;
     }
 
     private static int parsePositiveInt(String raw, int defaultValue, String fieldName) {
