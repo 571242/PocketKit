@@ -42,7 +42,7 @@ public final class DeviceLogicTest {
         check("识别混合大小写", FileRules.isApk("My.App-v1.2.APK"));
         check("不误判 .apk 后缀的相似名", !FileRules.isApk("app.apk.txt"));
         check("不误判普通文件", !FileRules.isApk("photo.jpg"));
-        check("null 安全", !FileRules.isApk(null));
+        check("null 安全", !FileRules.isApk((String) null));
     }
 
     private static void emptyFileRules() {

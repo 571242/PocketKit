@@ -5,6 +5,7 @@ import cn.xianhua.pocketkit.mocklocation.RouteTrack;
 
 import java.util.Arrays;
 import java.util.List;
+import org.junit.Test;
 
 /**
  * 模拟定位的纯 JVM 自检：只验证坐标换算与路线几何。
@@ -22,6 +23,12 @@ public final class MockLocationMathTest {
 
     private static void near(double actual, double expected, double tolerance, String label) {
         check(Math.abs(actual - expected) <= tolerance, label + "（实际 " + actual + "，期望 " + expected + "）");
+    }
+
+    @Test
+    public void verifyCoordTransformAndRouteTrack() {
+        checks = 0;
+        main(new String[0]);
     }
 
     public static void main(String[] args) {

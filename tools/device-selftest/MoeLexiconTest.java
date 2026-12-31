@@ -26,18 +26,26 @@ public final class MoeLexiconTest {
         check(MoeLexicon.fetch("").status==0,"empty before network");
         check(MoeLexicon.fetch(new String(new char[65]).replace('\0','春')).status==0,"overlength before network");
         check(MoeLexicon.fetch("春\n天").status==0,"embedded control rejected before network");
+        boolean runLive = "1".equals(System.getenv("RUN_LIVE_NETWORK"));
+        for (String arg : args) {
+            if ("--live-network".equals(arg)) {
+                runLive = true;
+            }
+        }
         int live=0;
-        for(String word:new String[]{"春","美麗","快樂"}) {
-            Http.Response response=MoeLexicon.fetch(word);
-            if(!response.ok()) throw new AssertionError("Live lookup unverified: "+word+" HTTP "+response.status+" "+response.error);
-            List<MoeLexicon.Result> entries=MoeLexicon.parse(response.body);
-            check(!entries.isEmpty(),"live heads");
-            check(MoeLexicon.display(entries.get(0).term).equals(word),"live title");
-            if(word.equals("美麗")) check(entries.get(0).synonyms.size()>=2 && entries.get(0).antonyms.size()>=1,"real synonym/antonym fields");
-            if(word.equals("快樂")) check(!entries.get(0).synonyms.isEmpty() && !entries.get(0).antonyms.isEmpty(),"second real relations");
-            Files.createDirectories(Paths.get(".scratch/lexicon-test/fixtures"));
-            Files.writeString(Paths.get(".scratch/lexicon-test/fixtures",word+".json"),response.body,StandardCharsets.UTF_8);
-            live++;
+        if (runLive) {
+            for(String word:new String[]{"春","美麗","快樂"}) {
+                Http.Response response=MoeLexicon.fetch(word);
+                if(!response.ok()) throw new AssertionError("Live lookup unverified: "+word+" HTTP "+response.status+" "+response.error);
+                List<MoeLexicon.Result> entries=MoeLexicon.parse(response.body);
+                check(!entries.isEmpty(),"live heads");
+                check(MoeLexicon.display(entries.get(0).term).equals(word),"live title");
+                if(word.equals("美麗")) check(entries.get(0).synonyms.size()>=2 && entries.get(0).antonyms.size()>=1,"real synonym/antonym fields");
+                if(word.equals("快樂")) check(!entries.get(0).synonyms.isEmpty() && !entries.get(0).antonyms.isEmpty(),"second real relations");
+                Files.createDirectories(Paths.get(".scratch/lexicon-test/fixtures"));
+                Files.writeString(Paths.get(".scratch/lexicon-test/fixtures",word+".json"),response.body,StandardCharsets.UTF_8);
+                live++;
+            }
         }
         System.out.println("Moe lexicon: "+passed+" assertions, "+live+" actual HTTPS lookups, 0 failures");
     }

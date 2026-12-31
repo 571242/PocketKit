@@ -1,8 +1,8 @@
 package cn.xianhua.pocketkit.archive;
 
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
+import cn.xianhua.pocketkit.TestPaths;
 import java.nio.file.Path;
+import org.junit.Test;
 
 /**
  * ArchiveActivity 的接线契约（源码级，不需要设备）：
@@ -18,8 +18,18 @@ public final class ArchiveContractTest {
     private static int checks;
     private static final java.util.List<String> failures = new java.util.ArrayList<>();
 
+    @Test
+    public void verifyArchiveContract() throws Exception {
+        verify(TestPaths.repoRoot());
+    }
+
     public static void main(String[] args) throws Exception {
-        Path root = args.length == 0 ? Path.of(".") : Path.of(args[0]);
+        verify(args.length == 0 ? TestPaths.repoRoot() : Path.of(args[0]));
+    }
+
+    private static void verify(Path root) throws Exception {
+        checks = 0;
+        failures.clear();
         String activity = read(root, "app/src/main/java/cn/xianhua/pocketkit/archive/ArchiveActivity.java");
         require(read(root, "app/src/main/java/cn/xianhua/pocketkit/ArchiveActivity.java").contains("extends cn.xianhua.pocketkit.archive.ArchiveActivity"), "根包入口桥接归档实现");
         String formats = read(root, "app/src/main/java/cn/xianhua/pocketkit/archive/ArchiveFormats.java");
@@ -86,15 +96,13 @@ public final class ArchiveContractTest {
         require(libReader.contains("buffer.clear()"), "复用 direct buffer 前先 clear，符合 position/limit 契约");
 
         if (!failures.isEmpty()) {
-            System.out.println("FAILED " + failures.size() + " / " + checks);
-            for (String failure : failures) System.out.println("  - " + failure);
-            System.exit(1);
+            throw new AssertionError("ArchiveContractTest failed (" + failures.size() + " / " + checks + "): " + failures);
         }
         System.out.println("ArchiveContractTest OK: " + checks + " checks");
     }
 
     private static String read(Path root, String relative) throws Exception {
-        return Files.readString(root.resolve(relative), StandardCharsets.UTF_8);
+        return TestPaths.readUtf8(root.resolve(relative));
     }
 
     private static void require(boolean ok, String label) {

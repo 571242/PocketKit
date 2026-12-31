@@ -60,6 +60,12 @@ public final class StampCutoutView extends View {
     private float cursorX = -1f, cursorY = -1f;
     private Listener listener;
 
+    private final int[] dirtyRect = new int[4];
+    private int[] stampXs = new int[32];
+    private int[] stampYs = new int[32];
+    private int[] dirtyResultBuf;
+    private int[] dirtyOrigBuf;
+
     public StampCutoutView(Context context) {
         super(context);
         Bitmap tile = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888);
@@ -108,6 +114,8 @@ public final class StampCutoutView extends View {
             srcW = srcH = 0;
             overrideMask = null;
             undoStack.clear();
+            dirtyResultBuf = null;
+            dirtyOrigBuf = null;
         }
         invalidate();
     }
@@ -386,39 +394,93 @@ public final class StampCutoutView extends View {
     }
 
     private void paintSegment(float x0, float y0, float x1, float y1, byte value) {
+        if (overrideMask == null || srcW <= 0 || srcH <= 0) {
+            invalidate();
+            return;
+        }
         float dist = (float) Math.hypot(x1 - x0, y1 - y0);
         int steps = Math.max(1, (int) Math.ceil(dist / Math.max(2f, dp(4f))));
+        ensureStampCapacity(steps + 1);
+        float rectW = Math.max(1f, imageRect.width());
+        float rectH = Math.max(1f, imageRect.height());
+        int count = 0;
         for (int i = 0; i <= steps; i++) {
             float t = i / (float) steps;
-            paintOverride(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, value);
+            float sx = x0 + (x1 - x0) * t;
+            float sy = y0 + (y1 - y0) * t;
+            int cx = Math.round((sx - imageRect.left) / rectW * srcW);
+            int cy = Math.round((sy - imageRect.top) / rectH * srcH);
+            if (count == 0 || stampXs[count - 1] != cx || stampYs[count - 1] != cy) {
+                stampXs[count] = cx;
+                stampYs[count] = cy;
+                count++;
+            }
         }
-        invalidate();
+        applyBrushStamps(count, value);
     }
 
     private void paintOverride(float sx, float sy, byte value) {
         if (overrideMask == null || srcW <= 0 || srcH <= 0) return;
-        int cx = Math.round((sx - imageRect.left) / Math.max(1f, imageRect.width()) * srcW);
-        int cy = Math.round((sy - imageRect.top) / Math.max(1f, imageRect.height()) * srcH);
-        int r = brushRadiusPx;
-        int r2 = r * r;
-        int y0 = Math.max(0, cy - r);
-        int y1 = Math.min(srcH - 1, cy + r);
-        int x0 = Math.max(0, cx - r);
-        int x1 = Math.min(srcW - 1, cx + r);
-        for (int y = y0; y <= y1; y++) {
-            int dy = y - cy;
-            int row = y * srcW;
-            for (int x = x0; x <= x1; x++) {
-                int dx = x - cx;
-                if (dx * dx + dy * dy <= r2) {
-                    int idx = row + x;
-                    overrideMask[idx] = value;
-                    // Instant visual feedback on the preview bitmap before full recompute on finger up.
-                    if (result != null && result.isMutable() && !result.isRecycled()) {
-                        result.setPixel(x, y, value < 0 ? 0 : original.getPixel(x, y));
-                    }
-                }
+        float rectW = Math.max(1f, imageRect.width());
+        float rectH = Math.max(1f, imageRect.height());
+        ensureStampCapacity(1);
+        stampXs[0] = Math.round((sx - imageRect.left) / rectW * srcW);
+        stampYs[0] = Math.round((sy - imageRect.top) / rectH * srcH);
+        applyBrushStamps(1, value);
+    }
+
+    private void ensureStampCapacity(int needed) {
+        if (stampXs.length < needed) {
+            int nextCap = Math.max(needed, stampXs.length * 2);
+            stampXs = new int[nextCap];
+            stampYs = new int[nextCap];
+        }
+    }
+
+    private void applyBrushStamps(int count, byte value) {
+        if (!StampBrushKernel.computeDirtyRect(
+                stampXs, stampYs, count, brushRadiusPx, srcW, srcH, dirtyRect)) {
+            invalidate();
+            return;
+        }
+        int dirtyX0 = dirtyRect[0];
+        int dirtyY0 = dirtyRect[1];
+        int dirtyW = dirtyRect[2] - dirtyX0 + 1;
+        int dirtyH = dirtyRect[3] - dirtyY0 + 1;
+        int pixelCount = dirtyW * dirtyH;
+
+        boolean erase = value < 0;
+        boolean canUpdateResult = result != null && result.isMutable() && !result.isRecycled()
+                && result.getWidth() == srcW && result.getHeight() == srcH;
+        boolean canReadOriginal = !erase && original != null && !original.isRecycled()
+                && original.getWidth() == srcW && original.getHeight() == srcH;
+
+        if (canUpdateResult && (erase || canReadOriginal)) {
+            if (dirtyResultBuf == null || dirtyResultBuf.length < pixelCount) {
+                dirtyResultBuf = new int[pixelCount];
             }
+            // Instant visual feedback on the preview bitmap before full recompute on finger up.
+            result.getPixels(dirtyResultBuf, 0, dirtyW, dirtyX0, dirtyY0, dirtyW, dirtyH);
+            int[] origBuf = null;
+            if (!erase) {
+                if (dirtyOrigBuf == null || dirtyOrigBuf.length < pixelCount) {
+                    dirtyOrigBuf = new int[pixelCount];
+                }
+                original.getPixels(dirtyOrigBuf, 0, dirtyW, dirtyX0, dirtyY0, dirtyW, dirtyH);
+                origBuf = dirtyOrigBuf;
+            }
+            StampBrushKernel.applyStamps(
+                    overrideMask, srcW, srcH,
+                    dirtyResultBuf, origBuf,
+                    dirtyX0, dirtyY0, dirtyW, dirtyH,
+                    stampXs, stampYs, count, brushRadiusPx, value);
+            result.setPixels(dirtyResultBuf, 0, dirtyW, dirtyX0, dirtyY0, dirtyW, dirtyH);
+        } else {
+            StampBrushKernel.applyStamps(
+                    overrideMask, srcW, srcH,
+                    null, null,
+                    dirtyX0, dirtyY0, dirtyW, dirtyH,
+                    stampXs, stampYs, count, brushRadiusPx, value);
         }
         invalidate();
     }

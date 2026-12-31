@@ -2,17 +2,17 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>修改定位</title>
 <style>
   :root{
     --ink:#172D4D; --muted:#61718A; --surface:#FFFFFF; --base:#F3F6FB;
-    --accent:#2264DC; --line:#D7E0ED; --warn:#8A5A00; --warn-bg:#FFF6E0;
+    --accent:#2264DC; --on-accent:#FFFFFF; --line:#D7E0ED; --warn:#8A5A00; --warn-bg:#FFF6E0;
     --danger:#B3261E; --ok:#1B7F4B;
   }
   body.dark{
     --ink:#E7EEFC; --muted:#A8B8D1; --surface:#1B293E; --base:#101B2B;
-    --accent:#9BBCFF; --line:#40516C; --warn:#FFD07A; --warn-bg:#3A2F18;
+    --accent:#9BBCFF; --on-accent:#0D1826; --line:#40516C; --warn:#FFD07A; --warn-bg:#3A2F18;
     --danger:#FF8A80; --ok:#6FD39B;
   }
   *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
@@ -31,7 +31,7 @@
   #mapstatus .box p{margin:0 0 11px;color:var(--muted);font-size:12.5px;line-height:1.45}
   #mapstatus .box.load{padding:7px 14px;border-radius:999px;box-shadow:none;color:var(--muted);pointer-events:none}
   #mapstatus .box.load p{margin:0}
-  #mapstatus button{border:0;border-radius:10px;background:var(--accent);color:#fff;font-weight:600;font-size:13px;padding:8px 18px}
+  #mapstatus button{border:0;border-radius:10px;background:var(--accent);color:var(--on-accent);font-weight:600;font-size:13px;padding:8px 18px}
   .tile{position:absolute;width:256px;height:256px;user-select:none;-webkit-user-drag:none;pointer-events:none;background:#E8EDF4}
   body.dark .tile{filter:invert(.92) hue-rotate(180deg) brightness(.92)}
   #route{position:absolute;inset:0;pointer-events:none}
@@ -39,7 +39,7 @@
   .pin .dot{width:16px;height:16px;border-radius:50%;background:var(--accent);border:3px solid #fff;
     box-shadow:0 1px 5px rgba(0,0,0,.4);transform:translate(2px,10px)}
   .pin .num{position:absolute;top:-20px;left:50%;transform:translateX(-50%);background:var(--accent);
-    color:#fff;border-radius:9px;font-size:11px;padding:1px 6px;white-space:nowrap}
+    color:var(--on-accent);border-radius:9px;font-size:11px;padding:1px 6px;white-space:nowrap}
   .pin.center .dot{background:var(--danger)}
   .live-position{position:absolute;width:14px;height:14px;transform:translate(-50%,-50%);z-index:6;
     border:3px solid #fff;border-radius:50%;background:var(--ok);box-shadow:0 0 0 5px rgba(27,127,75,.2),0 1px 5px rgba(0,0,0,.35);pointer-events:none}
@@ -48,14 +48,16 @@
   #hud{position:absolute;left:10px;right:10px;top:10px;z-index:10;display:flex;gap:8px;align-items:flex-start}
   .search{flex:1;display:flex;background:var(--surface);border:1px solid var(--line);border-radius:12px;
     box-shadow:0 4px 14px rgba(16,27,43,.14);overflow:hidden}
-  .search input{flex:1;min-width:0;border:0;outline:0;background:transparent;color:var(--ink);font-size:14px;padding:10px 12px}
+  .search input{flex:1;min-width:0;border:0;border-radius:11px 0 0 11px;background:transparent;color:var(--ink);font-size:14px;padding:10px 12px}
   .search button,.chipbtn{border:0;background:transparent;color:var(--accent);font-weight:600;font-size:14px;padding:0 12px}
+  .search button{border-radius:0 11px 11px 0}
   .chipbtn{background:var(--surface);border:1px solid var(--line);border-radius:12px;height:40px;
     box-shadow:0 4px 14px rgba(16,27,43,.14)}
   #results{position:absolute;left:10px;right:10px;top:56px;z-index:12;background:var(--surface);
     border:1px solid var(--line);border-radius:12px;box-shadow:0 10px 28px rgba(16,27,43,.22);
     max-height:44vh;overflow:auto;display:none}
   #results .row{padding:10px 12px;border-bottom:1px solid var(--line);cursor:pointer}
+  #results button.row{display:block;width:100%;border:0;border-bottom:1px solid var(--line);background:transparent;color:inherit;font:inherit;text-align:left}
   #results .row:last-child{border-bottom:0}
   #results .row b{font-weight:600}
   #results .row small{display:block;color:var(--muted);font-size:12px;margin-top:2px}
@@ -78,14 +80,14 @@
   .pt{display:flex;align-items:center;gap:6px;background:var(--base);border:1px solid var(--line);
     border-radius:999px;padding:4px 8px 4px 10px;font-size:12px;font-variant-numeric:tabular-nums}
   .pt i{font-style:normal;color:var(--muted)}
-  .pt button{border:0;background:transparent;color:var(--danger);font-size:15px;line-height:1;padding:0 2px}
+  .pt button{border:0;background:transparent;color:var(--danger);font-size:15px;line-height:1;padding:0;min-width:24px;min-height:24px;display:inline-flex;align-items:center;justify-content:center;cursor:pointer}
   .pt.single button{display:none}
   .rowline{display:flex;align-items:center;gap:8px;margin-bottom:8px}
   .rowline label{color:var(--muted);font-size:12.5px;white-space:nowrap}
   input[type=range]{flex:1;accent-color:var(--accent)}
   .val{width:56px;text-align:right;font-size:12.5px;font-variant-numeric:tabular-nums}
   .actions{display:flex;gap:8px}
-  .primary{flex:1;border:0;border-radius:12px;background:var(--accent);color:#fff;font-weight:600;
+  .primary{flex:1;border:0;border-radius:12px;background:var(--accent);color:var(--on-accent);font-weight:600;
     font-size:15px;padding:12px}
   .primary:disabled{opacity:.45}
   .ghost{border:1px solid var(--line);background:var(--surface);color:var(--ink);border-radius:12px;
@@ -105,10 +107,18 @@
   body.fixed .route-only{display:none}
   .actions.route-only{display:none}
   body.footprint .actions.route-only{display:flex}
+  button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+  .search input:focus-visible,.search button:focus-visible{outline-offset:-2px}
+  @supports not selector(:focus-visible){
+    button:focus,input:focus{outline:2px solid var(--accent);outline-offset:2px}
+    .search input:focus,.search button:focus{outline-offset:-2px}
+  }
+  .sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
 </style>
 </head>
 <body>
-<div id="app">
+<main id="app">
+  <h1 id="page-title" class="sr-only">修改定位</h1>
   <div id="map">
     <svg id="route"><polyline id="line" fill="none" stroke="#2264DC" stroke-width="3"
       stroke-linecap="round" stroke-linejoin="round" opacity=".85"/></svg>
@@ -120,16 +130,16 @@
       </div>
       <button class="chipbtn" id="locate" title="回到当前模拟位置或起点" aria-label="回到当前模拟位置或起点">◎</button>
     </div>
-    <div id="results"></div>
-    <div id="mapstatus"></div>
-    <div id="zoom"><button id="zin">+</button><button id="zout">−</button></div>
+    <div id="results" role="status" aria-live="polite" aria-atomic="true"></div>
+    <div id="mapstatus" role="status" aria-live="polite" aria-atomic="true"></div>
+    <div id="zoom"><button id="zin" type="button" aria-label="放大地图">+</button><button id="zout" type="button" aria-label="缩小地图">−</button></div>
     <div id="coords">—</div>
     <div id="attribution">地图 © 高德 / 腾讯 · 地点 © OpenStreetMap</div>
   </div>
 
   <div id="panel">
-    <div id="banner"></div>
-    <div id="status"><span id="dot"></span><span id="stext">未在模拟</span></div>
+    <div id="banner" role="alert" aria-live="assertive" aria-atomic="true"></div>
+    <div id="status" role="status" aria-live="polite" aria-atomic="true"><span id="dot" aria-hidden="true"></span><span id="stext">未在模拟</span></div>
     <div id="bar"><i></i></div>
 
     <div class="hint route-only" id="routeHint">依次选择起点和途经点，按直线连接、匀速移动；到终点后停在原地。</div>
@@ -139,13 +149,13 @@
     <div class="pts" id="pts"></div>
 
     <div class="rowline route-only">
-      <label>速度</label>
-      <input id="speed" type="range" min="0.3" max="8" step="0.1" value="1.4">
+      <label for="speed">速度</label>
+      <input id="speed" type="range" min="0.3" max="8" step="0.1" value="1.4" aria-valuetext="1.4 m/s">
       <span class="val" id="speedv">1.4 m/s</span>
     </div>
     <div class="rowline">
-      <label>抖动</label>
-      <input id="jitter" type="range" min="0" max="12" step="1" value="2">
+      <label for="jitter">抖动</label>
+      <input id="jitter" type="range" min="0" max="12" step="1" value="2" aria-valuetext="2 米">
       <span class="val" id="jitterv">2 米</span>
     </div>
 
@@ -162,13 +172,15 @@
       <button class="ghost danger" id="stop2">停止模拟</button>
     </div>
   </div>
-</div>
+</main>
 <script>
 (function(){
   "use strict";
   var mode = /mode=footprint/.test(location.search) ? "footprint" : "fixed";
   if (/dark=1/.test(location.search)) document.body.classList.add("dark");
   document.body.classList.add(mode);
+  var pageTitle = document.getElementById("page-title");
+  if (pageTitle) pageTitle.textContent = mode === "footprint" ? "修改定位 · 模拟足迹" : "修改定位 · 固定定位";
 
   var TILE = 256;
   var MIN_Z = 4, MAX_Z = 19;
@@ -288,6 +300,8 @@
   var mapStatus = document.getElementById("mapstatus");
   var tileTimer = null;
   function showMapStatus(kind){
+    if (mapStatus.dataset.kind === kind && mapStatus.style.display === "flex") return;
+    mapStatus.dataset.kind = kind;
     if (kind === "loading"){
       mapStatus.className = "loading";
       mapStatus.innerHTML = '<div class="box load"><p>正在加载地图…</p></div>';
@@ -300,7 +314,7 @@
     }
     mapStatus.style.display = "flex";
   }
-  function hideMapStatus(){ mapStatus.style.display = "none"; mapStatus.innerHTML = ""; }
+  function hideMapStatus(){ delete mapStatus.dataset.kind; mapStatus.style.display = "none"; mapStatus.innerHTML = ""; }
   function retryTiles(){
     tileStats.loaded = 0; tileStats.error = 0;
     for (var k in tiles){ discardTile(tiles[k]); delete tiles[k]; }
@@ -470,10 +484,12 @@
     points.forEach(function(p, i){
       var chip = document.createElement("span");
       chip.className = "pt" + (points.length === 1 ? " single" : "");
+      var coordsText = p.lat.toFixed(4) + ", " + p.lng.toFixed(4);
       var label = document.createElement("span");
-      label.textContent = (mode === "footprint" ? (i + 1) + ". " : "") + p.lat.toFixed(4) + ", " + p.lng.toFixed(4);
+      label.textContent = (mode === "footprint" ? (i + 1) + ". " : "") + coordsText;
       var del = document.createElement("button");
       del.type = "button"; del.textContent = "×"; del.title = "删除这个点";
+      del.setAttribute("aria-label", "删除第 " + (i + 1) + " 个点 " + coordsText);
       del.onclick = function(){
         if (i === 0) seededFromSession = false;
         points.splice(i, 1);
@@ -537,7 +553,8 @@
     }
     results.innerHTML = "";
     list.forEach(function(item){
-      var row = document.createElement("div");
+      var row = document.createElement("button");
+      row.type = "button";
       row.className = "row";
       var b = document.createElement("b"); b.textContent = item.name || "未命名地点";
       var small = document.createElement("small"); small.textContent = (item.detail || "") + " " + Number(item.lat).toFixed(5) + ", " + Number(item.lng).toFixed(5);
@@ -556,7 +573,8 @@
     row.className = "row"; title.textContent = "搜索失败";
     detail.textContent = (msg || "网络不通或服务连不上。") + " 可重试、输入坐标或直接点地图。";
     row.appendChild(title); row.appendChild(detail); results.appendChild(row);
-    var retry = document.createElement("div");
+    var retry = document.createElement("button");
+    retry.type = "button";
     retry.className = "row"; retry.id = "searchRetry"; retry.textContent = "点这里重试"; retry.onclick = doSearch;
     results.appendChild(retry);
   }
@@ -580,6 +598,10 @@
 
   // ---- 状态 ----
   var state = "idle";
+  function setStatusText(msg){
+    var text = document.getElementById("stext");
+    if (text && text.textContent !== msg) text.textContent = msg;
+  }
   function applyStatus(raw){
     var s = {};
     try { s = (typeof raw === "string" ? JSON.parse(raw) : raw) || {}; } catch (e) { return; }
@@ -590,15 +612,16 @@
     livePosition = running && typeof s.lat === "number" && typeof s.lng === "number" ? gcj(s.lat, s.lng) : null;
     var dot = document.getElementById("dot");
     dot.className = state === "running" ? "on" : state === "paused" ? "pause" : state === "error" ? "err" : "";
-    var text = document.getElementById("stext");
-    if (state === "error") text.textContent = s.message || "启动失败";
-    else if (state === "idle") text.textContent = s.message || "未在模拟";
+    var nextText;
+    if (state === "error") nextText = s.message || "启动失败";
+    else if (state === "idle") nextText = s.message || "未在模拟";
     else {
       var where = livePosition ? livePosition.lat.toFixed(5) + ", " + livePosition.lng.toFixed(5) + "（地图坐标）"
         : Number(s.lat).toFixed(5) + ", " + Number(s.lng).toFixed(5) + "（WGS-84）";
-      if (s.total > 1) text.textContent = where + " · " + Math.round(s.travelled) + "/" + Math.round(s.total) + " 米" + (arrived ? " · 已到终点" : paused ? " · 已暂停" : "");
-      else text.textContent = where + (paused ? " · 已暂停" : " · 模拟中");
+      if (s.total > 1) nextText = where + " · " + Math.round(s.travelled) + "/" + Math.round(s.total) + " 米" + (arrived ? " · 已到终点" : paused ? " · 已暂停" : "");
+      else nextText = where + (paused ? " · 已暂停" : " · 模拟中");
     }
+    setStatusText(nextText);
     var bar = document.getElementById("bar");
     if (running && s.total > 1){
       bar.style.display = "block";
@@ -642,8 +665,13 @@
       ok = false;
       html = "<b>无法检查定位权限</b>请退出此页面后重新打开，再确认系统定位和模拟位置设置。";
     }
-    if (html){ banner.innerHTML = html; banner.style.display = "block"; }
-    else banner.style.display = "none";
+    if (html){
+      if (banner.innerHTML !== html) banner.innerHTML = html;
+      banner.style.display = "block";
+    } else {
+      if (banner.innerHTML !== "") banner.innerHTML = "";
+      banner.style.display = "none";
+    }
     document.getElementById("start").disabled = !ok;
     return ok;
   }
@@ -655,11 +683,11 @@
   // ---- 启动 / 停止 ----
   document.getElementById("start").onclick = function(){
     if (!points.length){
-      document.getElementById("stext").textContent = "先在地图上点一个位置";
+      setStatusText("先在地图上点一个位置");
       return;
     }
     if (mode === "footprint" && points.length < 2){
-      document.getElementById("stext").textContent = "请再选择一个足迹终点";
+      setStatusText("请再选择一个足迹终点");
       return;
     }
     if (!checkReady()) return;
@@ -681,14 +709,14 @@
       } catch (e) { return null; }
     });
     if (converted.some(function(p){ return p === null; })){
-      document.getElementById("stext").textContent = "坐标转换失败，请重新选点后再试";
+      setStatusText("坐标转换失败，请重新选点后再试");
       return;
     }
     var wgs = converted.join(";");
     var speed = mode === "footprint" ? parseFloat(document.getElementById("speed").value) : 0;
     var jitter = parseFloat(document.getElementById("jitter").value);
     try { ToolboxMock.start(wgs, speed, jitter); } catch (e) {
-      document.getElementById("stext").textContent = "启动失败：" + e;
+      setStatusText("启动失败：" + e);
     }
   };
   function stop(){ try { ToolboxMock.stop(); } catch (e) {} }
@@ -710,10 +738,14 @@
     if (target){ center = {lat: target.lat, lng: target.lng}; render(); }
   };
   document.getElementById("speed").oninput = function(){
-    document.getElementById("speedv").textContent = parseFloat(this.value).toFixed(1) + " m/s";
+    var text = parseFloat(this.value).toFixed(1) + " m/s";
+    document.getElementById("speedv").textContent = text;
+    this.setAttribute("aria-valuetext", text);
   };
   document.getElementById("jitter").oninput = function(){
-    document.getElementById("jitterv").textContent = Math.round(this.value) + " 米";
+    var text = Math.round(this.value) + " 米";
+    document.getElementById("jitterv").textContent = text;
+    this.setAttribute("aria-valuetext", text);
   };
   document.getElementById("map").addEventListener("click", function(e){
     if (e.target.closest("#hud,#zoom,#results,#mapstatus")) return;

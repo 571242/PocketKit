@@ -1,16 +1,19 @@
 package cn.xianhua.pocketkit;
 
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Path;
+import org.junit.Test;
 
 /**
- * Executable UI-contract probe for the autoclicker module. No JUnit, no device, no visual claim:
+ * Executable UI-contract probe for the autoclicker module. No device, no visual claim:
  * it only proves the wiring the recorder/picker services and the home page depend on is present.
  */
 public final class AutoclickerUiContractTest {
-    private AutoclickerUiContractTest() { }
-    public static void main(String[] args) throws Exception { verify(args.length == 0 ? Path.of(".") : Path.of(args[0])); }
+    public static void main(String[] args) throws Exception { verify(args.length == 0 ? TestPaths.repoRoot() : Path.of(args[0])); }
+
+    @Test
+    public void verifyAutoclickerUiContract() throws Exception {
+        verify(TestPaths.repoRoot());
+    }
 
     public static void verify(Path root) throws Exception {
         String main = read(root, "app/src/main/java/cn/xianhua/pocketkit/MainActivity.java");
@@ -67,6 +70,6 @@ public final class AutoclickerUiContractTest {
         System.out.println("AutoclickerUiContractTest PASS: shared home navigation / workbench / recorder poll / picker / quick click / editor");
     }
 
-    private static String read(Path root, String relative) throws Exception { return new String(Files.readAllBytes(root.resolve(relative)), StandardCharsets.UTF_8); }
+    private static String read(Path root, String relative) throws Exception { return TestPaths.readUtf8(root.resolve(relative)); }
     private static void require(boolean ok, String label) { if (!ok) throw new AssertionError(label); }
 }

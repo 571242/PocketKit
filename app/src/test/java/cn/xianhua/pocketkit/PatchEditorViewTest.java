@@ -1,14 +1,19 @@
 package cn.xianhua.pocketkit;
 
+import org.junit.Test;
+
 /**
  * JVM self-check for the pixel maths used by the picture text-repair canvas.
  *
- * <p>The class is compiled by the Android build, but this main() is meant to be compiled
- * separately against a small stub of PatchEditorView so it can run without a device. It checks
- * the two real use cases: a clean background patch must erase a dark glyph, and a material that
- * should leave black text on a light ground must not paint the ground over everything.
+ * <p>Checks the two real use cases: a clean background patch must erase a dark glyph, and a
+ * material that should leave black text on a light ground must not paint the ground over everything.
  */
 public final class PatchEditorViewTest {
+    @Test
+    public void verifyBlendModesAndTransparentPatch() {
+        main(new String[0]);
+    }
+
     public static void main(String[] args) {
         int white = 0xFFFFFFFF;
         int black = 0xFF000000;

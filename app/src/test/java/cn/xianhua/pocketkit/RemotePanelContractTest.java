@@ -5,6 +5,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import org.junit.Test;
 
 /**
  * Host-side checks for the remote browser. No Android, no network, no server: every assertion is
@@ -16,9 +17,20 @@ public final class RemotePanelContractTest {
     private static int checks;
     private static final StringBuilder failures = new StringBuilder();
 
+    @Test
+    public void verifyRemotePanelContract() throws Exception {
+        verify(TestPaths.repoRoot());
+    }
+
     public static void main(String[] args) throws Exception {
-        Path root = Paths.get(args.length > 0 ? args[0] : ".");
+        verify(args.length > 0 ? Paths.get(args[0]) : TestPaths.repoRoot());
+    }
+
+    private static void verify(Path root) throws Exception {
+        checks = 0;
+        failures.setLength(0);
         Path remote = root.resolve("app/src/main/java/cn/xianhua/pocketkit/remote");
+        String remoteClient = read(remote.resolve("RemoteClient.java"));
         String panel = read(remote.resolve("RemotePanel.java"));
         String store = read(remote.resolve("RemoteStore.java"));
         String factory = read(remote.resolve("RemoteClients.java"));
@@ -55,9 +67,20 @@ public final class RemotePanelContractTest {
         check(panel.contains("\"..\".equals(segment)"), "丢弃 .. 段，防止写到缓存目录之外");
         check(panel.contains("while (cleaned.startsWith(\".\"))"), "剥离前导点，避免隐藏文件");
 
-        // 5. Streams: a 0-byte read is legal and must not end the copy.
-        check(panel.contains("while ((n = in.read(buffer)) != -1)"), "复制循环用 -1 判断结束");
-        check(panel.contains("if (n == 0) continue;"), "0 字节读不当作结束");
+        // 5. Streams: a 0-byte read is legal and must not end the copy; copy is shared in RemoteClients.
+        check(factory.contains("while ((n = in.read(buffer)) != -1)"), "复制循环用 -1 判断结束");
+        check(factory.contains("if (n == 0) continue;"), "0 字节读不当作结束");
+        check(panel.contains("RemoteClients.copy("), "下载复用共享 64 KiB 复制工具");
+        check(remoteClient.contains("void upload(String path, File source) throws IOException;"),
+                "RemoteClient 提供整文件 upload 接口");
+        check(!remoteClient.contains("OutputStream create("), "RemoteClient 不再暴露流式 create 接口");
+        check(panel.contains("session.client.upload(destination, file);"), "上传先完成整文件传输再列目录");
+        check(!ftp.contains("FilterOutputStream") && !smb.contains("FilterOutputStream")
+                && !dav.contains("FilterOutputStream"), "上传路径无 FilterOutputStream 单字节写放大");
+        check(!dav.contains(".part"), "WebDAV 上传不落地 .part 临时文件");
+        check(dav.contains("RequestBody.create(OCTET_STREAM, source)")
+                || dav.contains("RequestBody.create(OCTET_STREAM, file)"),
+                "WebDAV 直接经 OkHttp RequestBody 上传本地文件");
 
         // 6. Lifecycle: sockets and the worker must not outlive the screen.
         check(panel.contains("public void release()"), "面板提供 release()");
@@ -134,8 +157,7 @@ public final class RemotePanelContractTest {
 
         System.out.println(checks + " checks, " + (failures.length() == 0 ? "all passed" : "FAILURES"));
         if (failures.length() > 0) {
-            System.out.println(failures);
-            System.exit(1);
+            throw new AssertionError("RemotePanelContractTest failures:\n" + failures);
         }
     }
 

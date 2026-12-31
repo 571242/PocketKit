@@ -12,20 +12,48 @@ import java.util.Arrays;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.zip.Deflater;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
+import java.util.zip.ZipOutputStream;
+import org.junit.Test;
 
 /**
- * 跨工具互操作：包由「别人」造（Python zipfile / 系统 unzip），我们用真实代码去解；
- * 我们造的包再交给别人读。只测标准工具链能复现的东西，不依赖设备。
- *
- * 运行前由 interop.sh 先生成 fixture，并在我们造包之后用 python 复核。
+ * 跨工具互操作：包由独立 ZIP 实现（JDK java.util.zip / Python zipfile）造，我们用真实 zip4j 代码去解；
+ * 我们造的包再交给独立 ZIP 实现读。只测标准工具链能复现的东西，不依赖设备。
  */
 public final class ArchiveInteropTest {
 
     private static int checks;
     private static final List<String> failures = new ArrayList<>();
 
+    @Test
+    public void verifyZipInterop() throws Exception {
+        File work = Files.createTempDirectory("pocketkit-archive-interop").toFile();
+        try {
+            File fixtures = new File(work, "fixtures");
+            if (!fixtures.mkdirs() && !fixtures.isDirectory()) throw new IOException("建不出 " + fixtures);
+            createStandardFixtures(fixtures);
+            runChecks(work);
+            verifyPlainZipWithJdk(new File(work, "ours-plain.zip"));
+        } finally {
+            deleteTree(work);
+        }
+    }
+
     public static void main(String[] args) throws Exception {
-        File work = new File(args.length > 0 ? args[0] : "interop");
+        File work = args.length > 0 ? new File(args[0]) : Files.createTempDirectory("pocketkit-archive-interop").toFile();
+        File fixtures = new File(work, "fixtures");
+        if (!new File(fixtures, "python-made.zip").isFile() || !new File(fixtures, "system-zip.zip").isFile()) {
+            if (!fixtures.mkdirs() && !fixtures.isDirectory()) throw new IOException("建不出 " + fixtures);
+            createStandardFixtures(fixtures);
+        }
+        runChecks(work);
+    }
+
+    private static void runChecks(File work) throws Exception {
+        checks = 0;
+        failures.clear();
         File fixtures = new File(work, "fixtures");
         File out = new File(work, "out");
         deleteTree(out);
@@ -41,11 +69,44 @@ public final class ArchiveInteropTest {
         ourOwnZipForOthers(work);
 
         if (!failures.isEmpty()) {
-            System.out.println("FAILED " + failures.size() + " / " + checks);
-            for (String failure : failures) System.out.println("  - " + failure);
-            System.exit(1);
+            throw new AssertionError("ArchiveInteropTest failed (" + failures.size() + " / " + checks + "): " + failures);
         }
         System.out.println("ArchiveInteropTest OK: " + checks + " checks");
+    }
+
+    private static void createStandardFixtures(File fixtures) throws IOException {
+        try (ZipOutputStream zos = new ZipOutputStream(new FileOutputStream(new File(fixtures, "python-made.zip")), StandardCharsets.UTF_8)) {
+            writeEntry(zos, "文档/报告.txt", "中文内容".getBytes(StandardCharsets.UTF_8));
+            writeEntry(zos, "文档/empty.txt", new byte[0]);
+            writeEntry(zos, "bin/blob.dat", bytes(1 << 20, (byte) 0x5A));
+            writeEntry(zos, "root.txt", "根目录文件".getBytes(StandardCharsets.UTF_8));
+            writeEntry(zos, "a/b/c/deep.txt", "深层".getBytes(StandardCharsets.UTF_8));
+        }
+        try (ZipOutputStream zos = new ZipOutputStream(new FileOutputStream(new File(fixtures, "system-zip.zip")), StandardCharsets.UTF_8)) {
+            zos.setLevel(Deflater.DEFAULT_COMPRESSION);
+            writeEntry(zos, "compressible.bin", bytes(400_000, (byte) 0x7E));
+        }
+    }
+
+    private static void writeEntry(ZipOutputStream zos, String name, byte[] data) throws IOException {
+        zos.putNextEntry(new ZipEntry(name));
+        zos.write(data);
+        zos.closeEntry();
+    }
+
+    private static void verifyPlainZipWithJdk(File zip) throws IOException {
+        try (ZipFile zf = new ZipFile(zip, StandardCharsets.UTF_8)) {
+            ZipEntry note = zf.getEntry("note.txt");
+            ZipEntry zh = zf.getEntry("中文名.txt");
+            ZipEntry bin = zf.getEntry("bin.dat");
+            if (note == null || zh == null || bin == null) {
+                throw new AssertionError("JDK ZipFile missing expected entries in ours-plain.zip");
+            }
+            try (InputStream in = zf.getInputStream(note)) {
+                String content = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+                if (!"别只做空壳".equals(content)) throw new AssertionError("JDK ZipFile note.txt mismatch");
+            }
+        }
     }
 
     /** Python zipfile 造的包：嵌套目录、UTF-8 名、空文件、1 MiB 二进制、只读权限位。 */

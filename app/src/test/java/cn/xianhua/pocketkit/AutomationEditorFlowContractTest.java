@@ -8,11 +8,16 @@ import java.util.Arrays;
 import java.util.List;
 import cn.xianhua.pocketkit.core.automation.Script;
 import cn.xianhua.pocketkit.core.automation.Step;
+import org.junit.Test;
 
 /** Source wiring and pure summary checks only; not a rendered UI or device test. */
 public final class AutomationEditorFlowContractTest {
-    private AutomationEditorFlowContractTest() { }
-    public static void main(String[] args) throws Exception { verify(args.length == 0 ? Path.of(".") : Path.of(args[0])); }
+    public static void main(String[] args) throws Exception { verify(args.length == 0 ? TestPaths.repoRoot() : Path.of(args[0])); }
+
+    @Test
+    public void verifyAutomationEditorFlowContract() throws Exception {
+        verify(TestPaths.repoRoot());
+    }
 
     public static void verify(Path root) throws Exception {
         String editor = new String(Files.readAllBytes(root.resolve("app/src/main/java/cn/xianhua/pocketkit/AutomationEditor.java")), StandardCharsets.UTF_8);

@@ -1,17 +1,14 @@
 #!/usr/bin/env bash
-# 扫描 device/ 下我自己写的文件，找出"中文里夹了裸 ASCII 双引号"的**代码**。
-#
-# 为什么会踩：中文输入法下很容易打出 " 而不是「」，Java 会把它当字符串定界符，
-# 于是整行语法崩掉。父会话的 media/EnhanceTool.java:395 就是这个问题，
-# 我自己在 DuilianTool 里也犯过一次。这里做成固定检查，避免再犯。
-#
-# 说明：注释里出现裸引号不会导致编译失败，因此只对**代码**报错；
-# 注释命中只作为提示（建议统一用「」，但不阻断）。
+# 扫描 device/ 下的源文件，找出"中文里夹了裸 ASCII 双引号"的**代码**。
 set -u
-PROJ=/f/SPACE/PocketKit
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=../selftest-env.sh
+source "$SCRIPT_DIR/../selftest-env.sh"
+
 SRC="$PROJ/app/src/main/java/cn/xianhua/pocketkit/device"
 
-python - "$SRC" <<'PY'
+"$PYTHON" - "$SRC" <<'PY'
 import io, os, re, sys
 
 sys.stdout.reconfigure(encoding='utf-8', errors='replace')

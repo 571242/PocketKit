@@ -150,34 +150,39 @@ public final class SmbClient implements RemoteClient {
         };
     }
 
-    @Override public OutputStream create(String path) throws IOException {
-        File file;
-        try {
-            file = share.openFile(sharePath(path),
-                    EnumSet.of(AccessMask.GENERIC_WRITE),
-                    null,
-                    SMB2ShareAccess.ALL,
-                    SMB2CreateDisposition.FILE_OVERWRITE_IF,
-                    null);
-        } catch (SMBApiException e) {
-            throw new IOException(describeFailure(e), e);
+    @Override public void upload(String path, java.io.File source) throws IOException {
+        if (source == null || !source.isFile()) {
+            throw new IOException("无法读取本地文件");
         }
-        OutputStream stream;
-        try {
-            stream = file.getOutputStream();
-        } catch (RuntimeException e) {
-            closeQuietly(file);
-            throw new IOException("SMB 打开写入流失败：" + e.getMessage(), e);
-        }
-        return new java.io.FilterOutputStream(stream) {
-            @Override public void close() throws IOException {
-                try {
-                    super.close();
-                } finally {
-                    closeQuietly(file);
-                }
+        try (InputStream in = new java.io.FileInputStream(source)) {
+            File file;
+            try {
+                file = share.openFile(sharePath(path),
+                        EnumSet.of(AccessMask.GENERIC_WRITE),
+                        null,
+                        SMB2ShareAccess.ALL,
+                        SMB2CreateDisposition.FILE_OVERWRITE_IF,
+                        null);
+            } catch (SMBApiException e) {
+                throw new IOException(describeFailure(e), e);
             }
-        };
+            try {
+                OutputStream stream;
+                try {
+                    stream = file.getOutputStream();
+                } catch (RuntimeException e) {
+                    throw new IOException("SMB 打开写入流失败：" + e.getMessage(), e);
+                }
+                try (OutputStream out = stream) {
+                    RemoteClients.copy(in, out);
+                    out.flush();
+                } catch (SMBApiException e) {
+                    throw new IOException(describeFailure(e), e);
+                }
+            } finally {
+                closeQuietly(file);
+            }
+        }
     }
 
     private static void closeQuietly(File file) {
