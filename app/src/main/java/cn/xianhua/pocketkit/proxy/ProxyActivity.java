@@ -1693,13 +1693,24 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
                 .setMessage("清除后将仅保留内置保守追踪域列表（不会影响核心分流规则库）。")
                 .setNegativeButton("取消", null)
                 .setPositiveButton("清除", (d, w) -> {
-                    ProxyRulesStore store = new ProxyRulesStore(this);
-                    store.clearAdsRuleSet();
-                    renderDnsFilterCard();
-                    if (store.isDnsFilterEnabled() && ProxyState.get().getStatus() == ProxyState.Status.CONNECTED) {
-                        PocketVpnService.reload(this);
+                    if (btnDnsFilterClear != null) {
+                        btnDnsFilterClear.setEnabled(false);
                     }
-                    Toast.makeText(this, "已清除增强规则包", Toast.LENGTH_SHORT).show();
+                    workers.execute(() -> {
+                        ProxyRulesStore store = new ProxyRulesStore(this);
+                        store.clearAdsRuleSet();
+                        handler.post(() -> {
+                            if (isFinishing() || isDestroyed()) return;
+                            if (btnDnsFilterClear != null) {
+                                btnDnsFilterClear.setEnabled(true);
+                            }
+                            renderDnsFilterCard();
+                            if (store.isDnsFilterEnabled() && ProxyState.get().getStatus() == ProxyState.Status.CONNECTED) {
+                                PocketVpnService.reload(this);
+                            }
+                            Toast.makeText(this, "已清除增强规则包", Toast.LENGTH_SHORT).show();
+                        });
+                    });
                 })
                 .show();
     }
