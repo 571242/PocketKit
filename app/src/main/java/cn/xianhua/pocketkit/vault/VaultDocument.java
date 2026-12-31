@@ -65,6 +65,22 @@ public final class VaultDocument {
                 entries == null ? Collections.emptyList() : entries);
     }
 
+    public static VaultDocument create(
+            String vaultId,
+            long revision,
+            long createdAtEpochMs,
+            long updatedAtEpochMs,
+            List<VaultEntry> entries) {
+        String resolvedId = (vaultId == null || vaultId.isEmpty()) ? UUID.randomUUID().toString() : vaultId;
+        return new VaultDocument(
+                SCHEMA_VERSION,
+                resolvedId,
+                Math.max(1L, revision),
+                createdAtEpochMs,
+                updatedAtEpochMs,
+                entries == null ? Collections.emptyList() : entries);
+    }
+
     public VaultDocument withEntries(List<VaultEntry> updatedEntries) {
         return new VaultDocument(
                 schemaVersion,
@@ -95,22 +111,27 @@ public final class VaultDocument {
         return null;
     }
 
-    public VaultDocument withUpdatedEntry(VaultEntry updated) {
-        Objects.requireNonNull(updated, "updated");
-        List<VaultEntry> next = new ArrayList<>(entries.size());
+    public VaultDocument withUpsertedEntry(VaultEntry entry) {
+        Objects.requireNonNull(entry, "entry");
+        List<VaultEntry> next = new ArrayList<>(entries.size() + 1);
         boolean replaced = false;
         for (VaultEntry existing : entries) {
-            if (existing.getId().equals(updated.getId())) {
-                next.add(updated);
+            if (existing.getId().equals(entry.getId())) {
+                next.add(entry);
                 replaced = true;
             } else {
                 next.add(existing);
             }
         }
         if (!replaced) {
-            next.add(updated);
+            next.add(entry);
         }
         return withEntries(next);
+    }
+
+    public VaultDocument withUpdatedEntry(VaultEntry updated) {
+        Objects.requireNonNull(updated, "updated");
+        return withUpsertedEntry(updated);
     }
 
     public VaultDocument withRemovedEntry(String entryId) {
@@ -120,6 +141,19 @@ public final class VaultDocument {
         List<VaultEntry> next = new ArrayList<>(entries.size());
         for (VaultEntry existing : entries) {
             if (!entryId.equals(existing.getId())) {
+                next.add(existing);
+            }
+        }
+        return withEntries(next);
+    }
+
+    public VaultDocument withDeletedEntry(String entryId, long deletedAtEpochMs) {
+        Objects.requireNonNull(entryId, "entryId");
+        List<VaultEntry> next = new ArrayList<>(entries.size());
+        for (VaultEntry existing : entries) {
+            if (existing.getId().equals(entryId)) {
+                next.add(existing.markDeleted(deletedAtEpochMs));
+            } else {
                 next.add(existing);
             }
         }
@@ -158,6 +192,42 @@ public final class VaultDocument {
 
     public List<VaultEntry> getEntries() {
         return entries;
+    }
+
+    /**
+     * Returns all non-deleted entries in this vault document.
+     */
+    public List<VaultEntry> getActiveEntries() {
+        List<VaultEntry> active = new ArrayList<>();
+        for (VaultEntry entry : entries) {
+            if (!entry.isDeleted()) {
+                active.add(entry);
+            }
+        }
+        return Collections.unmodifiableList(active);
+    }
+
+    /**
+     * Returns a unified list of active authenticator items combining standalone
+     * {@code type: "totp"} entries and password/credential entries with an attached
+     * {@code totp} sub-object.
+     */
+    public List<VaultAuthenticatorItem> listAuthenticatorItems() {
+        List<VaultAuthenticatorItem> items = new ArrayList<>();
+        for (VaultEntry entry : entries) {
+            if (entry.isDeleted() || !entry.hasTotp()) {
+                continue;
+            }
+            String issuer = !entry.getIssuer().isEmpty() ? entry.getIssuer() : entry.getTitle();
+            String account = !entry.getAccount().isEmpty() ? entry.getAccount() : entry.getUsername();
+            items.add(new VaultAuthenticatorItem(
+                    entry.getId(),
+                    entry.getType(),
+                    issuer,
+                    account,
+                    entry.getTotp()));
+        }
+        return Collections.unmodifiableList(items);
     }
 
     /**

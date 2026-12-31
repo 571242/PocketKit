@@ -8,13 +8,15 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.LongSupplier;
 
 /**
- * In-memory unlocked vault session with automatic timeout locking, master-password wiping,
- * and atomic Secure-Note staging & incremental credential extraction operations.
+ * Lockable in-memory session for an unlocked {@code PKV1} vault with automatic timeout locking,
+ * master-password zeroization, sync support, and atomic Secure-Note staging & incremental
+ * credential extraction operations.
  *
- * <p>Master passwords and decrypted {@link VaultDocument} instances are held strictly in memory
- * and wiped immediately when {@link #lock()} is invoked or auto-lock timeout elapses.
+ * <p>Holds an owned copy of the master password {@code char[]} (master password only; no
+ * recovery keys or secondary key-wrapping layers) and zeroizes it immediately when
+ * {@link #lock()} or {@link #close()} is called or the auto-lock timeout elapses.
  */
-public final class VaultSession {
+public final class VaultSession implements AutoCloseable {
 
     public static final long DEFAULT_AUTO_LOCK_MS = 3 * 60 * 1000L;
 
@@ -41,6 +43,39 @@ public final class VaultSession {
         this.clockMs = Objects.requireNonNull(clockMs, "clockMs");
     }
 
+    private VaultSession(VaultStore store, char[] masterPassword, VaultDocument document) {
+        this(store, DEFAULT_AUTO_LOCK_MS, System::currentTimeMillis);
+        this.masterPassword = Arrays.copyOf(masterPassword, masterPassword.length);
+        this.currentDocument = Objects.requireNonNull(document, "document");
+        this.lastActivityEpochMs = clockMs.getAsLong();
+    }
+
+    /**
+     * Creates a new vault with {@code masterPassword} and returns an unlocked session.
+     * The caller may wipe its own {@code masterPassword} array immediately after this call returns.
+     */
+    public static VaultSession createAndUnlock(
+            VaultStore store,
+            VaultDocument initialDocument,
+            char[] masterPassword) throws VaultException {
+        Objects.requireNonNull(store, "store");
+        Objects.requireNonNull(initialDocument, "initialDocument");
+        validatePasswordForFactory(masterPassword);
+        VaultDocument created = store.create(initialDocument, masterPassword);
+        return new VaultSession(store, masterPassword, created);
+    }
+
+    /**
+     * Unlocks an existing vault using {@code masterPassword} and returns an unlocked session.
+     * The caller may wipe its own {@code masterPassword} array immediately after this call returns.
+     */
+    public static VaultSession unlock(VaultStore store, char[] masterPassword) throws VaultException {
+        Objects.requireNonNull(store, "store");
+        validatePasswordForFactory(masterPassword);
+        VaultDocument unlocked = store.unlock(masterPassword);
+        return new VaultSession(store, masterPassword, unlocked);
+    }
+
     public void addLockListener(LockListener listener) {
         if (listener != null) {
             lockListeners.add(listener);
@@ -60,6 +95,10 @@ public final class VaultSession {
             return false;
         }
         return currentDocument != null && masterPassword != null;
+    }
+
+    public synchronized boolean isLocked() {
+        return !isUnlocked();
     }
 
     public synchronized void touchActivity() {
@@ -91,7 +130,7 @@ public final class VaultSession {
             this.lastActivityEpochMs = clockMs.getAsLong();
             return created;
         } catch (VaultException ex) {
-            Arrays.fill(copy, '\0');
+            VaultKeyDerivation.wipe(copy);
             throw ex;
         }
     }
@@ -107,7 +146,7 @@ public final class VaultSession {
             this.lastActivityEpochMs = clockMs.getAsLong();
             return unlocked;
         } catch (VaultException ex) {
-            Arrays.fill(copy, '\0');
+            VaultKeyDerivation.wipe(copy);
             throw ex;
         }
     }
@@ -115,6 +154,32 @@ public final class VaultSession {
     public synchronized VaultDocument getDocument() throws VaultException {
         requireUnlockedLocked();
         return currentDocument;
+    }
+
+    public synchronized VaultDocument save(VaultDocument updated) throws VaultException {
+        requireUnlockedLocked();
+        VaultDocument saved = store.save(updated, masterPassword);
+        this.currentDocument = saved;
+        this.lastActivityEpochMs = clockMs.getAsLong();
+        return saved;
+    }
+
+    public synchronized VaultDocument upsertEntry(VaultEntry entry) throws VaultException {
+        requireUnlockedLocked();
+        return save(currentDocument.withUpsertedEntry(entry));
+    }
+
+    public synchronized VaultDocument deleteEntry(String entryId, long deletedAtEpochMs) throws VaultException {
+        requireUnlockedLocked();
+        return save(currentDocument.withDeletedEntry(entryId, deletedAtEpochMs));
+    }
+
+    public synchronized VaultSyncEngine.SyncResult sync(VaultSyncTransport transport) throws VaultException {
+        requireUnlockedLocked();
+        VaultSyncEngine.SyncResult result = VaultSyncEngine.sync(store, transport, masterPassword);
+        this.currentDocument = result.getDocument();
+        this.lastActivityEpochMs = clockMs.getAsLong();
+        return result;
     }
 
     /**
@@ -198,7 +263,7 @@ public final class VaultSession {
     }
 
     /**
-     * Immediately locks the vault, wipes the in-memory master password copy, clears the
+     * Immediately locks the vault, zeroizes the in-memory master password copy, clears the
      * decrypted {@link VaultDocument}, and notifies all registered {@link LockListener}s.
      */
     public void lock() {
@@ -212,6 +277,16 @@ public final class VaultSession {
         if (wasUnlocked) {
             notifyLocked();
         }
+    }
+
+    @Override
+    public void close() {
+        lock();
+    }
+
+    /** Package-private for unit test verification of memory zeroization. */
+    synchronized char[] internalPasswordBufferForTest() {
+        return masterPassword;
     }
 
     private boolean checkAutoLockExpiredLocked() {
@@ -238,7 +313,7 @@ public final class VaultSession {
 
     private void wipePasswordLocked() {
         if (masterPassword != null) {
-            Arrays.fill(masterPassword, '\0');
+            VaultKeyDerivation.wipe(masterPassword);
             masterPassword = null;
         }
     }
@@ -256,6 +331,12 @@ public final class VaultSession {
     private static void validatePassword(char[] password) throws VaultException {
         if (password == null || password.length == 0) {
             throw new VaultException(VaultException.ErrorCode.AUTHENTICATION_FAILED, "Master password must not be empty");
+        }
+    }
+
+    private static void validatePasswordForFactory(char[] masterPassword) throws VaultException {
+        if (masterPassword == null || masterPassword.length == 0) {
+            throw new VaultException(VaultException.ErrorCode.INVALID_FORMAT, "Master password must not be empty");
         }
     }
 }
