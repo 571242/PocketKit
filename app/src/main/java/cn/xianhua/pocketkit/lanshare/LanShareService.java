@@ -8,10 +8,10 @@ import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
-import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import cn.xianhua.pocketkit.ServiceStartGuard;
 
 /**
  * 局域网互传的前台服务。
@@ -27,8 +27,8 @@ import android.os.Looper;
 public class LanShareService extends Service {
 
     /** 启动会话；已经运行时什么也不做。地址与页面由界面传进来，服务不去读界面状态。 */
-    public static final String ACTION_START = "cn.xianhua.pocketkit.lanshare.START";
-    public static final String ACTION_STOP = "cn.xianhua.pocketkit.lanshare.STOP";
+    public static final String ACTION_START = LanShareCommandRouter.ACTION_START;
+    public static final String ACTION_STOP = LanShareCommandRouter.ACTION_STOP;
 
     private static final String CHANNEL = "lan-share";
     private static final int NOTIFICATION_ID = 8121;
@@ -82,38 +82,45 @@ public class LanShareService extends Service {
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
-        // 必须先无条件进前台：用 startForegroundService() 拉起的服务若在 5 秒内
-        // 没有调用 startForeground()，Android 8+ 会直接抛 RemoteServiceException 把进程打死。
-        // 下面每一条提前返回的路径（没有会话、收到停止）都要先满足这个前提。
-        startInForeground();
-
         String action = intent == null ? null : intent.getAction();
-        if (ACTION_STOP.equals(action)) {
-            LanSession.stop();
-            stopSelf();
-            return START_NOT_STICKY;
-        }
-        if (!LanSession.isRunning()) {
-            // 没有会话却收到启动（例如进程被杀后系统重投递）：不自己起，安静退出。
-            stopSelf();
-            return START_NOT_STICKY;
-        }
-        if (!watching) {
-            watching = true;
-            handler.postDelayed(watch, WATCH_MS);
-        }
-        updateNotification();
+        LanShareCommandRouter.dispatch(action, new LanShareCommandRouter.Host() {
+            @Override public boolean isSessionRunning() {
+                return LanSession.isRunning();
+            }
+
+            @Override public boolean startInForeground() {
+                return LanShareService.this.startInForeground();
+            }
+
+            @Override public void startWatching() {
+                if (!watching) {
+                    watching = true;
+                    handler.postDelayed(watch, WATCH_MS);
+                }
+            }
+
+            @Override public void updateNotification() {
+                LanShareService.this.updateNotification();
+            }
+
+            @Override public void stopSession() {
+                LanSession.stop();
+            }
+
+            @Override public void stopSelf() {
+                LanShareService.this.stopSelf();
+            }
+        });
         // 不用 START_STICKY：被系统杀掉就结束，重新开始必须由用户再按一次。
         return START_NOT_STICKY;
     }
 
-    private void startInForeground() {
-        Notification notification = buildNotification();
-        if (Build.VERSION.SDK_INT >= 34) {
-            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
-        } else {
-            startForeground(NOTIFICATION_ID, notification);
-        }
+    private boolean startInForeground() {
+        return ServiceStartGuard.startForeground(
+                this,
+                NOTIFICATION_ID,
+                buildNotification(),
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC).succeeded();
     }
 
     private void createChannel() {

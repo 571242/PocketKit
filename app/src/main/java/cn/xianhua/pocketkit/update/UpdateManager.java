@@ -18,6 +18,7 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
 import org.json.JSONObject;
 
 /**
@@ -75,11 +76,12 @@ public final class UpdateManager {
                 RuleSyncOutcome outcome = syncRulesDirect(context);
                 final boolean reloadConfig = configSynced;
                 if (configSynced || outcome.updated) {
-                    main.post(() -> {
-                        if (reloadConfig || ProxyState.get().getMode() == ProxyState.Mode.RULE) {
-                            PocketVpnService.reload(context.getApplicationContext());
-                        }
-                    });
+                    Context appCtx = context.getApplicationContext();
+                    main.post(() -> ReloadGuard.triggerIfEligible(
+                            reloadConfig,
+                            ProxyState.get().getMode(),
+                            ProxyState.get().getStatus(),
+                            () -> PocketVpnService.reload(appCtx)));
                 }
                 String result;
                 if (outcome.updated) {
@@ -142,14 +144,40 @@ public final class UpdateManager {
         main.post(() -> tryReloadOrDefer(appCtx, 0));
     }
 
+    /** Pure-Java reload eligibility helper (avoids initializing Android Looper in JVM unit tests). */
+    static final class ReloadGuard {
+        private ReloadGuard() {
+        }
+
+        static boolean isVpnActive(ProxyState.Status status) {
+            return status == ProxyState.Status.CONNECTED || status == ProxyState.Status.CONNECTING;
+        }
+
+        static boolean triggerIfEligible(
+                boolean reloadConfig,
+                ProxyState.Mode mode,
+                ProxyState.Status status,
+                BooleanSupplier reloadAction) {
+            if (!reloadConfig && mode != ProxyState.Mode.RULE) {
+                return false;
+            }
+            if (!isVpnActive(status) || reloadAction == null) {
+                return false;
+            }
+            return reloadAction.getAsBoolean();
+        }
+    }
+
     private void tryReloadOrDefer(Context appCtx, int attempt) {
-        if (ProxyState.get().getMode() != ProxyState.Mode.RULE) {
+        ProxyState state = ProxyState.get();
+        if (state.getMode() != ProxyState.Mode.RULE || !ReloadGuard.isVpnActive(state.getStatus())) {
             pendingRuleReload.set(false);
             return;
         }
         if (!ProxyNodeTester.isTestingAny() && !SpeedTestEngine.isTestingAny()) {
             pendingRuleReload.set(false);
-            PocketVpnService.reload(appCtx);
+            ReloadGuard.triggerIfEligible(
+                    false, state.getMode(), state.getStatus(), () -> PocketVpnService.reload(appCtx));
             return;
         }
         if (attempt >= 30) {
