@@ -107,25 +107,28 @@ public final class ToolCatalogTest {
         for (String removedId : Arrays.asList("009", "093", "098", "099", "110", "112")) {
             require(!ToolDescriptions.has(removedId), "removed tool id must not remain in ToolDescriptions.COPY: " + removedId);
         }
-        for (String retiredId : RemovedToolNotice.allIds()) {
-            require(!found.contains(retiredId), "retired tool still in selected-tools.json: " + retiredId);
-            require(!ToolDescriptions.has(retiredId), "retired tool id must not remain in ToolDescriptions.COPY: " + retiredId);
-            RemovedToolNotice.Entry notice = RemovedToolNotice.get(retiredId);
-            require(notice != null && !notice.dialogMessage().isEmpty(), "missing migration notice for " + retiredId);
+        for (String restoredId : Arrays.asList("010", "022", "072", "095", "097", "106", "111", "113")) {
+            require(found.contains(restoredId), "restored tool missing from selected-tools.json: " + restoredId);
+            require(ToolDescriptions.has(restoredId), "restored tool missing description in ToolDescriptions.COPY: " + restoredId);
         }
-        require(ToolCatalog.ARCHIVED.isEmpty(), "ARCHIVED visibility filter must be retired (empty), got " + ToolCatalog.ARCHIVED);
+        require(ToolCatalog.ARCHIVED.isEmpty(), "ToolCatalog.ARCHIVED must remain empty without explicit owner approval, got " + ToolCatalog.ARCHIVED);
         for (String archivedId : ToolCatalog.ARCHIVED) {
             require(found.contains(archivedId), "archived id absent from selected-tools.json: " + archivedId);
             require(!ToolCatalog.isAlias(archivedId), "archived id must not collide with alias: " + archivedId);
         }
-        require(found.size() == 119, "catalog did not load expected 119 tools, got " + found.size());
+        require(found.size() == 126, "catalog did not load expected 126 tools, got " + found.size());
         require(aliases == 55, "expected 3 legacy aliases + 52 consolidated tools = 55 aliases, got " + aliases);
         require(archived == 0, "expected 0 archived tools in unified catalog, got " + archived);
         require(hidden == aliases && hidden == 55,
                 "expected only 55 aliases hidden in unified catalog, got " + hidden);
-        require(found.size() - hidden == 64, "expected 64 visible tools in unified catalog, got " + (found.size() - hidden));
-        require(searchCanonicalFalse.size() == 64 && searchCanonicalTrue.size() == 64,
-                "expected 64 unique searchable tools regardless of Labs toggle");
+        require(found.size() - hidden == 71, "expected 71 visible tools in unified catalog, got " + (found.size() - hidden));
+        require(searchCanonicalFalse.size() == 71 && searchCanonicalTrue.size() == 71,
+                "expected 71 unique searchable tools regardless of Labs toggle");
+        require(ToolCatalog.canonicalId("072").equals("067"), "ruler tool 072 belongs to sensor workbench 067");
+        require(ToolCatalog.visibleInSearch("010", false) && ToolCatalog.visibleInSearch("010", true),
+                "restored visible tool 010 must be searchable");
+        require(!ToolCatalog.visibleInSearch("048", true) && !ToolCatalog.visibleInSearch("072", true),
+                "merged aliases must remain hidden in search");
         require(ToolCatalog.visible("D03") && !ToolCatalog.isAlias("D03") && ToolCatalog.canonicalId("D03").equals("D03"),
                 "D03 must be standalone and visible in 安全与隐私");
         require(ToolCatalog.visibleInSearch("D03", false) && ToolCatalog.visibleInSearch("D03", true),
