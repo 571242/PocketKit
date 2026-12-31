@@ -124,7 +124,20 @@ public final class MainActivity extends BaseToolActivity {
     private String scope = SCOPE_HOME, category = ALL_CATEGORIES;
     private String lastRenderedHeaderKey, lastRenderedCategory;
     private Typeface mediumTypeface;
+    private Handler mainHandler;
     private SearchDebouncer searchDebouncer;
+    private cn.xianhua.pocketkit.packs.PackInstallCoordinator packCoordinator;
+    private cn.xianhua.pocketkit.packs.PackInstallCoordinator.Listener packCatalogListener;
+    private final Runnable registryReloadListener = () -> {
+        if (mainHandler != null) {
+            mainHandler.post(() -> {
+                if (!isFinishing() && !isDestroyed() && results != null) {
+                    lastRenderedHeaderKey = null;
+                    reload();
+                }
+            });
+        }
+    };
     private ReusablePool<CardHolder> cardPool;
     private ReusablePool<HubCardHolder> hubCardPool;
     private ReusablePool<RowHolder> rowPool;
@@ -194,11 +207,12 @@ public final class MainActivity extends BaseToolActivity {
         headingPool = new ReusablePool<>(this::createSectionHeading);
         hintPool = new ReusablePool<>(this::createSectionHint);
         actionPool = new ReusablePool<>(this::createActionHolder);
-        Handler mainHandler = new Handler(Looper.getMainLooper());
+        mainHandler = new Handler(Looper.getMainLooper());
         searchDebouncer = new SearchDebouncer(new SearchDebouncer.Scheduler() {
             @Override public void postDelayed(Runnable task, long delayMs) { mainHandler.postDelayed(task, delayMs); }
             @Override public void removeCallbacks(Runnable task) { mainHandler.removeCallbacks(task); }
         }, this::render);
+        initToolPacks();
         root.getChildAt(0).setVisibility(View.GONE);
         root.setFocusableInTouchMode(true); root.requestFocus();
 
@@ -220,7 +234,7 @@ public final class MainActivity extends BaseToolActivity {
         boolean hasLabs = !ToolCatalog.ARCHIVED.isEmpty();
         updateBtn.setContentDescription(hasLabs ? "设置、实验室与更新" : "关于、设置与更新");
         updateBtn.setOnClickListener(v -> new cn.xianhua.pocketkit.update.UpdateSheet(
-                this, ink, muted, surface, accent, hasLabs ? this::openLabs : null).show());
+                this, ink, muted, surface, accent, hasLabs ? this::openLabs : null, () -> openToolPackManager(null)).show());
         heading.addView(updateBtn);
         topBar.addView(heading);
 
@@ -890,16 +904,60 @@ public final class MainActivity extends BaseToolActivity {
         search.clearFocus(); InputMethodManager keyboard = (InputMethodManager)getSystemService(INPUT_METHOD_SERVICE);
         if (keyboard != null) keyboard.hideSoftInputFromWindow(search.getWindowToken(), 0);
     }
+    private void initToolPacks() {
+        cn.xianhua.pocketkit.packs.PackStore store = new cn.xianhua.pocketkit.packs.PackStore(
+                getFilesDir().toPath().resolve(cn.xianhua.pocketkit.packs.PackStore.DIR_NAME));
+        packCoordinator = new cn.xianhua.pocketkit.packs.PackInstallCoordinator(
+                store, new cn.xianhua.pocketkit.packs.HttpPackDownloader(this));
+        packCatalogListener = new cn.xianhua.pocketkit.packs.PackInstallCoordinator.Listener() {
+            @Override public void onStateChanged(cn.xianhua.pocketkit.packs.PackInstallCoordinator.PackState state) { }
+            @Override public void onBatchChanged(cn.xianhua.pocketkit.packs.PackInstallCoordinator.BatchSummary summary) { }
+            @Override public void onCatalogMutated(List<cn.xianhua.pocketkit.packs.PackStore.InstalledPack> installed) {
+                syncInstalledPacksToRegistry(installed);
+            }
+        };
+        packCoordinator.addListener(packCatalogListener);
+        ToolRegistry.addReloadListener(registryReloadListener);
+        packCoordinator.refreshFromDiskAsync(cn.xianhua.pocketkit.packs.PackCatalog.all(), () -> {
+            List<cn.xianhua.pocketkit.packs.PackStore.InstalledPack> installed = store.listInstalled();
+            if (!installed.isEmpty() || !ToolRegistry.dynamicEntries().isEmpty()) {
+                syncInstalledPacksToRegistry(installed);
+            }
+        });
+    }
+
+    private static void syncInstalledPacksToRegistry(List<cn.xianhua.pocketkit.packs.PackStore.InstalledPack> installed) {
+        List<ToolRegistry.Entry> dynamic = new ArrayList<>();
+        if (installed != null) {
+            for (cn.xianhua.pocketkit.packs.PackStore.InstalledPack pack : installed) {
+                dynamic.add(ToolRegistry.Entry.dynamicPack(
+                        pack.toolId, pack.name, pack.category, pack.description, pack.module));
+            }
+        }
+        ToolRegistry.setDynamicEntries(dynamic);
+    }
+
+    private void openToolPackManager(String focusToolId) {
+        if (packCoordinator == null || isFinishing() || isDestroyed()) return;
+        new cn.xianhua.pocketkit.packs.ToolPackManagerSheet(
+                this, packCoordinator, ink, muted, surface, accent).show(focusToolId);
+    }
+
     private void openLabs() {
         if (ToolCatalog.ARCHIVED.isEmpty()) return;
         new LabsSheet(this, prefs, tools, ink, muted, surface, accent, new LabsSheet.Listener() {
             @Override public void onOpenArchivedTool(ToolRegistry.Entry entry) { open(entry); }
             @Override public void onShowInSearchChanged(boolean enabled) { renderNow(); }
-        }).show();
+        }, () -> openToolPackManager(null)).show();
     }
 
     private void openId(String id) {
         if (id == null || id.isEmpty()) return;
+        ToolRegistry.Entry directPack = findEntry(id);
+        if (directPack != null && directPack.optionalPack) {
+            open(directPack, id);
+            return;
+        }
         String canonical = ToolCatalog.canonicalId(id);
         String launchId = ToolCatalog.resolveLaunchToolId(id);
         ToolRegistry.Entry target = findEntry(launchId);
@@ -917,6 +975,18 @@ public final class MainActivity extends BaseToolActivity {
         open(e, ToolCatalog.canonicalId(e.id));
     }
     private void open(ToolRegistry.Entry e, String canonicalId) {
+        if (e.optionalPack && (e.module == null || e.module.isEmpty())) {
+            hideKeyboard();
+            recent.remove(canonicalId); recent.add(0, canonicalId); if (recent.size() > 20) recent.remove(recent.size() - 1);
+            prefs.edit().putString("recent", String.join(",", recent)).apply();
+            new android.app.AlertDialog.Builder(this)
+                    .setTitle(e.name + "（已安装扩展包）")
+                    .setMessage("该可选扩展包已安装并启用，等待配套动态运行时接入入口后即可直接执行。\n\n" + cn.xianhua.pocketkit.packs.ToolPackManagerSheet.DATA_SAFE_NOTE)
+                    .setPositiveButton("管理扩展包", (dialog, which) -> openToolPackManager(e.id))
+                    .setNegativeButton("关闭", null)
+                    .show();
+            return;
+        }
         if (!e.ensureReady()) {
             String message = e.limitation == null || e.limitation.trim().isEmpty() ? "该功能尚未接通，暂不可用。" : e.limitation;
             Toast.makeText(this, message, Toast.LENGTH_LONG).show();
@@ -1036,6 +1106,11 @@ public final class MainActivity extends BaseToolActivity {
     }
 
     @Override protected void onDestroy() {
+        ToolRegistry.removeReloadListener(registryReloadListener);
+        if (packCoordinator != null) {
+            packCoordinator.removeListener(packCatalogListener);
+            packCoordinator.shutdown();
+        }
         if (searchDebouncer != null) searchDebouncer.cancel();
         super.onDestroy();
     }
