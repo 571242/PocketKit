@@ -11,7 +11,7 @@ import java.util.Set;
 /** 按用途组织的导航分组、合并工作台映射、显示名与搜索同义词词典（独立于具体实现 Activity）。 */
 public final class ToolCatalog {
     /**
-     * 实验室 / 归档工具编号集合（默认为空）。
+     * 实验室 / 归档工具编号集合（默认为空，保留公开常量签名以兼容调用方）。
      * 未经所有者明确书面审批（Plan -> Independent review -> Owner review -> Implement），禁止向此集合添加任何工具。
      */
     public static final Set<String> ARCHIVED = Collections.emptySet();
@@ -294,12 +294,10 @@ public final class ToolCatalog {
 
     public static boolean archived(String id) { return id != null && ARCHIVED.contains(id); }
 
-    public static boolean visible(String id) { return id != null && canonicalId(id).equals(id) && !archived(id); }
+    public static boolean visible(String id) { return id != null && canonicalId(id).equals(id); }
 
     public static boolean visibleInSearch(String id, boolean includeLabs) {
-        if (id == null) return false;
-        if (archived(id)) return includeLabs;
-        return canonicalId(id).equals(id);
+        return id != null && canonicalId(id).equals(id);
     }
 
     /** 返回工具所属合并工作台的全部子标签；若该工具未参与多标签合并则返回空列表。 */

@@ -63,7 +63,7 @@ public final class HomeSearchPerformanceTest {
         for (ToolRegistry.Entry e : entries) {
             if (ToolCatalog.visible(e.id)) visible.add(e);
         }
-        require(visible.size() == 67, "Expected 67 visible tools after 53-entry consolidation, got " + visible.size());
+        require(visible.size() == 67, "Expected 67 visible tools in unified catalog after 53-entry consolidation, got " + visible.size());
 
         verifySearchEquivalence(visible);
         benchmarkSearch(visible);
@@ -87,7 +87,8 @@ public final class HomeSearchPerformanceTest {
     private static List<String> filterBaseline(List<ToolRegistry.Entry> entries, String query) {
         List<String> matches = new ArrayList<>();
         for (ToolRegistry.Entry e : entries) {
-            String combined = (e.name + " " + e.id + " " + e.category + " "
+            String titleTokens = e.rawName.equals(e.name) ? e.name : (e.name + " " + e.rawName);
+            String combined = (titleTokens + " " + e.id + " " + e.category + " "
                     + ToolDescriptions.get(e) + " " + ToolCatalog.keywords(e.id)).toLowerCase(Locale.ROOT);
             if (combined.contains(query)) matches.add(e.id);
         }
@@ -105,7 +106,8 @@ public final class HomeSearchPerformanceTest {
     private static int countBaseline(List<ToolRegistry.Entry> entries, String query) {
         int hits = 0;
         for (ToolRegistry.Entry e : entries) {
-            String combined = (e.name + " " + e.id + " " + e.category + " "
+            String titleTokens = e.rawName.equals(e.name) ? e.name : (e.name + " " + e.rawName);
+            String combined = (titleTokens + " " + e.id + " " + e.category + " "
                     + ToolDescriptions.get(e) + " " + ToolCatalog.keywords(e.id)).toLowerCase(Locale.ROOT);
             if (combined.contains(query)) hits++;
         }
