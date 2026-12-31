@@ -13,6 +13,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -31,6 +32,7 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 import net.lingala.zip4j.ZipFile;
 import net.lingala.zip4j.model.FileHeader;
+import org.junit.Test;
 
 /**
  * Pure-JVM regression, invalidation, LRU memory-bound, concurrency, and before/after benchmark
@@ -45,8 +47,27 @@ public final class ArchiveVfsIndexCacheTest {
     private static final List<String> failures = new ArrayList<>();
     private static File workDir;
 
+    @Test
+    public void verifyBoundedLruDirectoryIndexCache() throws Exception {
+        File work = Files.createTempDirectory("pocketkit-archive-vfs-cache-test").toFile();
+        try {
+            runChecks(work);
+        } finally {
+            deleteTree(work);
+        }
+    }
+
     public static void main(String[] args) throws Exception {
-        workDir = new File(args.length > 0 ? args[0] : ".scratch/archive-vfs-cache-test");
+        File work = args.length > 0
+                ? new File(args[0])
+                : Files.createTempDirectory("pocketkit-archive-vfs-cache-test").toFile();
+        runChecks(work);
+    }
+
+    private static void runChecks(File work) throws Exception {
+        checks = 0;
+        failures.clear();
+        workDir = work;
         deleteTree(workDir);
         if (!workDir.mkdirs() && !workDir.isDirectory()) {
             throw new IOException("Cannot create test workDir: " + workDir);
@@ -65,11 +86,7 @@ public final class ArchiveVfsIndexCacheTest {
         }
 
         if (!failures.isEmpty()) {
-            System.out.println("FAILED " + failures.size() + " / " + checks);
-            for (String f : failures) {
-                System.out.println("  - " + f);
-            }
-            System.exit(1);
+            throw new AssertionError("ArchiveVfsIndexCacheTest failed (" + failures.size() + " / " + checks + "): " + failures);
         }
         System.out.println("ArchiveVfsIndexCacheTest OK: " + checks + " checks");
     }
