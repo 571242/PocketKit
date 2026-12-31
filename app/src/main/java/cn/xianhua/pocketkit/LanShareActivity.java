@@ -108,8 +108,6 @@ public class LanShareActivity extends BaseToolActivity implements LanSession.Obs
     private void addSelectedUri(Uri uri) {
         if (uri == null || selected.size() >= 200 || selected.contains(uri)) return;
         if (!"content".equals(uri.getScheme()) && !"file".equals(uri.getScheme())) return;
-        try { getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION); }
-        catch (SecurityException | IllegalArgumentException transientGrant) { /* Session-only grants remain usable. */ }
         selected.add(uri);
     }
 
@@ -296,6 +294,15 @@ public class LanShareActivity extends BaseToolActivity implements LanSession.Obs
                 return;
             }
             Uri uri = data.getData();
+            Uri previous = receiverTree;
+            if (previous != null && !previous.equals(uri)) {
+                try {
+                    getContentResolver().releasePersistableUriPermission(previous,
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                } catch (SecurityException | IllegalArgumentException ignored) {
+                    // Prior grant may already be transient or released.
+                }
+            }
             try {
                 // 目录授权必须持久化：否则重启应用后上传会静默失败。
                 getContentResolver().takePersistableUriPermission(uri,
