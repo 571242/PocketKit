@@ -22,7 +22,7 @@ public final class ToolCatalog {
         group("生活查询", "054 056 061 095 097 105 106 111 113 B05");
         group("文件管理", "074 075 076 078 079 M01 M02 M03 M04 M05 M06 F01 F02 F03");
         group("网络工具", "081 083 084 086 088 089 N01 N02 N03 N04 N05 N06 P01");
-        group("设备测量", "067 068 069 070 072 073 077 L01 L02 D01 U01");
+        group("设备测量", "067 068 069 070 072 073 077 L01 L02 D01 D04 U01");
         group("自动化", "071 C01 C02");
     }
     private ToolCatalog() { }
@@ -57,6 +57,7 @@ public final class ToolCatalog {
             case "N06": return "局域网唤醒与子网计算";
             case "D02": return "开发者编码工作台";
             case "D03": return "密钥生成与链接净化";
+            case "D04": return "屏幕与输入测试";
             default: return fallback;
         }
     }
@@ -88,6 +89,7 @@ public final class ToolCatalog {
             case "F02": return "批量改名 重命名 文件名 序号 替换 前后缀 rename";
             case "F03": return "ZIP 7z RAR 压缩 解压 打包 密码 AES archive";
             case "D01": return "测距 测高 距离 高度 相机 三角测量 倾角 校准";
+            case "D04": return "屏幕 坏点 烧屏 灰阶 色带 触控 多点触控 轨迹 压感 断触 网格 输入 外设 鼠标 滚轮 手柄 摇杆 扳机 键盘 实体按键 screen display dead pixel burn-in grayscale multitouch touch grid input mouse wheel gamepad controller joystick keyboard keycode";
             case "U01": return "UVC UAC USB HDMI 采集卡 便携显示屏 外接显示器 监视器 监控 投屏 OTG MS2109 MS2130 声音透传 音频透传 capture card portable display monitor external screen";
             case "L01": return "模拟定位 修改位置 虚拟位置 定位 打卡 GPS mock 位置伪装";
             case "L02": return "模拟足迹 轨迹 路线 移动 散步 跑步 路线模拟 位置";
