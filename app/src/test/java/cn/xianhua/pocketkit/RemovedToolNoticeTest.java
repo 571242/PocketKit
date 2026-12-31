@@ -18,9 +18,11 @@ public final class RemovedToolNoticeTest {
     private static final Set<String> TIER1_IDS = new HashSet<>(Arrays.asList(
             "010", "022", "095", "097", "106", "111", "113", "072"));
 
-    private static final Set<String> TIER2_IDS = new HashSet<>(Arrays.asList(
-            "042", "043", "044", "046", "054", "056", "057", "059", "060", "061", "062",
-            "014", "017", "031", "033", "088", "092", "096"));
+    private static final Set<String> FORMER_TIER2_STANDALONE_IDS = new HashSet<>(Arrays.asList(
+            "042", "044", "046", "054", "056", "059", "060", "061", "014", "033", "096"));
+
+    private static final Set<String> FORMER_TIER2_ALIAS_IDS = new HashSet<>(Arrays.asList(
+            "031", "043", "057", "062", "088"));
 
     @Test
     public void allTier1IdsHaveLocalizedMigrationNotices() {
@@ -43,16 +45,21 @@ public final class RemovedToolNoticeTest {
     }
 
     @Test
-    public void allTier2IdsAreArchivedAndHiddenByDefault() {
-        for (String id : TIER2_IDS) {
-            assertTrue("Expected archived: " + id, ToolCatalog.archived(id));
-            assertFalse("Archived tool must be hidden from default catalog: " + id, ToolCatalog.visible(id));
-            assertFalse("Archived tool must be hidden from search by default: " + id,
-                    ToolCatalog.visibleInSearch(id, false));
-            assertTrue("Archived tool must appear in search when Labs toggle is on: " + id,
-                    ToolCatalog.visibleInSearch(id, true));
+    public void retiredArchivedFilterUnifiesStandaloneToolsAndKeepsAliasesHidden() {
+        assertTrue("ARCHIVED visibility filter should be empty", ToolCatalog.ARCHIVED.isEmpty());
+        for (String id : FORMER_TIER2_STANDALONE_IDS) {
+            assertFalse("Standalone tool must not be archived: " + id, ToolCatalog.archived(id));
+            assertTrue("Standalone tool must be visible in unified catalog: " + id, ToolCatalog.visible(id));
+            assertTrue("Standalone tool must appear in search: " + id, ToolCatalog.visibleInSearch(id, false));
+            assertTrue("Standalone tool must appear in search with Labs toggle on: " + id, ToolCatalog.visibleInSearch(id, true));
         }
-        // Merged aliases remain hidden even when Labs in Search is enabled.
+        for (String id : FORMER_TIER2_ALIAS_IDS) {
+            assertFalse("Alias must not be archived: " + id, ToolCatalog.archived(id));
+            assertFalse("Alias must stay hidden from default catalog: " + id, ToolCatalog.visible(id));
+            assertFalse("Alias must stay hidden from search: " + id, ToolCatalog.visibleInSearch(id, false));
+            assertFalse("Alias must stay hidden from search even with Labs toggle on: " + id, ToolCatalog.visibleInSearch(id, true));
+        }
+        // Merged legacy aliases remain hidden even when Labs in Search is enabled.
         assertFalse(ToolCatalog.visibleInSearch("048", true));
         assertFalse(ToolCatalog.visibleInSearch("V02", true));
         assertFalse(ToolCatalog.visibleInSearch("015", true));

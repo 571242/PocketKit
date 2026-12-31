@@ -271,4 +271,141 @@ public final class SensorMath {
         }
         return Math.abs(storedPxPerMm - hwDefaultPxPerMm) >= 0.05f;
     }
+
+    /**
+     * 屏幕平面内的边缘倾角（度），范围 (-180, 180]。
+     * 竖屏直立时（gx=0, gy=+g）为 0°（贴边竖直），顺/逆时针横置时为 ±90°（贴边水平）。
+     * 使用 atan2(gx, gy) 避免奇点；输入为空、长度不足或非有限数时返回 0。
+     */
+    public static float edgeTiltDeg(float[] gravity) {
+        if (gravity == null || gravity.length < 2) {
+            return 0f;
+        }
+        float gx = gravity[0];
+        float gy = gravity[1];
+        if (!Float.isFinite(gx) || !Float.isFinite(gy)) {
+            return 0f;
+        }
+        if (gx == 0f && gy == 0f) {
+            return 0f;
+        }
+        return wrapSignedAngle((float) Math.toDegrees(Math.atan2(gx, gy)));
+    }
+
+    /** 把任意有限角度规整到 (-180, 180]；NaN / Infinity 返回 0。 */
+    public static float wrapSignedAngle(float deg) {
+        if (!Float.isFinite(deg)) {
+            return 0f;
+        }
+        float r = (deg + 180f) % 360f;
+        if (r <= 0f) {
+            r += 360f;
+        }
+        float wrapped = r - 180f;
+        return wrapped == 0f ? 0f : wrapped;
+    }
+
+    /** 相对零位角度（度），结果规整到 (-180, 180]，跨 ±180° 边界不跳变。 */
+    public static float relativeAngle(float angleDeg, float zeroDeg) {
+        if (!Float.isFinite(angleDeg) || !Float.isFinite(zeroDeg)) {
+            return 0f;
+        }
+        return wrapSignedAngle(angleDeg - zeroDeg);
+    }
+
+    /**
+     * 有符号角度的平滑滤波：先取 (-180, 180] 内的最短角差，再通过 {@link #lowPass} 平滑，
+     * 避免在 ±180° 边界处绕远路。
+     */
+    public static float smoothSignedAngle(float previous, float next, float alpha) {
+        float prev = wrapSignedAngle(previous);
+        float delta = wrapSignedAngle(next - prev);
+        return wrapSignedAngle(lowPass(prev, prev + delta, alpha));
+    }
+
+    /** 到最近 90° 基准角（0°、±90°、±180°）的绝对角差，范围 [0, 45]。 */
+    public static float distanceToCardinal(float angleDeg) {
+        if (!Float.isFinite(angleDeg)) {
+            return 0f;
+        }
+        float a = Math.abs(wrapSignedAngle(angleDeg));
+        float mod = a % 90f;
+        return Math.min(mod, 90f - mod);
+    }
+
+    /** 相对最近 90° 基准角（0°、±90°、±180°）的有符号偏移，范围 [-45, 45]，用于水平/垂直气泡居中。 */
+    public static float signedOffsetFromCardinal(float angleDeg) {
+        if (!Float.isFinite(angleDeg)) {
+            return 0f;
+        }
+        float w = wrapSignedAngle(angleDeg);
+        float nearest = Math.round(w / 90f) * 90f;
+        return wrapSignedAngle(w - nearest);
+    }
+
+    /** 判断角度是否落在 0°、±90° 或 ±180° 的 ±toleranceDeg 水平/垂直锁定容差内。 */
+    public static boolean isLevelLocked(float angleDeg, float toleranceDeg) {
+        if (!Float.isFinite(angleDeg) || !Float.isFinite(toleranceDeg) || toleranceDeg < 0f) {
+            return false;
+        }
+        return distanceToCardinal(angleDeg) <= toleranceDeg;
+    }
+
+    /** 射线 V -> P 的屏幕方位角（度），范围 [0, 360)。重合或非有限坐标返回 0。 */
+    public static float rayAngleDeg(float vx, float vy, float px, float py) {
+        if (!Float.isFinite(vx) || !Float.isFinite(vy) || !Float.isFinite(px) || !Float.isFinite(py)) {
+            return 0f;
+        }
+        double dx = (double) px - vx;
+        double dy = (double) py - vy;
+        if (dx == 0d && dy == 0d) {
+            return 0f;
+        }
+        return normalizeHeading((float) Math.toDegrees(Math.atan2(dy, dx)));
+    }
+
+    /** 三点夹角（顶点 V 与两条射线端点 A、B 的内角），范围 [0, 180]。任一边长为 0 返回 0。 */
+    public static float angleBetweenPoints(float vx, float vy, float ax, float ay, float bx, float by) {
+        if (!Float.isFinite(vx) || !Float.isFinite(vy)
+                || !Float.isFinite(ax) || !Float.isFinite(ay)
+                || !Float.isFinite(bx) || !Float.isFinite(by)) {
+            return 0f;
+        }
+        double dax = (double) ax - vx;
+        double day = (double) ay - vy;
+        double dbx = (double) bx - vx;
+        double dby = (double) by - vy;
+        double na = Math.hypot(dax, day);
+        double nb = Math.hypot(dbx, dby);
+        if (na == 0d || nb == 0d) {
+            return 0f;
+        }
+        double cos = (dax * dbx + day * dby) / (na * nb);
+        if (cos < -1d) {
+            cos = -1d;
+        } else if (cos > 1d) {
+            cos = 1d;
+        }
+        return (float) Math.toDegrees(Math.acos(cos));
+    }
+
+    /** 补角（180° - 内角），结果夹在 [0, 180]。 */
+    public static float supplementaryAngle(float interiorDeg) {
+        if (!Float.isFinite(interiorDeg)) {
+            return 180f;
+        }
+        float clamped = Math.max(0f, Math.min(180f, interiorDeg));
+        return 180f - clamped;
+    }
+
+    /** 按步进角度吸附（如 5°）。stepDeg <= 0 或输入非有限数时返回原值（非有限数返回 0）。 */
+    public static float snapAngleDeg(float deg, float stepDeg) {
+        if (!Float.isFinite(deg)) {
+            return 0f;
+        }
+        if (!Float.isFinite(stepDeg) || stepDeg <= 0f) {
+            return deg;
+        }
+        return Math.round(deg / stepDeg) * stepDeg;
+    }
 }

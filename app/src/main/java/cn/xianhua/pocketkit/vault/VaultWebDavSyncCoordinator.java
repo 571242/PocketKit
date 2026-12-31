@@ -2,7 +2,6 @@ package cn.xianhua.pocketkit.vault;
 
 import java.io.File;
 import java.io.IOException;
-import java.nio.file.Files;
 import java.util.Objects;
 
 /**
@@ -292,12 +291,12 @@ public final class VaultWebDavSyncCoordinator {
         }
     }
 
-    private static byte[] readLocalEncryptedVault(VaultStore localStore) throws IOException {
-        File file = localStore.getVaultFile();
-        if (!localStore.exists() || !file.isFile()) {
+    static byte[] readLocalEncryptedVault(VaultStore localStore) throws IOException {
+        byte[] bytes = localStore.readEncryptedBytesOrNull();
+        if (bytes == null) {
             throw new VaultException(VaultException.ErrorCode.VAULT_NOT_FOUND, "Local vault file does not exist");
         }
-        return Files.readAllBytes(file.toPath());
+        return bytes;
     }
 
     private static File writeLocalConflictCopy(
