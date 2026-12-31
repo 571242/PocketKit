@@ -1,6 +1,7 @@
 package cn.xianhua.pocketkit.media;
 
 import android.content.Context;
+import android.media.MediaFormat;
 import android.media.MediaMetadataRetriever;
 import android.net.Uri;
 import android.os.Build;
@@ -18,7 +19,6 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 
-import cn.xianhua.pocketkit.media.video.ContainerFormat;
 import cn.xianhua.pocketkit.media.video.LosslessRemuxer;
 import cn.xianhua.pocketkit.media.video.ProgressListener;
 import cn.xianhua.pocketkit.media.video.SubtitleParser;
@@ -219,7 +219,6 @@ public final class VideoTool implements Tool {
                 }
                 builder.addSegment(uri, startMs, endMs);
             }
-
             int rotIdx = rotateSpinner.getSelectedItemPosition();
             int userRot = rotIdx >= 0 && rotIdx < ROTATION_CHOICES.length ? ROTATION_CHOICES[rotIdx] : 0;
             int speedIdx = speedSpinner.getSelectedItemPosition();
@@ -290,28 +289,180 @@ public final class VideoTool implements Tool {
             });
         });
 
+        host.note("—— 音频静音 / 音轨替换 / BGM 混音（视频流无损复制）——");
+        final Spinner mixModeSpinner = host.select("音频处理模式",
+                "静音（移除音轨）",
+                "替换音轨（用新音频替换原声）",
+                "原声 + BGM 混音");
+        final Uri[] bgmSource = {null};
+        final TextView bgmInfo = host.note("尚未选择背景音频（静音模式无需选择）");
+        host.button("选择背景/替换音频", () -> host.pickDocument("audio/*", uri -> {
+            bgmSource[0] = uri;
+            bgmInfo.setText("已选择音频：" + MediaIo.displayName(host.activity(), uri));
+        }));
+        final EditText primaryGainField = host.field("原声音量倍率（0.0 – 2.0，留空=1.0）", "1.0");
+        final EditText bgmGainField = host.field("背景音频音量倍率（0.0 – 2.0，留空=0.6）", "0.6");
+        final EditText bgmOffsetField = host.field("BGM 起始偏移（mm:ss 或秒数，留空=0）", "例如 00:05");
+        final CheckBox loopBgmBox = host.checkbox("BGM 短于视频时自动循环并按视频时长截断", true);
+        host.button("导出音轨处理后的 MP4", () -> {
+            Uri videoUri = source[0];
+            if (videoUri == null) {
+                host.show("未完成：请先在上方选择一个视频。");
+                return;
+            }
+            int modeIdx = mixModeSpinner.getSelectedItemPosition();
+            PcmMixer.MixMode mode = modeIdx == 0
+                    ? PcmMixer.MixMode.MUTE
+                    : (modeIdx == 1 ? PcmMixer.MixMode.REPLACE : PcmMixer.MixMode.MIX_BGM);
+            Uri bgmUri = bgmSource[0];
+            if (mode != PcmMixer.MixMode.MUTE && bgmUri == null) {
+                host.show("未完成：请先选择背景/替换音频文件。");
+                return;
+            }
+            float pGain;
+            float bGain;
+            long offsetMs;
+            try {
+                pGain = parseGain(primaryGainField.getText().toString(), 1.0f);
+                bGain = parseGain(bgmGainField.getText().toString(), mode == PcmMixer.MixMode.REPLACE ? 1.0f : 0.6f);
+                offsetMs = Math.max(0L, parseTime(bgmOffsetField.getText().toString(), 0L));
+            } catch (IllegalArgumentException ex) {
+                host.show("未完成：" + ex.getMessage());
+                return;
+            }
+            boolean loopBgm = loopBgmBox.isChecked();
+            PcmMixer.MixConfig config = new PcmMixer.MixConfig(
+                    mode, pGain, bGain, offsetMs, loopBgm, 44_100, 2, 0L);
+            run("音频处理", (cancel, progress) -> {
+                MediaConvertBatchEngine.EngineOutput out = MediaConvertBatchEngine.mixOrReplaceVideoAudio(
+                        host.activity(), videoUri, bgmUri, config, 128_000, cancel);
+                return new Result(out.file, out.suggestedName, out.mimeType, out.summary);
+            });
+        });
+
+        host.note("—— 离线格式转换与批量队列 ——");
+        final List<Uri> batchUris = new ArrayList<>();
+        final TextView batchInfo = host.note("尚未选择待转换文件（支持多选，多文件将自动保存到媒体库 PocketKit 目录）");
+        host.button("选择待转换文件（可多选）", () -> host.pickDocuments("*/*", uris -> {
+            batchUris.clear();
+            if (uris != null) {
+                batchUris.addAll(uris);
+            }
+            batchInfo.setText(describeSelection(batchUris));
+        }));
+        final MediaRouting.ConversionPreset[] presets = MediaRouting.ConversionPreset.values();
+        String[] presetLabels = new String[presets.length];
+        for (int i = 0; i < presets.length; i++) {
+            presetLabels[i] = presets[i].label;
+        }
+        final Spinner presetSpinner = host.select("目标格式", presetLabels);
+        final Spinner audioBitrateSpinner = host.select("音频码率",
+                "128 kbps（推荐）", "64 kbps", "96 kbps", "192 kbps", "256 kbps");
+        final Spinner sampleRateSpinner = host.select("音频采样率",
+                "保持原始", "48000 Hz", "44100 Hz", "24000 Hz", "16000 Hz");
+        final Spinner convResSpinner = host.select("视频输出分辨率（仅视频预设生效）",
+                "保持原始", "1080p", "720p", "480p");
+        host.button("开始离线转换", () -> {
+            List<Uri> targets = new ArrayList<>(batchUris);
+            if (targets.isEmpty() && source[0] != null) {
+                targets.add(source[0]);
+            }
+            if (targets.isEmpty()) {
+                host.show("未完成：请先选择至少一个音视频文件。");
+                return;
+            }
+            MediaRouting.ConversionPreset preset = presets[presetSpinner.getSelectedItemPosition()];
+            int audioBitrate = audioBitrateFor(audioBitrateSpinner.getSelectedItemPosition());
+            int sampleRate = sampleRateFor(sampleRateSpinner.getSelectedItemPosition());
+            int resIdx = convResSpinner.getSelectedItemPosition();
+            MediaConvertBatchEngine.ConversionOptions options =
+                    new MediaConvertBatchEngine.ConversionOptions(
+                            preset, audioBitrate, sampleRate, resIdx, 0);
+
+            if (targets.size() == 1) {
+                Uri single = targets.get(0);
+                run("格式转换", (cancel, progress) -> {
+                    MediaConvertBatchEngine.EngineOutput out = MediaConvertBatchEngine.convertMedia(
+                            host.activity(), single, options, cancel);
+                    return new Result(out.file, out.suggestedName, out.mimeType, out.summary);
+                });
+            } else {
+                runBatch("批量转换", targets, preset.audioOnly, (uri, idx, cancel) -> {
+                    MediaConvertBatchEngine.EngineOutput out = MediaConvertBatchEngine.convertMedia(
+                            host.activity(), uri, options, cancel);
+                    try {
+                        boolean isVideo = out.mimeType != null && out.mimeType.startsWith("video/");
+                        String savedTo = MediaConvertBatchEngine.publishToMediaStoreFolder(
+                                host.activity(), out.file, out.suggestedName, out.mimeType, isVideo, cancel);
+                        return "已保存到 " + savedTo + (out.plan != null && out.plan.fallbackApplied ? "（已兼容回退）" : "");
+                    } finally {
+                        if (out.file != null && out.file.exists()) {
+                            out.file.delete();
+                        }
+                    }
+                });
+            }
+        });
+
         host.note("说明：直接通过系统 SAF 读取源文件，不复制临时缓存，支持超过 512 MB 的大视频。"
-                + "处理期间随时可点「取消当前任务」，会立即停止编解码器并清理临时文件。");
+                + "处理期间随时可点「取消当前任务」，会立即停止编解码器并清理临时文件。"
+                + "批量任务会把结果统一保存到 Music/PocketKit 或 Movies/PocketKit，单个文件损坏不会中断其余文件。");
     }
 
     // ------------------------------------------------------------ 080
 
     private void buildExtractAudio() {
-        host.note("从视频中提取音轨。不重新编码，直接把原始音频流封装成匹配容器的新文件，无损且快速。");
-        final Uri[] source = {null};
-        host.button("选择视频", () -> host.pickDocument("video/*", uri -> {
-            source[0] = uri;
-            host.show("已选择：" + MediaIo.displayName(host.activity(), uri) + "\n点「提取音频」。");
+        host.note("从视频中提取音轨：兼容格式（AAC→M4A、Opus→OGG/WebM、Vorbis→WebM）直接无损重封装；"
+                + "不兼容格式（如 MP3、PCM）自动解码转码为 AAC/M4A 或 WAV，避免容器损坏。");
+        final List<Uri> selected = new ArrayList<>();
+        final TextView info = host.note("尚未选择视频（可单选或批量多选）");
+        host.button("选择单个视频", () -> host.pickDocument("video/*", uri -> {
+            selected.clear();
+            selected.add(uri);
+            info.setText(describeSelection(selected));
         }));
+        host.button("批量选择多个视频", () -> host.pickDocuments("video/*", uris -> {
+            selected.clear();
+            selected.addAll(uris);
+            info.setText(describeSelection(selected));
+        }));
+        final Spinner modeSpinner = host.select("输出模式",
+                "自动（兼容无损封装，否则转码 M4A）",
+                "统一导出 M4A（AAC）",
+                "统一导出 WAV（16-bit PCM 无损）");
         host.button("提取音频", () -> {
-            Uri uri = source[0];
-            if (uri == null) {
-                host.show("未完成：请先选择一个视频。");
+            if (selected.isEmpty()) {
+                host.show("未完成：请先选择至少一个视频。");
                 return;
             }
-            run("提取音频", (cancel, progress) -> extractAudio(uri, cancel, progress));
+            int modeIdx = modeSpinner.getSelectedItemPosition();
+            MediaRouting.AudioExtractPreference pref = modeIdx == 1
+                    ? MediaRouting.AudioExtractPreference.FORCE_M4A
+                    : (modeIdx == 2
+                            ? MediaRouting.AudioExtractPreference.FORCE_WAV
+                            : MediaRouting.AudioExtractPreference.AUTO_LOSSLESS_OR_M4A);
+            List<Uri> targets = new ArrayList<>(selected);
+            if (targets.size() == 1) {
+                Uri single = targets.get(0);
+                run("提取音频", (cancel, progress) -> extractAudio(single, pref, cancel));
+            } else {
+                runBatch("批量提取音频", targets, true, (uri, idx, cancel) -> {
+                    MediaConvertBatchEngine.EngineOutput out = MediaConvertBatchEngine.extractAudio(
+                            host.activity(), uri, pref, 128_000, 0, cancel);
+                    try {
+                        String savedTo = MediaConvertBatchEngine.publishToMediaStoreFolder(
+                                host.activity(), out.file, out.suggestedName, out.mimeType, false, cancel);
+                        String modeTag = out.plan != null && out.plan.isLosslessRemux() ? "无损" : "转码";
+                        return modeTag + " → " + savedTo;
+                    } finally {
+                        if (out.file != null && out.file.exists()) {
+                            out.file.delete();
+                        }
+                    }
+                });
+            }
         });
-        host.note("如果视频里没有音轨，会如实告知。输出格式跟随原始音轨（AAC/M4A、Opus/Ogg、Vorbis/WebM 等）。");
+        host.note("如果视频里没有音轨，会如实告知。单文件通过系统文件选择器保存，多文件统一保存到 Music/PocketKit。");
     }
 
     // ------------------------------------------------------------ jobs
@@ -422,6 +573,33 @@ public final class VideoTool implements Tool {
         });
     }
 
+    private void runBatch(String title,
+                          List<Uri> uris,
+                          boolean audioOnly,
+                          BatchQueueRunner.ItemProcessor<Uri> processor) {
+        final Cancel cancel = new Cancel();
+        host.onCancel(cancel::cancel);
+        host.setRunning(true);
+        final List<String> labels = new ArrayList<>(uris.size());
+        for (Uri uri : uris) {
+            labels.add(MediaIo.displayName(host.activity(), uri));
+        }
+        int concurrency = BatchQueueRunner.recommendedConcurrency(audioOnly);
+        host.background(() -> {
+            BatchQueueRunner.Snapshot finalSnapshot = BatchQueueRunner.run(
+                    uris,
+                    labels,
+                    concurrency,
+                    cancel,
+                    processor,
+                    snapshot -> host.post(() -> host.show(snapshot.formatSummary(title))));
+            host.post(() -> {
+                host.setRunning(false);
+                host.show(finalSnapshot.formatSummary(title));
+            });
+        });
+    }
+
     /** Executes either the fast lossless remuxer or the EGL/MediaCodec transcoder per spec. */
     Result processEdit(VideoEditSpec spec, Cancel cancel, ProgressListener progress) throws Exception {
         Context ctx = host.activity();
@@ -489,25 +667,16 @@ public final class VideoTool implements Tool {
         return processEdit(spec, cancel, progress);
     }
 
-    Result extractAudio(Uri uri, Cancel cancel, ProgressListener progress) throws Exception {
-        File out = MediaIo.scratch(host.activity(), ".audio");
-        try {
-            String mime = remuxAudio(host.activity(), uri, out, cancel, progress);
-            String name = ImageCompressTool.suggestName(
-                    MediaIo.displayName(host.activity(), uri), "audio" + extensionFor(mime));
-            return new Result(out, name, mimeFor(mime),
-                    "提取完成（无重编码）：音轨格式 " + mime
-                            + "\n文件大小 " + cn.xianhua.pocketkit.core.SizeFmt.bytes(out.length()));
-        } catch (Exception e) {
-            if (out.exists()) {
-                out.delete();
-            }
-            throw e;
-        }
+    Result extractAudio(Uri uri, MediaRouting.AudioExtractPreference preference, Cancel cancel)
+            throws Exception {
+        MediaConvertBatchEngine.EngineOutput output = MediaConvertBatchEngine.extractAudio(
+                host.activity(), uri, preference, 128_000, 0, cancel);
+        return new Result(output.file, output.suggestedName, output.mimeType, output.summary);
     }
 
     /**
-     * Backward-compatible entry point used by {@code LinkExtractActivity}.
+     * Backward-compatible facade for {@code LinkExtractActivity} and callers expecting valid
+     * MP4/M4A audio output: remuxes AAC losslessly or transcodes non-AAC tracks to AAC.
      */
     public static String remuxAudio(Context context, Uri uri, File out) throws Exception {
         return remuxAudio(context, uri, out, new Cancel(), ProgressListener.NONE);
@@ -515,15 +684,86 @@ public final class VideoTool implements Tool {
 
     public static String remuxAudio(Context context, Uri uri, File out,
                                     Cancel cancel, ProgressListener progress) throws Exception {
-        return LosslessRemuxer.extractAudio(context, uri, out, cancel, progress);
+        return MediaConvertBatchEngine.extractAudioToM4a(context, uri, out, cancel);
     }
 
     public static String extensionFor(String mime) {
-        return ContainerFormat.extensionForAudio(mime, Build.VERSION.SDK_INT);
+        return MediaRouting.extensionFor(mime, Build.VERSION.SDK_INT);
     }
 
     public static String mimeFor(String trackMime) {
-        return ContainerFormat.mimeForAudio(trackMime, Build.VERSION.SDK_INT);
+        return MediaRouting.mimeFor(trackMime, Build.VERSION.SDK_INT);
+    }
+
+    static int frameRate(MediaFormat format) {
+        if (format.containsKey(MediaFormat.KEY_FRAME_RATE)) {
+            try {
+                int fps = format.getInteger(MediaFormat.KEY_FRAME_RATE);
+                if (fps >= 1 && fps <= 120) {
+                    return fps;
+                }
+            } catch (Exception ignored) {
+                // Some encoders report a float here; fall through to the default.
+            }
+        }
+        return 30;
+    }
+
+    private String describeSelection(List<Uri> uris) {
+        if (uris == null || uris.isEmpty()) {
+            return "尚未选择文件";
+        }
+        if (uris.size() == 1) {
+            return "已选择 1 个文件：" + MediaIo.displayName(host.activity(), uris.get(0));
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append("已选择 ").append(uris.size()).append(" 个文件：");
+        int limit = Math.min(3, uris.size());
+        for (int i = 0; i < limit; i++) {
+            if (i > 0) {
+                sb.append("、");
+            }
+            sb.append(MediaIo.displayName(host.activity(), uris.get(i)));
+        }
+        if (uris.size() > limit) {
+            sb.append(" 等");
+        }
+        return sb.toString();
+    }
+
+    private static float parseGain(String text, float fallback) {
+        if (text == null || text.trim().isEmpty()) {
+            return fallback;
+        }
+        try {
+            float v = Float.parseFloat(text.trim());
+            if (v < 0f || v > 4f) {
+                throw new IllegalArgumentException("音量倍率需在 0.0 到 4.0 之间");
+            }
+            return v;
+        } catch (NumberFormatException ex) {
+            throw new IllegalArgumentException("音量倍率格式不正确，请输入数字（例如 1.0 或 0.5）");
+        }
+    }
+
+    private static int audioBitrateFor(int index) {
+        switch (index) {
+            case 1: return 64_000;
+            case 2: return 96_000;
+            case 3: return 192_000;
+            case 4: return 256_000;
+            default: return 128_000;
+        }
+    }
+
+    private static int sampleRateFor(int index) {
+        switch (index) {
+            case 1: return 48_000;
+            case 2: return 44_100;
+            case 3: return 24_000;
+            case 4: return 16_000;
+            default: return 0;
+        }
     }
 
     private static VideoEditSpec.CropRect resolveCropPreset(
