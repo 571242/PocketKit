@@ -1,5 +1,7 @@
 package cn.xianhua.pocketkit.vault;
 
+import cn.xianhua.pocketkit.vault.totp.Base32Codec;
+
 import java.util.Objects;
 
 /**
@@ -53,7 +55,22 @@ public final class VaultAuthenticatorItem {
     }
 
     public String generateCode(long epochSeconds) throws VaultException {
-        return TotpGenerator.generateCode(totp, epochSeconds);
+        byte[] keyBytes = null;
+        try {
+            keyBytes = Base32Codec.decode(totp.getSecret());
+            return cn.xianhua.pocketkit.vault.totp.TotpGenerator.generateCode(
+                    keyBytes,
+                    epochSeconds,
+                    totp.getAlgorithm().toTotpAlgorithm(),
+                    totp.getDigits(),
+                    totp.getPeriod());
+        } catch (IllegalArgumentException ex) {
+            throw new VaultException(VaultException.ErrorCode.INVALID_FORMAT, ex.getMessage());
+        } catch (IllegalStateException ex) {
+            throw new VaultException(VaultException.ErrorCode.IO_ERROR, "TOTP HMAC generation failed");
+        } finally {
+            Base32Codec.wipe(keyBytes);
+        }
     }
 
     @Override

@@ -70,6 +70,35 @@ public class TotpGeneratorTest {
     }
 
     @Test
+    public void parseOtpAuthUriPreservesLiteralPlusAndDecodesUtf8InLabel() {
+        TotpGenerator.ParsedUri plusEmail = TotpGenerator.parseOtpAuthUri(
+                "otpauth://totp/GitHub:alice+work@example.com?secret=GEZDGNBVGY3TQOJQ&issuer=GitHub");
+        assertEquals("GitHub", plusEmail.getIssuer());
+        assertEquals("alice+work@example.com", plusEmail.getAccountName());
+
+        TotpGenerator.ParsedUri utf8AndPlus = TotpGenerator.parseOtpAuthUri(
+                "otpauth://totp/My%20Corp:%E5%BC%A0%E4%B8%89+ops%40example.com?secret=GEZDGNBVGY3TQOJQ&issuer=My+Corp");
+        assertEquals("My Corp", utf8AndPlus.getIssuer());
+        assertEquals("\u5f20\u4e09+ops@example.com", utf8AndPlus.getAccountName());
+    }
+
+    @Test
+    public void parseOtpAuthUriRejectsMalformedPercentEncoding() {
+        try {
+            TotpGenerator.parseOtpAuthUri("otpauth://totp/GitHub:alice%2?secret=GEZDGNBVGY3TQOJQ");
+            fail("Expected malformed percent escape to be rejected");
+        } catch (IllegalArgumentException expected) {
+            // expected
+        }
+        try {
+            TotpGenerator.parseOtpAuthUri("otpauth://totp/GitHub:alice%ZZ@example.com?secret=GEZDGNBVGY3TQOJQ");
+            fail("Expected invalid hex percent escape to be rejected");
+        } catch (IllegalArgumentException expected) {
+            // expected
+        }
+    }
+
+    @Test
     public void parseOtpAuthUriRejectsHotpAndMissingSecret() {
         try {
             TotpGenerator.parseOtpAuthUri("otpauth://hotp/Test:user?secret=GEZDGNBVGY3TQOJQ");
@@ -99,7 +128,7 @@ public class TotpGeneratorTest {
         assertEquals("dev+ops@example.com", plusIssuer.getAccountName());
 
         TotpGenerator.ParsedUri fromQuery = TotpGenerator.parseOtpAuthUri(
-                "otpauth://totp/Acme%20Inc:alice+ops%2B1%40example.com?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Acme+Inc");
+                "otpauth://totp/Acme%20Inc:alice+ops%2B1%40example.com?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Acme%2BInc");
         assertEquals("Acme+Inc", fromQuery.getIssuer());
         assertEquals("alice+ops+1@example.com", fromQuery.getAccountName());
     }

@@ -100,7 +100,17 @@ public final class AiApiChatTool implements LocalTool {
     public Map<String, String> limitations() {
         return Collections.singletonMap(
                 TOOL_ID,
-                "支持 OpenAI 兼容接口连通性测试与多轮流式对话；API Key 经本机密钥库 AES-GCM 加密，活跃期间自动启用防截屏与禁自动填充。");
+                "支持 OpenAI 兼容接口连通性测试与多轮流式对话；API Key 仅使用本机 AndroidKeyStore AES/GCM 加密保存于设备本地，暂未接入 PKV1 密码保险库同步，活跃期间自动启用防截屏与禁自动填充。");
+    }
+
+    /** Formats the profile summary banner shown in the D05 UI (pure Java for host JVM tests). */
+    public static String formatProfileSummary(ApiProfile profile) {
+        if (profile == null) {
+            return "";
+        }
+        return "端点：" + profile.baseUrl
+                + "\n密钥：" + profile.maskedApiKey()
+                + "\n存储：仅本机 AndroidKeyStore AES/GCM 加密保存，暂未同步至 PKV1 保险库。";
     }
 
     @Override
@@ -315,7 +325,7 @@ public final class AiApiChatTool implements LocalTool {
 
     private void bindSelectedProfile(LocalToolsActivity host, ApiProfile profile) {
         if (profile == null) return;
-        profileSummaryView.setText("端点：" + profile.baseUrl + "\n密钥：" + profile.maskedApiKey());
+        profileSummaryView.setText(formatProfileSummary(profile));
         currentModels.clear();
         currentModels.addAll(profile.models);
         if (currentModels.isEmpty()) {
@@ -663,10 +673,10 @@ public final class AiApiChatTool implements LocalTool {
 
         EditText nameEt = dialogField(host, form, "配置名称", "例如 DeepSeek / OpenAI / 本机 Ollama",
                 existing == null ? "" : existing.name, InputType.TYPE_CLASS_TEXT);
-        EditText urlEt = dialogField(host, form, "API Base URL", "https://api.openai.com/v1",
+        EditText urlEt = dialogField(host, form, "API Base URL（裸域名将自动补全 /v1）", "https://api.openai.com/v1",
                 existing == null ? ApiProfile.DEFAULT_BASE_URL : existing.baseUrl,
                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-        EditText keyEt = dialogField(host, form, "API Key（可选，AES-GCM 加密存储）", "sk-...",
+        EditText keyEt = dialogField(host, form, "API Key（可选，仅本机 AndroidKeyStore AES/GCM 加密，未同步 PKV1 保险库）", "sk-...",
                 existing == null ? "" : existing.apiKey,
                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         keyEt.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
