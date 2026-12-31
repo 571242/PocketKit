@@ -155,10 +155,8 @@ public final class KeyCleanTool implements LocalTool {
                 if (i == 1) first = pwd;
                 sb.append(i).append(". ").append(pwd).append('\n');
             }
-            ClipboardManager cm = (ClipboardManager) host.getSystemService(Context.CLIPBOARD_SERVICE);
-            if (cm != null && !first.isEmpty()) {
-                cm.setPrimaryClip(ClipData.newPlainText("随机密码", first));
-                sb.append("\n✅ 已自动复制第 1 组密码到剪贴板。");
+            if (!first.isEmpty() && cn.xianhua.pocketkit.vault.SensitiveClipboardHelper.copySensitive(host, "随机密码", first)) {
+                sb.append("\n✅ 已自动复制第 1 组密码到剪贴板（30 秒后自动清除）。");
             }
             host.uiShow(sb.toString());
         });

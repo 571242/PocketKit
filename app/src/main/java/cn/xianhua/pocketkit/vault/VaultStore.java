@@ -107,16 +107,134 @@ public final class VaultStore {
     }
 
     /**
+     * Result of an authenticated vault unlock or creation carrying the decrypted document
+     * and the derived 32-byte master key. Callers must wipe {@link #masterKey} when done
+     * or transfer ownership to {@link VaultSessionGuard}.
+     */
+    public static final class UnlockedVault {
+        public final VaultDocument document;
+        public final byte[] masterKey;
+
+        UnlockedVault(VaultDocument document, byte[] masterKey) {
+            this.document = document;
+            this.masterKey = masterKey;
+        }
+
+        public void wipeKey() {
+            VaultKeyDerivation.wipe(masterKey);
+        }
+
+        @Override
+        public String toString() {
+            return "UnlockedVault{document=" + document + ", keyRedacted=true}";
+        }
+    }
+
+    /**
+     * Creates a new encrypted vault and returns both the normalized document and the derived
+     * 32-byte master key so a session guard can hold it in memory without retaining the password.
+     */
+    public synchronized UnlockedVault createWithKey(VaultDocument document, char[] masterPassword) throws VaultException {
+        Objects.requireNonNull(document, "document");
+        VaultDocument normalized = document.withRevision(Math.max(1L, document.getRevision()), System.currentTimeMillis());
+        byte[] salt = Pkv1Envelope.generateSalt();
+        byte[] nonce = Pkv1Envelope.generateNonce();
+        byte[] masterKey = null;
+        try {
+            Pkv1Header header = new Pkv1Header(
+                    Pkv1Header.FORMAT_VERSION,
+                    Pkv1Header.CIPHER_AES_256_GCM,
+                    compressPayload ? Pkv1Header.FLAG_GZIP : Pkv1Header.FLAG_NONE,
+                    Pkv1Header.KDF_ARGON2ID,
+                    memoryKiB,
+                    iterations,
+                    parallelism,
+                    salt,
+                    nonce);
+            masterKey = VaultKeyDerivation.deriveMasterKey(masterPassword, header);
+            persistEncryptedWithMasterKey(normalized, masterKey, salt);
+            byte[] keyOut = masterKey;
+            masterKey = null;
+            return new UnlockedVault(normalized, keyOut);
+        } finally {
+            VaultKeyDerivation.wipe(salt);
+            VaultKeyDerivation.wipe(nonce);
+            VaultKeyDerivation.wipe(masterKey);
+        }
+    }
+
+    /**
      * Unlocks and decrypts the local vault using only the master password.
      */
     public synchronized VaultDocument unlock(char[] masterPassword) throws VaultException {
+        UnlockedVault unlocked = unlockWithKey(masterPassword);
+        try {
+            return unlocked.document;
+        } finally {
+            unlocked.wipeKey();
+        }
+    }
+
+    /**
+     * Unlocks the local vault with the master password and returns the decrypted document
+     * together with the derived 32-byte master key (caller must wipe on lock).
+     */
+    public synchronized UnlockedVault unlockWithKey(char[] masterPassword) throws VaultException {
+        byte[] raw = readLocalEnvelope();
+        Pkv1Header header = Pkv1Envelope.inspectHeader(raw);
+        byte[] masterKey = null;
+        byte[] plaintext = null;
+        try {
+            masterKey = VaultKeyDerivation.deriveMasterKey(masterPassword, header);
+            plaintext = Pkv1Envelope.decryptWithMasterKey(raw, masterKey);
+            VaultDocument doc = VaultDocument.fromJsonBytes(plaintext);
+            byte[] keyOut = masterKey;
+            masterKey = null;
+            return new UnlockedVault(doc, keyOut);
+        } finally {
+            VaultKeyDerivation.wipe(plaintext);
+            VaultKeyDerivation.wipe(masterKey);
+        }
+    }
+
+    /**
+     * Unlocks and decrypts the local vault using a previously derived (or biometrically unwrapped)
+     * 32-byte master key.
+     */
+    public synchronized VaultDocument unlockWithMasterKey(byte[] masterKey) throws VaultException {
         byte[] raw = readLocalEnvelope();
         byte[] plaintext = null;
         try {
-            plaintext = Pkv1Envelope.decrypt(raw, masterPassword);
+            plaintext = Pkv1Envelope.decryptWithMasterKey(raw, masterKey);
             return VaultDocument.fromJsonBytes(plaintext);
         } finally {
             VaultKeyDerivation.wipe(plaintext);
+        }
+    }
+
+    /**
+     * Saves an updated vault document atomically using an already-derived 32-byte master key,
+     * preserving the existing vault salt and rotating the 12-byte GCM nonce.
+     */
+    public synchronized VaultDocument saveWithMasterKey(VaultDocument document, byte[] masterKey) throws VaultException {
+        Objects.requireNonNull(document, "document");
+        if (masterKey == null || masterKey.length != VaultKeyDerivation.KEY_BYTES) {
+            throw new VaultException(VaultException.ErrorCode.INVALID_FORMAT, "Invalid master key length");
+        }
+        byte[] salt = null;
+        long baseRevision = document.getRevision();
+        try {
+            if (!backend.exists()) {
+                throw new VaultException(VaultException.ErrorCode.VAULT_NOT_FOUND, "Local vault file does not exist");
+            }
+            byte[] existingRaw = readLocalEnvelope();
+            Pkv1Header existingHeader = Pkv1Envelope.inspectHeader(existingRaw);
+            salt = existingHeader.getSalt();
+            VaultDocument nextDoc = document.withRevision(baseRevision + 1L, System.currentTimeMillis());
+            persistEncryptedWithMasterKey(nextDoc, masterKey, salt);
+            return nextDoc;
+        } finally {
+            VaultKeyDerivation.wipe(salt);
         }
     }
 
@@ -288,6 +406,28 @@ public final class VaultStore {
             byte[] envelope = Pkv1Envelope.encrypt(
                     jsonBytes,
                     masterPassword,
+                    salt,
+                    compressPayload,
+                    memoryKiB,
+                    iterations,
+                    parallelism);
+            backend.write(envelope);
+        } catch (VaultException ex) {
+            throw ex;
+        } catch (IOException ex) {
+            throw new VaultException(VaultException.ErrorCode.IO_ERROR, "Failed to persist vault atomically");
+        } finally {
+            VaultKeyDerivation.wipe(jsonBytes);
+        }
+    }
+
+    private void persistEncryptedWithMasterKey(VaultDocument doc, byte[] masterKey, byte[] salt) throws VaultException {
+        byte[] jsonBytes = null;
+        try {
+            jsonBytes = doc.toJsonBytes();
+            byte[] envelope = Pkv1Envelope.encryptWithMasterKey(
+                    jsonBytes,
+                    masterKey,
                     salt,
                     compressPayload,
                     memoryKiB,
