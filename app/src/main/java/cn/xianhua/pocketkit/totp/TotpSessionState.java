@@ -55,6 +55,29 @@ public final class TotpSessionState {
     }
 
     /**
+     * Transitions the session to unlocked state without retaining a redundant derived master key,
+     * taking ownership of {@code masterPassword} and {@code decryptedAccounts}. Any prior session
+     * buffers are wiped first.
+     */
+    public void unlock(
+            char[] masterPassword,
+            VaultDocument document,
+            List<TotpAccount> decryptedAccounts) {
+        lock();
+        if (masterPassword == null || masterPassword.length == 0) {
+            throw new IllegalArgumentException("Master password must not be empty");
+        }
+        this.masterKey = null;
+        this.masterPassword = masterPassword;
+        this.vaultDocument = document;
+        if (decryptedAccounts != null) {
+            this.accounts.addAll(decryptedAccounts);
+        }
+        this.backgroundedAtElapsedMs = -1L;
+        this.unlocked = true;
+    }
+
+    /**
      * Transitions the session to unlocked state, taking ownership of {@code masterKey},
      * {@code masterPassword}, and {@code decryptedAccounts}. Any prior session buffers
      * are wiped first.

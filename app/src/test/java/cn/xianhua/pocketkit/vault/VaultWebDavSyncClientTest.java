@@ -467,6 +467,125 @@ public final class VaultWebDavSyncClientTest {
     }
 
     @Test
+    public void conflictMergerSameContentDetectsIssuerAccountTotpAndDeletedDifferences() throws Exception {
+        TotpConfig totpA = TotpConfig.ofDefault("JBSWY3DPEHPK3PXP");
+        TotpConfig totpB = TotpConfig.ofDefault("GEZDGNBVGY3TQOJQ");
+
+        VaultEntry base = VaultEntry.newTotp("GitHub", "alice@example.com", totpA)
+                .id("entry-totp-1")
+                .updatedAtEpochMs(1000L)
+                .revision(1L)
+                .build();
+
+        VaultEntry identical = base.toBuilder()
+                .updatedAtEpochMs(2000L)
+                .revision(2L)
+                .build();
+        assertTrue(VaultConflictMerger.sameContent(base, identical));
+
+        VaultEntry diffIssuer = base.toBuilder().issuer("GitHub Enterprise").updatedAtEpochMs(2000L).build();
+        assertFalse(VaultConflictMerger.sameContent(base, diffIssuer));
+
+        VaultEntry diffAccount = base.toBuilder().account("bob@example.com").updatedAtEpochMs(2000L).build();
+        assertFalse(VaultConflictMerger.sameContent(base, diffAccount));
+
+        VaultEntry diffTotp = base.toBuilder().totp(totpB).updatedAtEpochMs(2000L).build();
+        assertFalse(VaultConflictMerger.sameContent(base, diffTotp));
+
+        VaultEntry deletedEntry = base.markDeleted(2000L);
+        assertFalse(VaultConflictMerger.sameContent(base, deletedEntry));
+        assertTrue(VaultConflictMerger.sameContent(deletedEntry, base.markDeleted(3000L)));
+
+        // Merging divergent issuer, account, totp, or deleted state preserves conflict copies instead of dropping edits.
+        VaultConflictMerger.MergeResult issuerMerge = VaultConflictMerger.merge(
+                VaultDocument.of(Collections.singletonList(base)),
+                VaultDocument.of(Collections.singletonList(diffIssuer)));
+        assertEquals(1, issuerMerge.getPreservedConflictCopies().size());
+        assertEquals(2, issuerMerge.getMergedDocument().getEntries().size());
+
+        VaultConflictMerger.MergeResult accountMerge = VaultConflictMerger.merge(
+                VaultDocument.of(Collections.singletonList(base)),
+                VaultDocument.of(Collections.singletonList(diffAccount)));
+        assertEquals(1, accountMerge.getPreservedConflictCopies().size());
+
+        VaultConflictMerger.MergeResult totpMerge = VaultConflictMerger.merge(
+                VaultDocument.of(Collections.singletonList(base)),
+                VaultDocument.of(Collections.singletonList(diffTotp)));
+        assertEquals(1, totpMerge.getPreservedConflictCopies().size());
+
+        VaultConflictMerger.MergeResult deletedMerge = VaultConflictMerger.merge(
+                VaultDocument.of(Collections.singletonList(base)),
+                VaultDocument.of(Collections.singletonList(deletedEntry)));
+        assertEquals(1, deletedMerge.getPreservedConflictCopies().size());
+        assertEquals(2, deletedMerge.getMergedDocument().getEntries().size());
+    }
+
+    @Test
+    public void syncCoordinatorRecoversLocalVaultWhenOnlyBakFileExists() throws Exception {
+        File dir = tempFolder.newFolder("bak-recovery");
+        File targetFile = new File(dir, VaultStore.DEFAULT_FILE_NAME);
+        File bakFile = new File(targetFile.getPath() + ".bak");
+
+        VaultDocument doc = VaultDocument.of(Collections.singletonList(
+                VaultEntry.newSecureNote("Recovered").notes("From .bak").build()));
+        byte[] encrypted = createEncryptedVaultBytes(doc);
+        Files.write(bakFile.toPath(), encrypted);
+        assertFalse("Primary target file must not exist", targetFile.exists());
+        assertTrue("Backup .bak file must exist", bakFile.isFile());
+
+        // Simulate Android AtomicFile backend where target is absent and only .bak exists.
+        VaultFileBackend bakOnlyBackend = new VaultFileBackend() {
+            @Override
+            public File targetFile() {
+                return targetFile;
+            }
+
+            @Override
+            public boolean exists() {
+                return targetFile.exists() || bakFile.exists();
+            }
+
+            @Override
+            public byte[] read() throws IOException {
+                return targetFile.exists()
+                        ? Files.readAllBytes(targetFile.toPath())
+                        : Files.readAllBytes(bakFile.toPath());
+            }
+
+            @Override
+            public void write(byte[] data) throws IOException {
+                Files.write(targetFile.toPath(), data);
+                Files.deleteIfExists(bakFile.toPath());
+            }
+
+            @Override
+            public void delete() throws IOException {
+                Files.deleteIfExists(targetFile.toPath());
+                Files.deleteIfExists(bakFile.toPath());
+            }
+        };
+
+        VaultStore bakStore = new VaultStore(
+                bakOnlyBackend,
+                true,
+                Pkv1Header.MIN_MEMORY_KIB,
+                Pkv1Header.MIN_ITERATIONS,
+                Pkv1Header.MIN_PARALLELISM);
+
+        assertArrayEquals(encrypted, VaultWebDavSyncCoordinator.readLocalEncryptedVault(bakStore));
+
+        try (VaultLoopbackWebDavServer server = new VaultLoopbackWebDavServer("/dav");
+             VaultWebDavSyncClient client = newLoopbackClient(server)) {
+            VaultWebDavSyncCoordinator.SyncOutcome outcome = VaultWebDavSyncCoordinator.syncLocalToRemote(
+                    bakStore, client, loopbackConfig(server), MASTER_PW, null, null);
+            assertFalse(outcome.isConflictResolved());
+            VaultStore verifyRemote = newFastStore(tempFolder.newFolder("bak-verify-remote"));
+            assertEquals(doc, VaultWebDavSyncCoordinator.restoreFromBackup(
+                    verifyRemote, client, "/vault.pkv", MASTER_PW));
+        }
+    }
+
+    @Test
     public void vaultSyncConfigStoreSealsWithAesGcmAndFailsClosed() throws Exception {
         Map<String, String> backingMap = new HashMap<>();
         VaultSyncConfigStore.KeyValueStore memPrefs = new VaultSyncConfigStore.KeyValueStore() {
