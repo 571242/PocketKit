@@ -1,6 +1,7 @@
 package cn.xianhua.pocketkit.media.video;
 
 import android.content.Context;
+import android.media.AudioFormat;
 import android.media.MediaCodec;
 import android.media.MediaCodecInfo;
 import android.media.MediaExtractor;
@@ -34,6 +35,69 @@ public final class VideoTranscoder {
     private static final int AUDIO_BITRATE = 128_000;
     private static final int MAX_OUTPUT_FPS = 60;
     private static final long CODEC_TIMEOUT_US = 10_000L;
+    static final long B_FRAME_REORDER_MARGIN_US = 500_000L;
+
+    static long reorderLimitUs(long segEndUs) {
+        if (segEndUs >= Long.MAX_VALUE - B_FRAME_REORDER_MARGIN_US) {
+            return Long.MAX_VALUE;
+        }
+        return segEndUs + B_FRAME_REORDER_MARGIN_US;
+    }
+
+    static boolean shouldStopVideoInput(long sampleTimeUs, long segEndUs) {
+        return sampleTimeUs < 0L || sampleTimeUs > reorderLimitUs(segEndUs);
+    }
+
+    static boolean shouldStopVideoOutput(boolean eos, long rawPtsUs, long segEndUs) {
+        return eos || rawPtsUs > reorderLimitUs(segEndUs);
+    }
+
+    static boolean isFrameInSegment(boolean eos, long rawPtsUs, long rebasedPtsUs, long segEndUs) {
+        return !eos && rebasedPtsUs >= 0L && rawPtsUs <= segEndUs;
+    }
+
+    static int bytesPerPcmSample(int pcmEncoding) {
+        if (pcmEncoding == AudioFormat.ENCODING_PCM_FLOAT) {
+            return 4;
+        }
+        if (pcmEncoding == AudioFormat.ENCODING_PCM_8BIT) {
+            return 1;
+        }
+        return 2;
+    }
+
+    static short[] decodePcmToShorts(ByteBuffer buf, int offset, int sampleCount, int pcmEncoding) {
+        ByteBuffer slice = buf.duplicate().order(ByteOrder.LITTLE_ENDIAN);
+        slice.position(offset);
+        short[] out = new short[sampleCount];
+        if (pcmEncoding == AudioFormat.ENCODING_PCM_FLOAT) {
+            for (int i = 0; i < sampleCount; i++) {
+                float v = slice.getFloat();
+                if (!Float.isFinite(v)) {
+                    v = 0f;
+                } else if (v > 1f) {
+                    v = 1f;
+                } else if (v < -1f) {
+                    v = -1f;
+                }
+                int s = Math.round(v * (v < 0f ? 32768f : 32767f));
+                if (s < -32768) {
+                    s = -32768;
+                } else if (s > 32767) {
+                    s = 32767;
+                }
+                out[i] = (short) s;
+            }
+        } else if (pcmEncoding == AudioFormat.ENCODING_PCM_8BIT) {
+            for (int i = 0; i < sampleCount; i++) {
+                int unsigned = slice.get() & 0xFF;
+                out[i] = (short) ((unsigned - 128) << 8);
+            }
+        } else {
+            slice.asShortBuffer().get(out);
+        }
+        return out;
+    }
 
     public static final class TranscodeResult {
         public final int srcWidth;
@@ -671,7 +735,7 @@ public final class VideoTranscoder {
                     ByteBuffer inBuf = decoder.getInputBuffer(inIdx);
                     int sampleSize = extractor.readSampleData(inBuf, 0);
                     long sampleTime = extractor.getSampleTime();
-                    if (sampleSize < 0 || sampleTime < 0L || sampleTime > segEndUs) {
+                    if (sampleSize < 0 || shouldStopVideoInput(sampleTime, segEndUs)) {
                         decoder.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
                         inputDone = true;
                     } else {
@@ -688,7 +752,7 @@ public final class VideoTranscoder {
                 boolean eos = (info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0;
                 long rawPtsUs = info.presentationTimeUs;
                 long rebasedPtsUs = rebaser.rebaseSample(rawPtsUs);
-                boolean inSpan = !eos && rebasedPtsUs >= 0L && rawPtsUs <= segEndUs;
+                boolean inSpan = isFrameInSegment(eos, rawPtsUs, rebasedPtsUs, segEndUs);
                 boolean dropForSpeed = inSpan && spec.speed > 1.0f
                         && lastRenderedPtsUs >= 0L
                         && (rebasedPtsUs - lastRenderedPtsUs) < minFrameIntervalUs;
@@ -709,7 +773,7 @@ public final class VideoTranscoder {
                     decoder.releaseOutputBuffer(outIdx, false);
                 }
 
-                if (eos || rawPtsUs > segEndUs) {
+                if (shouldStopVideoOutput(eos, rawPtsUs, segEndUs)) {
                     done = true;
                 }
             }
@@ -748,6 +812,7 @@ public final class VideoTranscoder {
         private MediaCodec decoder;
         private int srcSampleRate;
         private int srcChannels;
+        private int srcPcmEncoding = AudioFormat.ENCODING_PCM_16BIT;
         private boolean inputDone = false;
         private boolean decoderDone = false;
         private boolean flushed = false;
@@ -780,6 +845,9 @@ public final class VideoTranscoder {
             extractor = new MediaExtractor();
             extractor.setDataSource(context, probe.segment.uri, null);
             MediaFormat aFmt = extractor.getTrackFormat(probe.audioTrack);
+            if (aFmt.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                srcPcmEncoding = aFmt.getInteger(MediaFormat.KEY_PCM_ENCODING);
+            }
             String mime = aFmt.getString(MediaFormat.KEY_MIME);
             decoder = MediaCodec.createDecoderByType(mime);
             decoder.configure(aFmt, null, null, 0);
@@ -830,6 +898,9 @@ public final class VideoTranscoder {
                     if (outFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
                         srcChannels = outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT);
                     }
+                    if (outFmt.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                        srcPcmEncoding = outFmt.getInteger(MediaFormat.KEY_PCM_ENCODING);
+                    }
                 } else if (outIdx >= 0) {
                     ByteBuffer outBuf = decoder.getOutputBuffer(outIdx);
                     if (outBuf != null && info.size > 0) {
@@ -855,7 +926,8 @@ public final class VideoTranscoder {
         }
 
         private void feedDecodedPcm(ByteBuffer buf, MediaCodec.BufferInfo info, Cancel cancel) throws Cancel.Stop {
-            int bytesPerFrame = Math.max(1, srcChannels) * 2;
+            int bytesPerSample = bytesPerPcmSample(srcPcmEncoding);
+            int bytesPerFrame = Math.max(1, srcChannels) * bytesPerSample;
             int totalFrames = info.size / bytesPerFrame;
             if (totalFrames <= 0) {
                 return;
@@ -883,10 +955,8 @@ public final class VideoTranscoder {
                 return;
             }
 
-            ByteBuffer slice = buf.duplicate().order(ByteOrder.LITTLE_ENDIAN);
-            slice.position(info.offset + skipHead * bytesPerFrame);
-            short[] srcPcm = new short[keepFrames * srcChannels];
-            slice.asShortBuffer().get(srcPcm);
+            short[] srcPcm = decodePcmToShorts(buf, info.offset + skipHead * bytesPerFrame,
+                    keepFrames * srcChannels, srcPcmEncoding);
 
             short[] adapted = adaptChannelsAndRate(srcPcm, keepFrames, srcChannels, srcSampleRate,
                     targetChannels, targetSampleRate);
