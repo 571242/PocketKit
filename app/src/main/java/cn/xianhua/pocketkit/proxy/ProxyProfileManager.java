@@ -466,17 +466,26 @@ public final class ProxyProfileManager {
 
     /** 批量落盘更新多节点的延迟与抖动（按唯一键精确匹配，避免跨订阅同名节点互相覆盖）。 */
     public void updateNodeDelaysByKey(java.util.Map<String, int[]> delayAndJitter, String mode) {
+        updateNodeDelaysByKey(delayAndJitter, null, mode);
+    }
+
+    /** 批量落盘更新多节点的延迟、抖动与逐节点测速模式（支持同一批次内 HTTP 204 与 TCP 回退混合记录）。 */
+    public void updateNodeDelaysByKey(java.util.Map<String, int[]> delayAndJitter,
+                                      java.util.Map<String, String> modesByKey,
+                                      String fallbackMode) {
         if (delayAndJitter == null || delayAndJitter.isEmpty()) return;
         synchronized (DB_LOCK) {
             SharedPreferences sp = prefs();
             List<Node> stored = readNodes(sp);
-            String label = mode == null ? "" : mode;
+            String defaultLabel = fallbackMode == null ? "" : fallbackMode;
             for (Node n : stored) {
-                int[] pair = delayAndJitter.get(n.uniqueKey());
+                String key = n.uniqueKey();
+                int[] pair = delayAndJitter.get(key);
                 if (pair != null && pair.length >= 1) {
                     n.delayMs = pair[0];
                     n.jitterMs = pair.length >= 2 ? pair[1] : -1;
-                    n.delayMode = label;
+                    String nodeMode = modesByKey != null ? modesByKey.get(key) : null;
+                    n.delayMode = (nodeMode != null && !nodeMode.isEmpty()) ? nodeMode : defaultLabel;
                 }
             }
             write(sp, readSubscriptions(sp), stored);

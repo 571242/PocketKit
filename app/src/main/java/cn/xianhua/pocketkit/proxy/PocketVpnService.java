@@ -445,6 +445,16 @@ public final class PocketVpnService extends VpnService {
         }
     }
 
+    /** 仅当当前临时测速会话仍为指定实例时才关闭，防止已取消批次的异步清理误关新批次会话。 */
+    public static void stopTempProbeSession(ProbeSession expected) {
+        if (expected == null) return;
+        synchronized (CORE_LOCK) {
+            if (tempProbeSession == expected) {
+                stopTempProbeSessionLocked();
+            }
+        }
+    }
+
     private static void stopTempProbeSessionLocked() {
         tempProbeSession = null;
         if (tempProbeCore != null) {
