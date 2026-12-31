@@ -2,8 +2,11 @@ package cn.xianhua.pocketkit;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -24,7 +27,12 @@ public final class ToolCatalogTest {
         String json = new String(Files.readAllBytes(root.resolve("app/src/main/assets/selected-tools.json")), java.nio.charset.StandardCharsets.UTF_8);
         JSONArray array = new JSONArray(json);
         Set<String> found = new HashSet<>();
+        List<ToolRegistry.Entry> entries = new ArrayList<>(array.length());
         int hidden = 0;
+        int aliases = 0;
+        int archived = 0;
+        Set<String> searchCanonicalFalse = new HashSet<>();
+        Set<String> searchCanonicalTrue = new HashSet<>();
         for (int i = 0; i < array.length(); i++) {
             JSONObject obj = array.getJSONObject(i);
             String id = obj.getString("id");
@@ -37,14 +45,41 @@ public final class ToolCatalogTest {
             require(activeCategory.equals(rawCategory),
                     "stale raw category in selected-tools.json for " + id + ": expected " + activeCategory + ", got " + rawCategory);
 
+            String canonical = ToolCatalog.canonicalId(id);
+            require(!canonical.isEmpty(), "empty canonical id for: " + id);
+            require(ToolCatalog.canonicalId(canonical).equals(canonical),
+                    "multi-hop canonical alias detected: " + id + " -> " + canonical + " -> " + ToolCatalog.canonicalId(canonical));
+            require(!ToolCatalog.isAlias(canonical), "canonical target must not itself be an alias: " + id + " -> " + canonical);
+
+            if (ToolCatalog.isAlias(id)) aliases++;
+            if (ToolCatalog.archived(id)) archived++;
+
+            boolean inSearchDefault = ToolCatalog.visibleInSearch(id, false);
+            boolean inSearchLabs = ToolCatalog.visibleInSearch(id, true);
+            require(inSearchDefault == ToolCatalog.visible(id),
+                    "visibleInSearch(false) must match visible() for " + id);
+            require(inSearchLabs == ToolCatalog.visible(id),
+                    "visibleInSearch(true) must match visible() for " + id);
+            if (inSearchDefault) {
+                require(!ToolCatalog.isAlias(id), "alias must not appear in default search: " + id);
+                require(searchCanonicalFalse.add(canonical), "duplicate canonical entry in default search: " + id + " -> " + canonical);
+            }
+            if (inSearchLabs) {
+                require(!ToolCatalog.isAlias(id), "alias must not appear in labs search: " + id);
+                require(searchCanonicalTrue.add(canonical), "duplicate canonical entry in labs search: " + id + " -> " + canonical);
+            }
+
             ToolRegistry.Entry entry = new ToolRegistry.Entry(obj);
+            entries.add(entry);
+            require(entry.rawName.equals(rawName), "entry.rawName must preserve selected-tools.json name for " + id);
             if (!ToolCatalog.visible(id)) {
                 hidden++;
-                String canonical = ToolCatalog.canonicalId(id);
-                require(!canonical.equals(id), "hidden tool must redirect to canonical id: " + id);
+                require(ToolCatalog.isAlias(id), "every non-alias tool must be visible in unified catalog: " + id);
+                require(!canonical.equals(id), "hidden alias must redirect to canonical id: " + id);
                 require(!ToolCatalog.keywords(canonical).trim().isEmpty(),
                         "canonical target missing keywords for hidden alias " + id + " -> " + canonical);
             } else {
+                require(!ToolCatalog.isAlias(id), "visible tool must not be an alias: " + id);
                 require(ToolDescriptions.has(id), "missing description in ToolDescriptions.COPY for visible tool: " + id);
                 String desc = ToolDescriptions.get(entry).trim();
                 require(!desc.isEmpty(), "empty description for visible tool: " + id);
@@ -52,7 +87,14 @@ public final class ToolCatalogTest {
                         "description duplicates title for visible tool: " + id + " (" + desc + ")");
                 require(!ToolCatalog.keywords(id).trim().isEmpty(),
                         "missing search keywords in ToolCatalog.keywords() for visible tool: " + id);
+                require(entry.searchText.contains(rawName.toLowerCase(Locale.ROOT)),
+                        "searchText must preserve raw selected-tools.json name for " + id + ": " + rawName);
             }
+        }
+        for (ToolRegistry.Entry entry : entries) {
+            String canonical = ToolCatalog.canonicalId(entry.id);
+            require(found.contains(canonical), "canonical target absent from selected-tools.json: " + entry.id + " -> " + canonical);
+            require(ToolCatalog.visible(canonical), "canonical target must be visible: " + entry.id + " -> " + canonical);
         }
         for (String describedId : ToolDescriptions.definedIds()) {
             require(found.contains(describedId), "orphaned id in ToolDescriptions.COPY absent from selected-tools.json: " + describedId);
@@ -60,9 +102,49 @@ public final class ToolCatalogTest {
         for (String removedId : Arrays.asList("009", "093", "098", "099", "110", "112")) {
             require(!ToolDescriptions.has(removedId), "removed tool id must not remain in ToolDescriptions.COPY: " + removedId);
         }
-        require(found.size() == 123, "catalog did not load expected 123 tools, got " + found.size());
-        require(hidden == 56, "expected 3 legacy aliases + 53 consolidated tools = 56 hidden, got " + hidden);
-        require(found.size() - hidden == 67, "expected 67 visible tools after 53-entry consolidation");
+        for (String retiredId : RemovedToolNotice.allIds()) {
+            require(!found.contains(retiredId), "retired tool still in selected-tools.json: " + retiredId);
+            require(!ToolDescriptions.has(retiredId), "retired tool id must not remain in ToolDescriptions.COPY: " + retiredId);
+            RemovedToolNotice.Entry notice = RemovedToolNotice.get(retiredId);
+            require(notice != null && !notice.dialogMessage().isEmpty(), "missing migration notice for " + retiredId);
+        }
+        require(ToolCatalog.ARCHIVED.isEmpty(), "ARCHIVED visibility filter must be retired (empty), got " + ToolCatalog.ARCHIVED);
+        for (String archivedId : ToolCatalog.ARCHIVED) {
+            require(found.contains(archivedId), "archived id absent from selected-tools.json: " + archivedId);
+            require(!ToolCatalog.isAlias(archivedId), "archived id must not collide with alias: " + archivedId);
+        }
+        require(found.size() == 116, "catalog did not load expected 116 tools, got " + found.size());
+        require(aliases == 55, "expected 3 legacy aliases + 52 consolidated tools = 55 aliases, got " + aliases);
+        require(archived == 0, "expected 0 archived tools in unified catalog, got " + archived);
+        require(hidden == aliases && hidden == 55,
+                "expected only 55 aliases hidden in unified catalog, got " + hidden);
+        require(found.size() - hidden == 61, "expected 61 visible tools in unified catalog, got " + (found.size() - hidden));
+        require(searchCanonicalFalse.size() == 61 && searchCanonicalTrue.size() == 61,
+                "expected 61 unique searchable tools regardless of Labs toggle");
+        require(found.contains("D05") && ToolCatalog.category("D05", "").equals("开发与文本"), "AI chat and API tester entry");
+        require(ToolCatalog.keywords("D05").contains("openai") && ToolCatalog.keywords("D05").contains("sse"), "AI chat and API tester searchable");
+        String[][] legacyWorkbenchNames = {
+                {"图片拼接", "013"},
+                {"计时器", "064"},
+                {"大文件清理", "076"},
+                {"汉语字典", "094"},
+                {"修改定位", "L01"},
+                {"双窗口文件管理", "M01"},
+                {"浏览器局域网互传", "N01"},
+                {"屏幕与输入测试", "D04"}
+        };
+        for (String[] pair : legacyWorkbenchNames) {
+            String query = pair[0].toLowerCase(Locale.ROOT);
+            String expectedId = pair[1];
+            boolean matched = false;
+            for (ToolRegistry.Entry entry : entries) {
+                if (ToolCatalog.visibleInSearch(entry.id, false) && entry.searchText.contains(query) && expectedId.equals(entry.id)) {
+                    matched = true;
+                    break;
+                }
+            }
+            require(matched, "legacy raw name '" + pair[0] + "' must match canonical workbench " + expectedId + " in search");
+        }
         require(ToolCatalog.canonicalId("048").equals("V01") && ToolCatalog.canonicalId("V02").equals("V01"), "legacy voice pins");
         require(ToolCatalog.canonicalId("V03").equals("V01") && ToolCatalog.canonicalId("080").equals("V01") && ToolCatalog.canonicalId("A08").equals("V01"), "AV workbench aliases");
         require(ToolCatalog.canonicalId("015").equals("I03"), "legacy watermark pin redirects to unified stamp studio");
@@ -126,6 +208,8 @@ public final class ToolCatalogTest {
         }
         String main = new String(Files.readAllBytes(root.resolve("app/src/main/java/cn/xianhua/pocketkit/MainActivity.java")), java.nio.charset.StandardCharsets.UTF_8);
         require(main.contains("ToolCatalog.canonicalId(id)") && main.contains("putStringSet(\"pinned\""), "pin migration/persistence");
+        require(main.contains("ToolCatalog.canonicalId(holder.entry.id)") && main.contains("ToolCatalog.canonicalId(entry.id)"),
+                "card pin handlers must canonicalize pinned IDs immediately");
         require(main.contains("out.putString(\"category\"") && main.contains("out.putString(\"query\""), "rotation restores search/category");
         require(main.contains("SCOPE_HOME = \"首页\"") && main.contains("SCOPE_CATEGORIES = \"分类\"")
                 && main.contains("SCOPE_FILES = \"文件\"") && main.contains("SCOPE_SECURITY = \"安全\""), "4-tab workbench navigation");

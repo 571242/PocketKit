@@ -35,10 +35,10 @@ public final class RegistryContractTest {
 
     /** 声明为已实现的编号。必须与 DeviceToolsActivity.dispatch 的分支真正一致。 */
     private static final String[] EXPECTED_READY = {
-            "067", "068", "069", "070", "072", "073",
+            "067", "068", "069", "070", "073",
             "074", "075", "076", "077", "078", "079", "081",
-            "083", "084", "086", "087", "088", "089", "097",
-            "094", "095", "096", "104", "105", "106", "111", "113",
+            "083", "084", "086", "087", "088", "089",
+            "094", "096", "104", "105",
     };
 
     public static void main(String[] args) throws Exception {

@@ -12,7 +12,7 @@ public final class ToolRegistry {
     private static volatile List<Entry> cached;
 
     public static final class Entry {
-        public final String id, name, category, module, searchText;
+        public final String id, rawName, name, category, module, searchText;
         public final List<String> enhancements = new ArrayList<>();
         public boolean ready = true;
         public String limitation = "";
@@ -21,12 +21,14 @@ public final class ToolRegistry {
 
         Entry(JSONObject json) throws JSONException {
             id = json.getString("id");
-            name = ToolCatalog.name(id, json.getString("name"));
+            rawName = json.getString("name");
+            name = ToolCatalog.name(id, rawName);
             category = ToolCatalog.category(id, json.getString("category"));
             module = json.getString("module");
             JSONArray extras = json.optJSONArray("enhancements");
             if (extras != null) for (int i = 0; i < extras.length(); i++) enhancements.add(extras.getString(i));
-            searchText = (name + " " + id + " " + category + " " + ToolDescriptions.get(this) + " " + ToolCatalog.keywords(id)).toLowerCase(Locale.ROOT);
+            String titleTokens = rawName.equals(name) ? name : (name + " " + rawName);
+            searchText = (titleTokens + " " + id + " " + category + " " + ToolDescriptions.get(this) + " " + ToolCatalog.keywords(id)).toLowerCase(Locale.ROOT);
         }
 
         public Class<?> activityClass() throws ClassNotFoundException {

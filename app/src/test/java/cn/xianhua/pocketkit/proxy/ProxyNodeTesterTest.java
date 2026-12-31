@@ -16,6 +16,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -244,6 +245,29 @@ public final class ProxyNodeTesterTest {
         assertEquals(ProxyNodeTester.MODE_TCP, tcpOutcome.mode);
         assertEquals(18, tcpOutcome.toMetric()[0]);
         assertEquals(2, tcpOutcome.toMetric()[1]);
+    }
+
+    @Test
+    public void cancelSignalsActiveTempProbeTokenWithoutAffectingNewerBatchToken() {
+        ExecutorService coord = Executors.newSingleThreadExecutor();
+        ExecutorService cleanup = Executors.newSingleThreadExecutor();
+        ProxyNodeTester tester = new ProxyNodeTester(null, null, coord, cleanup, session -> { });
+        try {
+            AtomicBoolean firstToken = new AtomicBoolean(false);
+            tester.trackActiveTempProbeCancelForTest(firstToken);
+            tester.cancel();
+            assertTrue("cancel() must immediately set the active temp probe cancellation token", firstToken.get());
+
+            AtomicBoolean secondToken = new AtomicBoolean(false);
+            tester.trackActiveTempProbeCancelForTest(secondToken);
+            assertFalse("prior cancel() must not pre-cancel a newer batch token", secondToken.get());
+
+            tester.cancel();
+            assertTrue("subsequent cancel() must cancel the newer batch token", secondToken.get());
+        } finally {
+            coord.shutdownNow();
+            cleanup.shutdownNow();
+        }
     }
 
     private static String readSource(String relativeFromRepoRoot) throws Exception {

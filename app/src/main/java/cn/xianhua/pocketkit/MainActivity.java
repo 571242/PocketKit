@@ -214,8 +214,8 @@ public final class MainActivity extends BaseToolActivity {
         updateBtn.setPadding(0, 0, 0, 0);
         updateBtn.setMinWidth(dp(44)); updateBtn.setMinHeight(dp(44));
         updateBtn.setBackground(ToolUi.ripple(this, Color.TRANSPARENT, dp(12), Color.TRANSPARENT, 0));
-        updateBtn.setContentDescription("关于、设置与更新");
-        updateBtn.setOnClickListener(v -> new cn.xianhua.pocketkit.update.UpdateSheet(this, ink, muted, surface, accent).show());
+        updateBtn.setContentDescription("设置、实验室与更新");
+        updateBtn.setOnClickListener(v -> new cn.xianhua.pocketkit.update.UpdateSheet(this, ink, muted, surface, accent, this::openLabs).show());
         heading.addView(updateBtn);
         topBar.addView(heading);
 
@@ -418,7 +418,7 @@ public final class MainActivity extends BaseToolActivity {
         desiredResults.clear();
 
         if (searching) {
-            renderSearch(visibleTools, query);
+            renderSearch(query);
         } else if (SCOPE_HOME.equals(scope)) {
             renderHome(visibleTools, byCategory);
         } else if (SCOPE_CATEGORIES.equals(scope)) {
@@ -434,13 +434,16 @@ public final class MainActivity extends BaseToolActivity {
         hubCardPool.forEachUnused(h -> h.action = null);
     }
 
-    private void renderSearch(List<ToolRegistry.Entry> visibleTools, String query) {
+    private void renderSearch(String query) {
+        boolean includeLabsInSearch = prefs != null && prefs.getBoolean(LabsSheet.PREF_SHOW_LABS_IN_SEARCH, false);
         List<ToolRegistry.Entry> filtered = new ArrayList<>();
-        for (ToolRegistry.Entry e : visibleTools) {
+        for (ToolRegistry.Entry e : tools) {
+            if (!e.ready) continue;
+            if (!ToolCatalog.visibleInSearch(e.id, includeLabsInSearch)) continue;
             if (e.searchText.contains(query)) filtered.add(e);
         }
         filtered.sort(Comparator.comparingInt((ToolRegistry.Entry e) -> ToolCatalog.order(e.category))
-                .thenComparingInt(e -> pinned.contains(e.id) ? 0 : 1));
+                .thenComparingInt(e -> pinned.contains(ToolCatalog.canonicalId(e.id)) ? 0 : 1));
         resultCount.setText("找到 " + filtered.size() + " 个工具 · 搜索全部分类");
         if (filtered.isEmpty()) {
             section("没有找到匹配工具", "试试名称、用途或编号，例如：图片、录音、PDF、代理");
@@ -484,6 +487,19 @@ public final class MainActivity extends BaseToolActivity {
                         () -> { scope = SCOPE_SECURITY; renderNow(); scrollToTop(); })
         );
         addHubGrid(workbenches);
+
+        List<RemovedToolNotice.Entry> retiredPins = new ArrayList<>();
+        for (String id : pinned) {
+            RemovedToolNotice.Entry notice = RemovedToolNotice.get(id);
+            if (notice != null) retiredPins.add(notice);
+        }
+        retiredPins.sort(Comparator.comparing(n -> n.id));
+        if (!retiredPins.isEmpty()) {
+            section("已下线置顶", "点击查看迁移说明，本地数据均未删除");
+            for (RemovedToolNotice.Entry notice : retiredPins) {
+                desiredResults.add(acquireAction(notice.name + "（" + notice.id + "）已下线 · 查看说明", () -> showRemovedToolNotice(notice)));
+            }
+        }
 
         List<ToolRegistry.Entry> pinnedEntries = new ArrayList<>();
         List<ToolRegistry.Entry> recentEntries = new ArrayList<>();
@@ -799,7 +815,8 @@ public final class MainActivity extends BaseToolActivity {
         card.setOnClickListener(v -> { if (holder.entry != null) open(holder.entry); });
         card.setOnLongClickListener(v -> {
             if (holder.entry == null) return true;
-            boolean added = pinned.add(holder.entry.id); if (!added) pinned.remove(holder.entry.id);
+            String pinId = ToolCatalog.canonicalId(holder.entry.id);
+            boolean added = pinned.add(pinId); if (!added) pinned.remove(pinId);
             prefs.edit().putStringSet("pinned", new HashSet<>(pinned)).apply();
             Toast.makeText(this, added ? "已置顶到常用" : "已取消置顶", Toast.LENGTH_SHORT).show(); renderNow(); return true;
         });
@@ -816,7 +833,7 @@ public final class MainActivity extends BaseToolActivity {
             holder.lastTintColor = tintColor;
             holder.iconBg.setColor(tintColor);
         }
-        boolean isPinned = pinned.contains(e.id);
+        boolean isPinned = pinned.contains(ToolCatalog.canonicalId(e.id));
         holder.star.setText(isPinned ? "★  ⋯" : "⋯");
         holder.star.setContentDescription(e.name + "更多操作，置顶或添加桌面快捷方式");
         holder.name.setText(e.name);
@@ -826,10 +843,11 @@ public final class MainActivity extends BaseToolActivity {
     }
 
     private void toolOptions(ToolRegistry.Entry entry) {
+        String pinId = ToolCatalog.canonicalId(entry.id);
         new android.app.AlertDialog.Builder(this).setTitle(entry.name)
-                .setItems(new String[]{pinned.contains(entry.id) ? "取消置顶" : "置顶到常用", "添加桌面快捷方式"}, (dialog, which) -> {
+                .setItems(new String[]{pinned.contains(pinId) ? "取消置顶" : "置顶到常用", "添加桌面快捷方式"}, (dialog, which) -> {
                     if (which == 1) { pinToLauncher(entry); return; }
-                    if (!pinned.add(entry.id)) pinned.remove(entry.id);
+                    if (!pinned.add(pinId)) pinned.remove(pinId);
                     prefs.edit().putStringSet("pinned", new HashSet<>(pinned)).apply(); renderNow();
                 }).setNegativeButton("关闭", null).show();
     }
@@ -877,8 +895,47 @@ public final class MainActivity extends BaseToolActivity {
         search.clearFocus(); InputMethodManager keyboard = (InputMethodManager)getSystemService(INPUT_METHOD_SERVICE);
         if (keyboard != null) keyboard.hideSoftInputFromWindow(search.getWindowToken(), 0);
     }
+    private void openLabs() {
+        new LabsSheet(this, prefs, tools, ink, muted, surface, accent, new LabsSheet.Listener() {
+            @Override public void onOpenArchivedTool(ToolRegistry.Entry entry) { open(entry); }
+            @Override public void onShowInSearchChanged(boolean enabled) { renderNow(); }
+        }).show();
+    }
+
+    private void showRemovedToolNotice(RemovedToolNotice.Entry notice) {
+        if (notice == null || isFinishing() || isDestroyed()) return;
+        android.app.AlertDialog.Builder builder = new android.app.AlertDialog.Builder(this)
+                .setTitle(notice.name + " 已下线")
+                .setMessage(notice.dialogMessage())
+                .setNegativeButton("知道了", null);
+        boolean hasStaleRef = (pinned != null && pinned.contains(notice.id)) || recent.contains(notice.id);
+        if (hasStaleRef) {
+            builder.setPositiveButton("移除过期置顶", (dialog, which) -> {
+                if (pinned != null) pinned.remove(notice.id);
+                recent.remove(notice.id);
+                if (prefs != null) {
+                    prefs.edit()
+                            .putStringSet("pinned", new HashSet<>(pinned))
+                            .putString("recent", String.join(",", recent))
+                            .apply();
+                }
+                Toast.makeText(this, "已移除过期快捷记录", Toast.LENGTH_SHORT).show();
+                renderNow();
+            });
+        }
+        if (notice.suggestedToolId != null) {
+            builder.setNeutralButton("打开替代工具", (dialog, which) -> openId(notice.suggestedToolId));
+        }
+        builder.show();
+    }
 
     private void openId(String id) {
+        if (id == null || id.isEmpty()) return;
+        RemovedToolNotice.Entry retired = RemovedToolNotice.get(id);
+        if (retired != null) {
+            showRemovedToolNotice(retired);
+            return;
+        }
         String canonical = ToolCatalog.canonicalId(id);
         String launchId = ToolCatalog.resolveLaunchToolId(id);
         ToolRegistry.Entry target = findEntry(launchId);

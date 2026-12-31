@@ -57,13 +57,13 @@ public final class HomeSearchPerformanceTest {
     public static void main(String[] args) throws Exception {
         Path root = args.length == 0 ? TestPaths.repoRoot() : Path.of(args[0]);
         List<ToolRegistry.Entry> entries = loadEntries(root);
-        require(entries.size() == 123, "Expected 123 catalog tools, got " + entries.size());
+        require(entries.size() == 116, "Expected 116 catalog tools, got " + entries.size());
 
         List<ToolRegistry.Entry> visible = new ArrayList<>();
         for (ToolRegistry.Entry e : entries) {
             if (ToolCatalog.visible(e.id)) visible.add(e);
         }
-        require(visible.size() == 67, "Expected 67 visible tools after 53-entry consolidation, got " + visible.size());
+        require(visible.size() == 61, "Expected 61 visible tools in unified catalog, got " + visible.size());
 
         verifySearchEquivalence(visible);
         benchmarkSearch(visible);
@@ -87,7 +87,8 @@ public final class HomeSearchPerformanceTest {
     private static List<String> filterBaseline(List<ToolRegistry.Entry> entries, String query) {
         List<String> matches = new ArrayList<>();
         for (ToolRegistry.Entry e : entries) {
-            String combined = (e.name + " " + e.id + " " + e.category + " "
+            String titleTokens = e.rawName.equals(e.name) ? e.name : (e.name + " " + e.rawName);
+            String combined = (titleTokens + " " + e.id + " " + e.category + " "
                     + ToolDescriptions.get(e) + " " + ToolCatalog.keywords(e.id)).toLowerCase(Locale.ROOT);
             if (combined.contains(query)) matches.add(e.id);
         }
@@ -105,7 +106,8 @@ public final class HomeSearchPerformanceTest {
     private static int countBaseline(List<ToolRegistry.Entry> entries, String query) {
         int hits = 0;
         for (ToolRegistry.Entry e : entries) {
-            String combined = (e.name + " " + e.id + " " + e.category + " "
+            String titleTokens = e.rawName.equals(e.name) ? e.name : (e.name + " " + e.rawName);
+            String combined = (titleTokens + " " + e.id + " " + e.category + " "
                     + ToolDescriptions.get(e) + " " + ToolCatalog.keywords(e.id)).toLowerCase(Locale.ROOT);
             if (combined.contains(query)) hits++;
         }
@@ -134,6 +136,10 @@ public final class HomeSearchPerformanceTest {
         for (String avQuery : new String[]{"文字转语音", "视频压缩", "视频提取音频", "悬浮录音变声", "048", "v02", "080", "a08", "v03"}) {
             List<String> hits = filterIndexed(entries, avQuery);
             require(hits.contains("V01"), "Expected V01 to match legacy query '" + avQuery + "', got " + hits);
+        }
+        for (String d05Query : new String[]{"openai", "llm", "sse", "对话", "api"}) {
+            List<String> hits = filterIndexed(entries, d05Query);
+            require(hits.contains("D05"), "Expected D05 to match query '" + d05Query + "', got " + hits);
         }
         String[][] mergedQueries = {
                 {"九格切图", "013"},

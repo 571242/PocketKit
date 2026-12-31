@@ -25,6 +25,8 @@ public final class DeviceSelfTest {
         tilt();
         percentAndBubble();
         rulerCalibration();
+        edgeTiltAndLevelLock();
+        protractorAngles();
 
         System.out.println();
         System.out.println("通过 " + passed + " 项，失败 " + failed + " 项");
@@ -139,6 +141,44 @@ public final class DeviceSelfTest {
         check("未校准返回 -1", SensorMath.pxToMm(30f, 0f) == -1f);
         check("非法校准返回 0", SensorMath.pxPerMm(0f, 85.6f) == 0f);
         check("负长度返回 0", SensorMath.pxPerMm(100f, -1f) == 0f);
+    }
+
+    private static void edgeTiltAndLevelLock() {
+        near("竖屏直立为 0 度", SensorMath.edgeTiltDeg(new float[]{0f, 9.8f, 0f}), 0f, 1e-3f);
+        near("横置贴边水平 90 度", SensorMath.edgeTiltDeg(new float[]{9.8f, 0f, 0f}), 90f, 1e-3f);
+        near("反向横置 -90 度", SensorMath.edgeTiltDeg(new float[]{-9.8f, 0f, 0f}), -90f, 1e-3f);
+        near("倒置 180 度", SensorMath.edgeTiltDeg(new float[]{0f, -9.8f, 0f}), 180f, 1e-3f);
+        near("45 度斜置", SensorMath.edgeTiltDeg(new float[]{7f, 7f, 0f}), 45f, 1e-3f);
+        check("null 向量安全", SensorMath.edgeTiltDeg(null) == 0f);
+        check("NaN 安全", SensorMath.edgeTiltDeg(new float[]{Float.NaN, 1f, 0f}) == 0f);
+
+        near("跨 180 度相对零位", SensorMath.relativeAngle(179f, -179f), -2f, 1e-3f);
+        near("反向跨 180 度相对零位", SensorMath.relativeAngle(-179f, 179f), 2f, 1e-3f);
+        near("有符号角度平滑走最短路", Math.abs(SensorMath.smoothSignedAngle(179f, -179f, 0.5f)), 180f, 1e-2f);
+
+        check("0.4 度触发水平锁定", SensorMath.isLevelLocked(0.4f, 0.5f));
+        check("89.6 度触发 90 度锁定", SensorMath.isLevelLocked(89.6f, 0.5f));
+        check("-90.4 度触发 -90 度锁定", SensorMath.isLevelLocked(-90.4f, 0.5f));
+        check("179.7 度触发 180 度锁定", SensorMath.isLevelLocked(179.7f, 0.5f));
+        check("0.6 度未锁定", !SensorMath.isLevelLocked(0.6f, 0.5f));
+        near("90.4 度相对基准偏移 +0.4", SensorMath.signedOffsetFromCardinal(90.4f), 0.4f, 1e-3f);
+        near("89.6 度相对基准偏移 -0.4", SensorMath.signedOffsetFromCardinal(89.6f), -0.4f, 1e-3f);
+    }
+
+    private static void protractorAngles() {
+        near("射线 0 度", SensorMath.rayAngleDeg(0f, 0f, 10f, 0f), 0f, 1e-3f);
+        near("射线 90 度", SensorMath.rayAngleDeg(0f, 0f, 0f, 10f), 90f, 1e-3f);
+        near("射线 270 度", SensorMath.rayAngleDeg(0f, 0f, 0f, -10f), 270f, 1e-3f);
+        check("重合点返回 0", SensorMath.rayAngleDeg(2f, 3f, 2f, 3f) == 0f);
+
+        near("三点直角", SensorMath.angleBetweenPoints(0f, 0f, 10f, 0f, 0f, 10f), 90f, 1e-3f);
+        near("三点平角", SensorMath.angleBetweenPoints(5f, 5f, 15f, 5f, -5f, 5f), 180f, 1e-3f);
+        near("三点 45 度", SensorMath.angleBetweenPoints(0f, 0f, 10f, 0f, 10f, 10f), 45f, 1e-3f);
+        check("零长射线返回 0", SensorMath.angleBetweenPoints(0f, 0f, 0f, 0f, 10f, 0f) == 0f);
+
+        near("补角计算", SensorMath.supplementaryAngle(45f), 135f, 1e-3f);
+        near("5 度吸附", SensorMath.snapAngleDeg(47.6f, 5f), 50f, 1e-3f);
+        near("零步长不吸附", SensorMath.snapAngleDeg(12.3f, 0f), 12.3f, 1e-3f);
     }
 
     // ---- 断言辅助 ----

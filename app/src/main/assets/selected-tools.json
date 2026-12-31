@@ -42,13 +42,6 @@
     "enhancements": []
   },
   {
-    "id": "010",
-    "name": "图片转链接",
-    "category": "图片处理",
-    "module": "MediaToolsActivity",
-    "enhancements": []
-  },
-  {
     "id": "011",
     "name": "图片压缩",
     "category": "图片处理",
@@ -109,13 +102,6 @@
     "enhancements": [
       "二维码增强：条码识别、Wi-Fi二维码生成"
     ]
-  },
-  {
-    "id": "022",
-    "name": "以图搜图",
-    "category": "图片处理",
-    "module": "MediaToolsActivity",
-    "enhancements": []
   },
   {
     "id": "023",
@@ -427,13 +413,6 @@
     ]
   },
   {
-    "id": "072",
-    "name": "尺子",
-    "category": "设备与系统",
-    "module": "DeviceToolsActivity",
-    "enhancements": []
-  },
-  {
     "id": "073",
     "name": "震动器",
     "category": "设备与系统",
@@ -546,23 +525,9 @@
     "enhancements": []
   },
   {
-    "id": "095",
-    "name": "每日60s看世界",
-    "category": "日常效率",
-    "module": "DeviceToolsActivity",
-    "enhancements": []
-  },
-  {
     "id": "096",
     "name": "对联生成",
     "category": "开发与文本",
-    "module": "DeviceToolsActivity",
-    "enhancements": []
-  },
-  {
-    "id": "097",
-    "name": "快递查询",
-    "category": "日常效率",
     "module": "DeviceToolsActivity",
     "enhancements": []
   },
@@ -576,27 +541,6 @@
   {
     "id": "105",
     "name": "邮编查询",
-    "category": "日常效率",
-    "module": "DeviceToolsActivity",
-    "enhancements": []
-  },
-  {
-    "id": "106",
-    "name": "历史上的今天",
-    "category": "日常效率",
-    "module": "DeviceToolsActivity",
-    "enhancements": []
-  },
-  {
-    "id": "111",
-    "name": "QQ强制会话",
-    "category": "日常效率",
-    "module": "DeviceToolsActivity",
-    "enhancements": []
-  },
-  {
-    "id": "113",
-    "name": "以图搜番",
     "category": "日常效率",
     "module": "DeviceToolsActivity",
     "enhancements": []
@@ -894,6 +838,15 @@
     "module": "DeviceToolsActivity",
     "enhancements": [
       "Wake-on-LAN 设备档案管理、102 字节 UDP 魔术包发送、Wi-Fi 定向广播推导、唤醒后在线检测与历史记录，以及 IPv4/IPv6 CIDR 子网计算与网段拆分"
+    ]
+  },
+  {
+    "id": "D05",
+    "name": "AI 对话与 API 测试",
+    "category": "开发与文本",
+    "module": "LocalToolsActivity",
+    "enhancements": [
+      "OpenAI 兼容接口档案加密存储、模型列表拉取与一键连通性延迟测试、可折叠参数与提示词预设、多轮流式 SSE 对话（发送/停止/复制/重新生成/清空）及可选 CommonMark 渲染"
     ]
   }
 ]
