@@ -124,7 +124,20 @@ public final class MainActivity extends BaseToolActivity {
     private String scope = SCOPE_HOME, category = ALL_CATEGORIES;
     private String lastRenderedHeaderKey, lastRenderedCategory;
     private Typeface mediumTypeface;
+    private Handler mainHandler;
     private SearchDebouncer searchDebouncer;
+    private cn.xianhua.pocketkit.packs.PackInstallCoordinator packCoordinator;
+    private cn.xianhua.pocketkit.packs.PackInstallCoordinator.Listener packCatalogListener;
+    private final Runnable registryReloadListener = () -> {
+        if (mainHandler != null) {
+            mainHandler.post(() -> {
+                if (!isFinishing() && !isDestroyed() && results != null) {
+                    lastRenderedHeaderKey = null;
+                    reload();
+                }
+            });
+        }
+    };
     private ReusablePool<CardHolder> cardPool;
     private ReusablePool<HubCardHolder> hubCardPool;
     private ReusablePool<RowHolder> rowPool;
@@ -194,11 +207,12 @@ public final class MainActivity extends BaseToolActivity {
         headingPool = new ReusablePool<>(this::createSectionHeading);
         hintPool = new ReusablePool<>(this::createSectionHint);
         actionPool = new ReusablePool<>(this::createActionHolder);
-        Handler mainHandler = new Handler(Looper.getMainLooper());
+        mainHandler = new Handler(Looper.getMainLooper());
         searchDebouncer = new SearchDebouncer(new SearchDebouncer.Scheduler() {
             @Override public void postDelayed(Runnable task, long delayMs) { mainHandler.postDelayed(task, delayMs); }
             @Override public void removeCallbacks(Runnable task) { mainHandler.removeCallbacks(task); }
         }, this::render);
+        initToolPacks();
         root.getChildAt(0).setVisibility(View.GONE);
         root.setFocusableInTouchMode(true); root.requestFocus();
 
@@ -218,7 +232,8 @@ public final class MainActivity extends BaseToolActivity {
         updateBtn.setMinWidth(dp(44)); updateBtn.setMinHeight(dp(44));
         updateBtn.setBackground(ToolUi.ripple(this, Color.TRANSPARENT, dp(12), Color.TRANSPARENT, 0));
         updateBtn.setContentDescription("设置、实验室与更新");
-        updateBtn.setOnClickListener(v -> new cn.xianhua.pocketkit.update.UpdateSheet(this, ink, muted, surface, accent, this::openLabs).show());
+        updateBtn.setOnClickListener(v -> new cn.xianhua.pocketkit.update.UpdateSheet(
+                this, ink, muted, surface, accent, this::openLabs, () -> openToolPackManager(null)).show());
         heading.addView(updateBtn);
         topBar.addView(heading);
 
@@ -495,6 +510,7 @@ public final class MainActivity extends BaseToolActivity {
 
         List<RemovedToolNotice.Entry> retiredPins = new ArrayList<>();
         for (String id : pinned) {
+            if (findEntry(id) != null) continue;
             RemovedToolNotice.Entry notice = RemovedToolNotice.get(id);
             if (notice != null) retiredPins.add(notice);
         }
@@ -900,33 +916,106 @@ public final class MainActivity extends BaseToolActivity {
         search.clearFocus(); InputMethodManager keyboard = (InputMethodManager)getSystemService(INPUT_METHOD_SERVICE);
         if (keyboard != null) keyboard.hideSoftInputFromWindow(search.getWindowToken(), 0);
     }
+    private void initToolPacks() {
+        cn.xianhua.pocketkit.packs.PackStore store = new cn.xianhua.pocketkit.packs.PackStore(
+                getFilesDir().toPath().resolve(cn.xianhua.pocketkit.packs.PackStore.DIR_NAME));
+        packCoordinator = new cn.xianhua.pocketkit.packs.PackInstallCoordinator(
+                store, new cn.xianhua.pocketkit.packs.HttpPackDownloader(this));
+        packCatalogListener = new cn.xianhua.pocketkit.packs.PackInstallCoordinator.Listener() {
+            @Override public void onStateChanged(cn.xianhua.pocketkit.packs.PackInstallCoordinator.PackState state) { }
+            @Override public void onBatchChanged(cn.xianhua.pocketkit.packs.PackInstallCoordinator.BatchSummary summary) { }
+            @Override public void onCatalogMutated(List<cn.xianhua.pocketkit.packs.PackStore.InstalledPack> installed) {
+                syncInstalledPacksToRegistry(installed);
+            }
+        };
+        packCoordinator.addListener(packCatalogListener);
+        ToolRegistry.addReloadListener(registryReloadListener);
+        packCoordinator.refreshFromDiskAsync(cn.xianhua.pocketkit.packs.PackCatalog.all(), () -> {
+            List<cn.xianhua.pocketkit.packs.PackStore.InstalledPack> installed = store.listInstalled();
+            if (!installed.isEmpty() || !ToolRegistry.dynamicEntries().isEmpty()) {
+                syncInstalledPacksToRegistry(installed);
+            }
+        });
+    }
+
+    private static void syncInstalledPacksToRegistry(List<cn.xianhua.pocketkit.packs.PackStore.InstalledPack> installed) {
+        List<ToolRegistry.Entry> dynamic = new ArrayList<>();
+        if (installed != null) {
+            for (cn.xianhua.pocketkit.packs.PackStore.InstalledPack pack : installed) {
+                dynamic.add(ToolRegistry.Entry.dynamicPack(
+                        pack.toolId, pack.name, pack.category, pack.description, pack.module));
+            }
+        }
+        ToolRegistry.setDynamicEntries(dynamic);
+    }
+
+    private void openToolPackManager(String focusToolId) {
+        if (packCoordinator == null || isFinishing() || isDestroyed()) return;
+        new cn.xianhua.pocketkit.packs.ToolPackManagerSheet(
+                this, packCoordinator, ink, muted, surface, accent).show(focusToolId);
+    }
+
     private void openLabs() {
         new LabsSheet(this, prefs, tools, ink, muted, surface, accent, new LabsSheet.Listener() {
             @Override public void onOpenArchivedTool(ToolRegistry.Entry entry) { open(entry); }
             @Override public void onShowInSearchChanged(boolean enabled) { renderNow(); }
-        }).show();
+        }, () -> openToolPackManager(null)).show();
     }
 
     private void showRemovedToolNotice(RemovedToolNotice.Entry notice) {
         if (notice == null || isFinishing() || isDestroyed()) return;
+        boolean hasPack = cn.xianhua.pocketkit.packs.PackCatalog.findByToolId(notice.id) != null;
+        boolean hasStaleRef = (pinned != null && pinned.contains(notice.id)) || recent.contains(notice.id);
+        Runnable removeStale = () -> {
+            if (pinned != null) pinned.remove(notice.id);
+            recent.remove(notice.id);
+            if (prefs != null) {
+                prefs.edit()
+                        .putStringSet("pinned", new HashSet<>(pinned))
+                        .putString("recent", String.join(",", recent))
+                        .apply();
+            }
+            Toast.makeText(this, "已移除过期快捷记录", Toast.LENGTH_SHORT).show();
+            renderNow();
+        };
+
         android.app.AlertDialog.Builder builder = new android.app.AlertDialog.Builder(this)
                 .setTitle(notice.name + " 已下线")
-                .setMessage(notice.dialogMessage())
                 .setNegativeButton("知道了", null);
-        boolean hasStaleRef = (pinned != null && pinned.contains(notice.id)) || recent.contains(notice.id);
+
+        if (hasPack) {
+            builder.setPositiveButton("安装扩展包", (dialog, which) -> openToolPackManager(notice.id));
+            if (hasStaleRef && notice.suggestedToolId != null) {
+                LinearLayout body = new LinearLayout(this);
+                body.setOrientation(LinearLayout.VERTICAL);
+                body.setPadding(dp(24), dp(14), dp(24), dp(6));
+                body.addView(text(notice.dialogMessage(), ink, 14, false));
+                final android.app.AlertDialog[] dialogRef = new android.app.AlertDialog[1];
+                TextView removeAction = actionText("移除过期置顶与最近记录", () -> {
+                    if (dialogRef[0] != null) dialogRef[0].dismiss();
+                    removeStale.run();
+                });
+                body.addView(removeAction);
+                ScrollView scroll = new ScrollView(this);
+                scroll.addView(body);
+                builder.setView(scroll);
+                builder.setNeutralButton("打开替代工具", (dialog, which) -> openId(notice.suggestedToolId));
+                dialogRef[0] = builder.show();
+                return;
+            }
+            builder.setMessage(notice.dialogMessage());
+            if (hasStaleRef) {
+                builder.setNeutralButton("移除过期置顶", (dialog, which) -> removeStale.run());
+            } else if (notice.suggestedToolId != null) {
+                builder.setNeutralButton("打开替代工具", (dialog, which) -> openId(notice.suggestedToolId));
+            }
+            builder.show();
+            return;
+        }
+
+        builder.setMessage(notice.dialogMessage());
         if (hasStaleRef) {
-            builder.setPositiveButton("移除过期置顶", (dialog, which) -> {
-                if (pinned != null) pinned.remove(notice.id);
-                recent.remove(notice.id);
-                if (prefs != null) {
-                    prefs.edit()
-                            .putStringSet("pinned", new HashSet<>(pinned))
-                            .putString("recent", String.join(",", recent))
-                            .apply();
-                }
-                Toast.makeText(this, "已移除过期快捷记录", Toast.LENGTH_SHORT).show();
-                renderNow();
-            });
+            builder.setPositiveButton("移除过期置顶", (dialog, which) -> removeStale.run());
         }
         if (notice.suggestedToolId != null) {
             builder.setNeutralButton("打开替代工具", (dialog, which) -> openId(notice.suggestedToolId));
@@ -936,6 +1025,11 @@ public final class MainActivity extends BaseToolActivity {
 
     private void openId(String id) {
         if (id == null || id.isEmpty()) return;
+        ToolRegistry.Entry directPack = findEntry(id);
+        if (directPack != null && directPack.optionalPack) {
+            open(directPack, id);
+            return;
+        }
         RemovedToolNotice.Entry retired = RemovedToolNotice.get(id);
         if (retired != null) {
             showRemovedToolNotice(retired);
@@ -958,6 +1052,18 @@ public final class MainActivity extends BaseToolActivity {
         open(e, ToolCatalog.canonicalId(e.id));
     }
     private void open(ToolRegistry.Entry e, String canonicalId) {
+        if (e.optionalPack && (e.module == null || e.module.isEmpty())) {
+            hideKeyboard();
+            recent.remove(canonicalId); recent.add(0, canonicalId); if (recent.size() > 20) recent.remove(recent.size() - 1);
+            prefs.edit().putString("recent", String.join(",", recent)).apply();
+            new android.app.AlertDialog.Builder(this)
+                    .setTitle(e.name + "（已安装扩展包）")
+                    .setMessage("该可选扩展包已安装并启用，等待配套动态运行时接入入口后即可直接执行。\n\n" + RemovedToolNotice.DATA_SAFE_NOTE)
+                    .setPositiveButton("管理扩展包", (dialog, which) -> openToolPackManager(e.id))
+                    .setNegativeButton("关闭", null)
+                    .show();
+            return;
+        }
         if (!e.ensureReady()) {
             String message = e.limitation == null || e.limitation.trim().isEmpty() ? "该功能尚未接通，暂不可用。" : e.limitation;
             Toast.makeText(this, message, Toast.LENGTH_LONG).show();
@@ -1077,6 +1183,11 @@ public final class MainActivity extends BaseToolActivity {
     }
 
     @Override protected void onDestroy() {
+        ToolRegistry.removeReloadListener(registryReloadListener);
+        if (packCoordinator != null) {
+            packCoordinator.removeListener(packCatalogListener);
+            packCoordinator.shutdown();
+        }
         if (searchDebouncer != null) searchDebouncer.cancel();
         super.onDestroy();
     }
