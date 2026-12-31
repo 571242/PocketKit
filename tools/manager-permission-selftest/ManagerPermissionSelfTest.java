@@ -50,7 +50,7 @@ public final class ManagerPermissionSelfTest {
         String store=Files.readString(root.resolve("app/src/main/java/cn/xianhua/pocketkit/ManagerStore.java"));
         int up=activity.indexOf("private void up(int index)"),sources=activity.indexOf("private void sources",up);
         check(up>=0&&sources>up&&!activity.substring(up,sources).contains("getParentFile"),"up navigation never synthesizes a parent above the source root");
-        check(activity.contains("@Override protected void onResume()")&&activity.contains("resumeLocalStorageAccess"),"settings return has onResume recovery");
+        check(java.util.regex.Pattern.compile("@Override\\s+protected\\s+void\\s+onResume\\s*\\(\\)").matcher(activity).find()&&activity.contains("resumeLocalStorageAccess"),"settings return has onResume recovery");
         check(activity.contains("Environment.getExternalStorageDirectory()"),"shared storage is the authorized default");
         check(store.contains("catch(FileNotFoundException ignored)"),"one disappearing entry does not abort the directory");
         check(store.contains("safDiagnostic(dir.uri)"),"SAF failures carry grant diagnostics");

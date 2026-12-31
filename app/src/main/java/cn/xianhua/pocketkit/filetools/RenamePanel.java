@@ -359,12 +359,13 @@ final class RenamePanel {
             byId.put(node.uri.toString(), node);
         }
         host.background(() -> {
+            FileSession.RenameBatch batch = session.newRenameBatch();
             RenameRules.run(plan, entry -> {
                 ManagerStore.Node node = byId.get(entry.id);
                 if (node == null) {
                     throw new java.io.IOException("文件已不在列表中，请重新选择");
                 }
-                return session.rename(node, entry.newName);
+                return batch.rename(node, entry.newName);
             }, cancel, (done, total, entry) -> {
                 if (done % 10 == 0 || done == total) {
                     host.post(() -> {
@@ -374,42 +375,40 @@ final class RenamePanel {
                     });
                 }
             });
-            finish(cancel, () -> adopt(plan, byId));
+            List<ManagerStore.Node> updatedNodes = new ArrayList<>(plan.entries.size());
+            for (RenameRules.Entry entry : plan.entries) {
+                ManagerStore.Node node = byId.get(entry.id);
+                if (node != null) {
+                    updatedNodes.add(node);
+                }
+            }
+            String summary = RenameRules.describe(plan);
+            StringBuilder text = new StringBuilder(summary);
+            for (RenameRules.Entry entry : plan.entries) {
+                if (entry.failure != null) {
+                    text.append('\n').append(entry.name).append(" — ").append(entry.failure);
+                } else if (entry.renamed()) {
+                    text.append('\n').append(entry.name).append("  →  ").append(entry.newName);
+                }
+            }
+            text.append("\n\n失败的项保持原名，可改规则后重新预览。");
+            String detail = text.toString();
+            finish(cancel, () -> adopt(updatedNodes, summary, detail));
         });
     }
 
     /**
-     * 用提供器实际返回的 URI 重建列表。
+     * 在主线程上只做内存切换与界面刷新，不执行任何存储或 ContentResolver 查询。
      *
-     * <p>不假设旧 URI 在改名后仍然有效——部分提供器一改完名就换 document id。
+     * <p>每个改名成功的 {@link ManagerStore.Node} 已由 {@link ManagerStore#rename} 原地更新为
+     * 提供器实际返回的 URI 与新文件名。
      */
-    private void adopt(RenameRules.Plan plan, Map<String, ManagerStore.Node> byId) {
+    private void adopt(List<ManagerStore.Node> nodes, String summary, String detail) {
         state.nodes.clear();
-        for (RenameRules.Entry entry : plan.entries) {
-            ManagerStore.Node node = byId.get(entry.id);
-            if (entry.newId != null) {
-                try {
-                    node = session.resolve(Uri.parse(entry.newId));
-                } catch (Exception ignored) {
-                    // 解不出来就保留旧节点，这一项在结果里已经标了失败。
-                }
-            }
-            if (node != null) {
-                state.nodes.add(node);
-            }
-        }
+        state.nodes.addAll(nodes);
         state.plan = null;
-        StringBuilder text = new StringBuilder(RenameRules.describe(plan));
-        for (RenameRules.Entry entry : plan.entries) {
-            if (entry.failure != null) {
-                text.append('\n').append(entry.name).append(" — ").append(entry.failure);
-            } else if (entry.renamed()) {
-                text.append('\n').append(entry.name).append("  →  ").append(entry.newName);
-            }
-        }
-        text.append("\n\n失败的项保持原名，可改规则后重新预览。");
-        state.summary = RenameRules.describe(plan);
-        state.detail = text.toString();
+        state.summary = summary;
+        state.detail = detail;
         status.setText(state.summary);
         host.show(state.detail);
     }

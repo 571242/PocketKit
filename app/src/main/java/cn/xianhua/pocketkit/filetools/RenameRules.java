@@ -3,6 +3,7 @@ package cn.xianhua.pocketkit.filetools;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -63,6 +64,87 @@ public final class RenameRules {
     /** 同目录已存在的其它文件名。返回 null 表示"拿不到目录列表"，此时只查本批次内部冲突。 */
     public interface Siblings {
         Set<String> existing(String directory) throws Exception;
+    }
+
+    /**
+     * 批次级目录兄弟名缓存：每个目录只列一次，按小写索引实现 O(1) 大小写不敏感重名检查，
+     * 并在每次改名成功后原地更新缓存（删旧名、插新名）。
+     */
+    public static final class SiblingCache {
+        private final Map<String, Map<String, Set<String>>> byDirectory = new HashMap<>();
+
+        private Map<String, Set<String>> indexFor(String directory, Siblings loader) throws Exception {
+            Map<String, Set<String>> index = byDirectory.get(directory);
+            if (index != null) {
+                return index;
+            }
+            Set<String> names = loader.existing(directory);
+            if (names == null) {
+                throw new java.io.IOException("目录列表不可用");
+            }
+            index = buildLowerIndex(names);
+            byDirectory.put(directory, index);
+            return index;
+        }
+
+        /**
+         * 检查 {@code currentName → newName} 是否与同目录其它兄弟项大小写不敏感重名。
+         * 允许仅改大小写（{@code A.txt → a.txt}）；若目录不可列则直接抛异常，绝不缓存空集合。
+         */
+        public void checkCollision(String directory, String currentName, String newName, Siblings loader) throws Exception {
+            Map<String, Set<String>> index = indexFor(directory, loader);
+            if (hasOtherMatch(index, currentName, newName)) {
+                throw new java.io.IOException("目标名字已存在，未覆盖：" + newName);
+            }
+        }
+
+        /** 改名成功后原地更新缓存：移除旧名并写入新名。 */
+        public void recordRename(String directory, String oldName, String newName) {
+            Map<String, Set<String>> index = byDirectory.get(directory);
+            if (index == null) {
+                return;
+            }
+            if (oldName != null) {
+                String oldLower = oldName.toLowerCase(Locale.ROOT);
+                Set<String> oldBucket = index.get(oldLower);
+                if (oldBucket != null) {
+                    oldBucket.remove(oldName);
+                    if (oldBucket.isEmpty()) {
+                        index.remove(oldLower);
+                    }
+                }
+            }
+            if (newName != null) {
+                index.computeIfAbsent(newName.toLowerCase(Locale.ROOT), key -> new HashSet<>(2)).add(newName);
+            }
+        }
+
+        static Map<String, Set<String>> buildLowerIndex(Set<String> names) {
+            Map<String, Set<String>> index = new HashMap<>(Math.max(16, names.size() * 2));
+            for (String name : names) {
+                if (name == null) {
+                    continue;
+                }
+                index.computeIfAbsent(name.toLowerCase(Locale.ROOT), key -> new HashSet<>(2)).add(name);
+            }
+            return index;
+        }
+
+        static boolean hasOtherMatch(Map<String, Set<String>> index, String currentName, String newName) {
+            if (newName == null) {
+                return false;
+            }
+            Set<String> matches = index.get(newName.toLowerCase(Locale.ROOT));
+            if (matches == null) {
+                return false;
+            }
+            for (String existing : matches) {
+                if (!existing.equals(currentName)) {
+                    return true;
+                }
+            }
+            return false;
+        }
     }
 
     /** 真正执行一次改名，返回提供器给出的新标识（URI 字符串）。抛异常即该项失败。 */
@@ -215,19 +297,20 @@ public final class RenameRules {
         }
         // 与同目录未参与改名的文件重名。
         if (siblings != null) {
-            Map<String, Set<String>> cache = new HashMap<>();
+            Map<String, Map<String, Set<String>>> cache = new HashMap<>();
             for (Entry entry : plan.entries) {
                 // 名字不变就等于"和自己同名"，不是冲突。
                 if (entry.newName == null || entry.newName.equals(entry.name)) {
                     continue;
                 }
-                Set<String> existing;
+                Map<String, Set<String>> existing;
                 if (cache.containsKey(entry.directory)) {
                     existing = cache.get(entry.directory);
                 } else {
                     try {
-                        existing = siblings.existing(entry.directory);
-                        if (existing == null) throw new java.io.IOException("目录列表不可用");
+                        Set<String> names = siblings.existing(entry.directory);
+                        if (names == null) throw new java.io.IOException("目录列表不可用");
+                        existing = SiblingCache.buildLowerIndex(names);
                     } catch (Exception error) {
                         existing = null;
                         plan.blockers.add("无法核验同目录重名，请先选择并授权所在目录：" + DuplicateScan.message(error));
@@ -237,18 +320,8 @@ public final class RenameRules {
                 if (existing == null) {
                     continue;
                 }
-                boolean clash = false;
-                for (String name : existing) {
-                    // 自己的旧名不算冲突（否则 A.txt → a.txt 这种只改大小写的会被自己拦住）。
-                    if (name.equals(entry.name)) {
-                        continue;
-                    }
-                    if (name.equalsIgnoreCase(entry.newName)) {
-                        clash = true;
-                        break;
-                    }
-                }
-                if (clash) {
+                // 自己的旧名不算冲突（否则 A.txt → a.txt 这种只改大小写的会被自己拦住）。
+                if (SiblingCache.hasOtherMatch(existing, entry.name, entry.newName)) {
                     entry.blocked = "同目录已有同名文件";
                     plan.blockers.add(entry.name + " → " + entry.newName + "：同目录已有同名文件");
                 }

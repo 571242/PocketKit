@@ -8,8 +8,8 @@ android {
         applicationId 'cn.xianhua.pocketkit'
         minSdk 26
         targetSdk 36
-        versionCode 46
-        versionName '0.14.6'
+        versionCode 47
+        versionName '0.14.7'
         testInstrumentationRunner 'cn.xianhua.pocketkit.PocketKitRegressionInstrumentation'
     }
     compileOptions {
@@ -26,6 +26,14 @@ android {
         excludes += ['META-INF/DEPENDENCIES']
         merges += ['META-INF/LICENSE', 'META-INF/NOTICE', 'META-INF/LICENSE.txt', 'META-INF/NOTICE.txt']
     } }
+    testOptions {
+        unitTests.all {
+            jvmArgs '-Dfile.encoding=UTF-8', '-Dsun.jnu.encoding=UTF-8'
+            if (!org.gradle.internal.os.OperatingSystem.current().isWindows()) {
+                environment 'LC_ALL', 'C.UTF-8'
+            }
+        }
+    }
 }
 
 dependencies {

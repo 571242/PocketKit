@@ -21,9 +21,19 @@ public final class NetworkQueryTest {
     private static final List<String> unreachableList = new ArrayList<>();
 
     public static void main(String[] args) {
-        // 纯逻辑：先跑不依赖网络的校验，再跑真实请求。
+        boolean runLive = "1".equals(System.getenv("RUN_LIVE_NETWORK"));
+        for (String arg : args) {
+            if ("--live-network".equals(arg)) {
+                runLive = true;
+            }
+        }
+        // 纯逻辑：先跑不依赖网络的校验；真实联网请求需显式启用。
         sanitizers();
-        realRequests();
+        if (runLive) {
+            realRequests();
+        } else {
+            System.out.println("  · 跳过联网真实请求测试（如需运行，请传 --live-network 或设置 RUN_LIVE_NETWORK=1）");
+        }
 
         System.out.println();
         System.out.println("通过 " + passed + " 项，失败 " + failed + " 项，未验证 " + unreachableCount + " 项");

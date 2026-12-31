@@ -1,13 +1,14 @@
 package cn.xianhua.pocketkit.reader;
 
+import cn.xianhua.pocketkit.TestPaths;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import org.junit.Test;
 
 /**
  * Real-host checks for the reader: every format that needs no Android framework is opened from
@@ -24,8 +25,17 @@ public final class ReaderParsingTest {
         if (!ok) throw new AssertionError(label);
     }
 
+    @Test
+    public void verifyReaderParsing() throws Exception {
+        runChecks(TestPaths.repoRoot());
+    }
+
     public static void main(String[] args) throws Exception {
-        Path root = args.length == 0 ? Path.of(".") : Path.of(args[0]);
+        runChecks(args.length == 0 ? TestPaths.repoRoot() : Path.of(args[0]));
+    }
+
+    private static void runChecks(Path root) throws Exception {
+        checks = 0;
         markdown();
         plainText();
         offlineHtml();
@@ -241,22 +251,38 @@ public final class ReaderParsingTest {
     // ------------------------------------------------------------------ viewer template
 
     private static void viewerTemplate(Path root) throws Exception {
-        String template = Files.readString(root.resolve("app/src/main/assets/reader/reader.html"), StandardCharsets.UTF_8);
+        String template = TestPaths.readUtf8(root.resolve("app/src/main/assets/reader/reader.html"));
         check(template.contains("Content-Security-Policy"), "template declares a CSP");
         check(template.contains("script-src 'none'"), "template forbids scripts");
         check(template.contains("connect-src 'none'"), "template forbids network access");
         check(!template.contains("<script"), "template has no script element");
         check(!template.contains("http://") && !template.contains("https://"), "template loads nothing from the network");
+        check(!template.contains("border-bottom: 1px solid {{RULE}}"), "template anchors do not use low-contrast rule bottom border");
 
         ReaderDocument.Section section = new ReaderDocument.Section("第一章", "<p>正文</p>", "正文");
         String page = ReaderPage.render(template, section, true, 21);
-        check(page.contains("<div class=\"doc\"><p>正文</p></div>"), "section body goes into the document");
+        check(page.contains("<main class=\"doc\"><p>正文</p></main>"), "section body goes into the document");
         check(page.contains("font-size: 21px"), "font size applied");
         check(page.contains("color-scheme: dark") && page.contains("#101B2B"), "dark theme applied");
+        check(page.contains("text-decoration: underline") && page.contains("text-decoration-color: currentColor"),
+                "dark theme uses native currentColor underline for links");
+        check(page.contains("text-underline-offset: 0.16em") && page.contains("text-decoration-thickness: 1.5px"),
+                "dark theme sets underline offset and thickness for links");
+        check(page.contains("a:focus-visible") && page.contains("outline: 2px solid #9BBCFF"),
+                "dark theme defines visible focus outline for links");
+        check(!page.contains("border-bottom: 1px solid #40516C"), "dark theme anchors omit low-contrast rule bottom border");
         check(!page.contains("{{"), "no placeholder left unfilled, found " + leftover(page));
         String light = ReaderPage.render(template, section, false, 5);
         check(light.contains("font-size: 13px"), "small font clamps to the minimum");
         check(light.contains("color-scheme: light"), "light theme applied");
+        check(light.contains("text-decoration: underline") && light.contains("text-decoration-color: currentColor"),
+                "light theme uses native currentColor underline for links");
+        check(light.contains("text-underline-offset: 0.16em") && light.contains("text-decoration-thickness: 1.5px"),
+                "light theme sets underline offset and thickness for links");
+        check(light.contains("a:focus-visible") && light.contains("outline: 2px solid #2264DC"),
+                "light theme defines visible focus outline for links");
+        check(!light.contains("border-bottom: 1px solid #D7E0ED"), "light theme anchors omit low-contrast rule bottom border");
+        check(!light.contains("{{"), "no placeholder left unfilled in light theme, found " + leftover(light));
         String huge = ReaderPage.render(template, section, false, 100);
         check(huge.contains("font-size: 30px"), "large font clamps to the maximum");
         String unsafe = ReaderPage.render(template, new ReaderDocument.Section("<标题>", "<p>x</p>", "x"), false, 17);
@@ -267,6 +293,4 @@ public final class ReaderParsingTest {
         int at = page.indexOf("{{");
         return at < 0 ? "" : page.substring(at, Math.min(page.length(), at + 12));
     }
-
-    private ReaderParsingTest() { }
 }

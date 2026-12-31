@@ -204,7 +204,8 @@ public final class UpdateManager {
                 store.recordFailure("");
                 return new RuleSyncOutcome(true, false, 0, "");
             }
-            if (!PocketVpnService.candidateAccepted(context, pending.rules)) {
+            if (!PocketVpnService.candidateAccepted(context, pending.rules, store.loadDnsFilterOptions())) {
+                store.discardSrsBundle(pending);
                 String msg = "新规则未通过内核校验，继续使用上一版";
                 store.recordFailure(msg);
                 return new RuleSyncOutcome(false, false, 0, msg);

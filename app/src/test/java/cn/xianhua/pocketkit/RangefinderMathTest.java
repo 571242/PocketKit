@@ -1,5 +1,7 @@
 package cn.xianhua.pocketkit;
 
+import org.junit.Test;
+
 /**
  * 测距/测高纯数学的 JVM 自检：只验证角度换算、地面水平假设下的距离/高度公式、
  * 以及接近水平/竖直、顶点低于底点等退化情形的显式拒绝。
@@ -25,6 +27,12 @@ public final class RangefinderMathTest {
 
     private static void isNaN(double value, String label) {
         check(Double.isNaN(value), label + "（期望 NaN，实际 " + value + "）");
+    }
+
+    @Test
+    public void verifyRangefinderMath() {
+        checks = 0;
+        main(new String[0]);
     }
 
     public static void main(String[] args) {

@@ -236,13 +236,32 @@ public final class FileSession {
         store.delete(node);
     }
 
+    /** 创建一个批次级改名上下文：每个目录只列一次兄弟名，改名成功后原地更新缓存。 */
+    public RenameBatch newRenameBatch() {
+        return new RenameBatch();
+    }
+
+    /** 批次级改名上下文：把逐文件列目录从 O(N) 降为每个目录一次 O(D)。 */
+    public final class RenameBatch {
+        private final RenameRules.SiblingCache siblings = new RenameRules.SiblingCache();
+
+        public String rename(ManagerStore.Node node, String newName) throws Exception {
+            String dirKey = directoryKey(node);
+            String oldName = node.name;
+            siblings.checkCollision(dirKey, oldName, newName, ignored -> siblingNames(node));
+            store.rename(node, newName, false);
+            siblings.recordRename(dirKey, oldName, newName);
+            return node.uri.toString();
+        }
+    }
+
     /** 改名并用提供器实际返回的 URI 更新节点；返回新 URI 字符串。 */
     public String rename(ManagerStore.Node node, String newName) throws Exception {
         for (String existing : siblingNames(node)) {
             if (!existing.equals(node.name) && existing.equalsIgnoreCase(newName))
                 throw new IOException("目标名字已存在，未覆盖：" + newName);
         }
-        store.rename(node, newName);
+        store.rename(node, newName, false);
         return node.uri.toString();
     }
 

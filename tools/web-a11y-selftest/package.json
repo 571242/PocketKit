@@ -1,0 +1,13 @@
+{
+  "name": "pocketkit-web-a11y-selftest",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Automated WCAG landmark and ARIA live-region regression checks for PocketKit web surfaces.",
+  "scripts": {
+    "test": "node ../web-a11y-selftest.js"
+  },
+  "devDependencies": {
+    "axe-core": "^4.10.2",
+    "jsdom": "^25.0.1"
+  }
+}

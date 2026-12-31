@@ -97,6 +97,7 @@ public final class CloudTransportSelfTest {
 
     static final class MemPrefs implements SharedPreferences {
         final Map<String, Object> data = new HashMap<>();
+        boolean failNextCommit = false;
         public String getString(String k, String d) { Object v = data.get(k); return v instanceof String ? (String) v : d; }
         public int getInt(String k, int d) { Object v = data.get(k); return v instanceof Integer ? (Integer) v : d; }
         public long getLong(String k, long d) { Object v = data.get(k); return v instanceof Long ? (Long) v : d; }
@@ -109,7 +110,18 @@ public final class CloudTransportSelfTest {
                 public Editor putLong(String k, long v) { staged.put(k, v); return this; }
                 public Editor putBoolean(String k, boolean v) { staged.put(k, v); return this; }
                 public Editor remove(String k) { staged.remove(k); return this; }
-                public boolean commit() { data.clear(); data.putAll(staged); return true; }
+                public boolean commit() {
+                    if (failNextCommit) {
+                        failNextCommit = false;
+                        // Simulate partial mutation before returning false so rollback must restore all keys
+                        data.clear();
+                        data.putAll(staged);
+                        return false;
+                    }
+                    data.clear();
+                    data.putAll(staged);
+                    return true;
+                }
                 public void apply() { commit(); }
             };
         }
@@ -291,6 +303,133 @@ public final class CloudTransportSelfTest {
         physicalCalls = activeCalls = 0;
         check(store.downloadDirectMetaBundle() == null, "相同 commit 短路返回 null");
         check(physicalCalls == 1 && activeCalls == 0, "仅探测 1 次 refs 即短路，零 .srs 下载");
+
+        // 7. 验证中途下载失败不残留任何新 .srs 或暂存目录
+        File srsDir = filesDir.resolve("rules/srs").toFile();
+        Set<String> beforeFailureFiles = listDirNames(srsDir);
+        String failCommit = "abcdef1234567890abcdef1234567890abcdef12";
+        urlPayloads.put("https://github.com/MetaCubeX/meta-rules-dat.git/info/refs?service=git-upload-pack",
+                ("001e# service=git-upload-pack\n00000040" + failCommit + " refs/heads/sing\n").getBytes(StandardCharsets.UTF_8));
+        byte[] freshPriv = buildKeywordSrs("failpriv", 15);
+        urlPayloads.put("https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@" + failCommit + "/" + rels[0], freshPriv);
+        urlPayloads.put("https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@" + failCommit + "/" + rels[1], "CORRUPT".getBytes(StandardCharsets.UTF_8));
+        urlPayloads.put("https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@" + failCommit + "/" + rels[1], "CORRUPT".getBytes(StandardCharsets.UTF_8));
+        urlPayloads.put("https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/" + failCommit + "/" + rels[1], "CORRUPT".getBytes(StandardCharsets.UTF_8));
+        rejects(() -> store.downloadDirectMetaBundle(), "中途分包损坏必须失败");
+        check(beforeFailureFiles.equals(listDirNames(srsDir)), "中途下载失败后 files/rules/srs/ 不得新增孤立文件或暂存目录");
+
+        // 8. 验证内核校验回调拒绝后不残留新 .srs 或暂存目录
+        String rejectCommit = "2234567890abcdef1234567890abcdef12345678";
+        urlPayloads.put("https://github.com/MetaCubeX/meta-rules-dat.git/info/refs?service=git-upload-pack",
+                ("001e# service=git-upload-pack\n00000040" + rejectCommit + " refs/heads/sing\n").getBytes(StandardCharsets.UTF_8));
+        byte[] rejectPriv = buildKeywordSrs("rejpriv", 16);
+        urlPayloads.put("https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@" + rejectCommit + "/" + rels[0], rejectPriv);
+        for (int i = 1; i < srcFiles.length(); i++) {
+            JSONObject item = srcFiles.getJSONObject(i);
+            byte[] srsBytes = Files.readAllBytes(assetsRules.resolve(item.getString("file")));
+            urlPayloads.put("https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@" + rejectCommit + "/" + rels[i], srsBytes);
+        }
+        Set<String> beforeRejectFiles = listDirNames(srsDir);
+        ProxyRulesStore.PendingSrsBundle rejectedPending = store.downloadDirectMetaBundle();
+        check(rejectedPending != null, "新 commit 应产出待提交包");
+        check(!store.commitSrsBundle(rejectedPending, (r, d) -> false), "内核校验拒绝必须阻止提交");
+        check(beforeRejectFiles.equals(listDirNames(srsDir)), "内核拒绝后 files/rules/srs/ 不得新增孤立文件或暂存目录");
+
+        // 9. 验证 commitSrsBundle 失败时完整回滚所有 V2 与旧版键（含 KEY_V2_COMMIT）且不留新 .srs
+        prefs.edit()
+                .putString("rules_upstream_summary", "legacy-upstream")
+                .putString("rules_sha256", "a".repeat(64))
+                .putLong("rules_updated_at", 123456789L)
+                .putInt("rules_entry_count", 777)
+                .commit();
+        Map<String, Object> snapshotBeforeFail = new HashMap<>(prefs.data);
+        Set<String> filesBeforeCommitFail = listDirNames(srsDir);
+        ProxyRulesStore.PendingSrsBundle failCommitPending = store.downloadDirectMetaBundle();
+        check(failCommitPending != null, "再次下载产出待提交包");
+        prefs.failNextCommit = true;
+        check(!store.commitSrsBundle(failCommitPending), "模拟 commit() 返回 false 时 commitSrsBundle 返回 false");
+        check(snapshotBeforeFail.equals(prefs.data), "commit 失败后所有 V2 键（含 KEY_V2_COMMIT）与旧版键必须完整回滚");
+        check(filesBeforeCommitFail.equals(listDirNames(srsDir)), "commit 失败后不得残留新晋升 .srs 或暂存目录");
+
+        // 10. 验证增强广告 .srs 下载走暂存 + 内核校验回调，拒绝时不修改 KEY_DNS_ADS_SHA
+        byte[] adsV1 = buildKeywordSrs("adsv1k", 520);
+        String adsV1Sha = ProxyRules.sha256Hex(adsV1);
+        urlPayloads.put("https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@" + rejectCommit + "/geo/geosite/category-ads-all.srs", adsV1);
+        Set<String> beforeAdsReject = listDirNames(srsDir);
+        rejects(() -> store.downloadAdsRuleSet((r, d) -> false), "内核拒绝广告增强包时必须抛出异常");
+        check(prefs.getString("dns_filter_ads_sha", "").isEmpty(), "内核拒绝广告增强包不得写入 KEY_DNS_ADS_SHA");
+        check(!store.hasAdsRuleSet(), "内核拒绝后 hasAdsRuleSet 仍为 false");
+        check(beforeAdsReject.equals(listDirNames(srsDir)), "广告增强包被拒后不得残留孤立文件或暂存目录");
+
+        int adsCount = store.downloadAdsRuleSet((r, d) ->
+                r != null && d != null && d.enabled && d.hasRuleSet() && new File(d.blockRuleSetPath).isFile());
+        check(adsCount == 520, "通过内核校验后广告增强包成功提交");
+        check(adsV1Sha.equals(prefs.getString("dns_filter_ads_sha", "")), "KEY_DNS_ADS_SHA 更新为新哈希");
+        check(store.hasAdsRuleSet() && adsV1Sha.equals(store.getActiveAdsSha256()), "广告增强包状态健康且指纹匹配");
+
+        byte[] adsV2 = buildKeywordSrs("adsv2k", 530);
+        urlPayloads.put("https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@" + rejectCommit + "/geo/geosite/category-ads-all.srs", adsV2);
+        Set<String> beforeAdsV2Reject = listDirNames(srsDir);
+        rejects(() -> store.downloadAdsRuleSet((r, d) -> false), "新版广告包被内核拒绝必须抛错");
+        check(adsV1Sha.equals(prefs.getString("dns_filter_ads_sha", "")), "新版广告包被拒后保留原 KEY_DNS_ADS_SHA");
+        check(beforeAdsV2Reject.equals(listDirNames(srsDir)), "新版广告包被拒后不留孤立文件");
+
+        // 11. 验证活动云端 .srs 文件被截断后 statusLine 回落内置，且同 commit 仍自动重下自愈
+        urlPayloads.put("https://github.com/MetaCubeX/meta-rules-dat.git/info/refs?service=git-upload-pack",
+                ("001e# service=git-upload-pack\n00000040" + newCommit + " refs/heads/sing\n").getBytes(StandardCharsets.UTF_8));
+        String activePrivSha = new JSONObject(prefs.getString("rules_v2_files", "{}")).getString(ProxyRules.TAG_GEOSITE_PRIVATE);
+        File activePrivFile = new File(srsDir, activePrivSha + ".srs");
+        check(activePrivFile.isFile(), "活动云端 geosite-private.srs 存在");
+        Files.write(activePrivFile.toPath(), new byte[]{'S', 'R', 'S', 2, 0, 1, 2, 3, 4, 5});
+        ProxyRules fallbackAfterCorrupt = store.load();
+        check(fallbackAfterCorrupt.isBuiltIn(), "损坏云端 .srs 后 load() 必须回落随包内置规则");
+        check(store.statusLine().contains("随包"), "损坏校验后 statusLine() 必须反映内置兜底");
+
+        ProxyRulesStore.PendingSrsBundle repaired = store.downloadDirectMetaBundle();
+        check(repaired != null, "文件损坏时即使 latestCommit == activeCommit 也必须绕过短路并重新拉取");
+        check(store.commitSrsBundle(repaired), "修复后的云端规则提交成功");
+        ProxyRules healed = store.load();
+        check(!healed.isBuiltIn(), "自愈后 load() 恢复云端 V2 规则");
+        check(store.statusLine().contains("云端"), "自愈后 statusLine() 恢复显示云端规则");
+    }
+
+    static Set<String> listDirNames(File dir) {
+        Set<String> out = new TreeSet<>();
+        File[] list = dir.listFiles();
+        if (list != null) {
+            for (File f : list) out.add(f.getName());
+        }
+        return out;
+    }
+
+    static byte[] buildKeywordSrs(String prefix, int count) throws IOException {
+        ByteArrayOutputStream payload = new ByteArrayOutputStream();
+        payload.write(1); // ruleCount = 1
+        payload.write(0); // RULE_TYPE_DEFAULT
+        payload.write(3); // ITEM_DOMAIN_KEYWORD
+        writeUvarint(payload, count);
+        for (int k = 0; k < count; k++) {
+            byte[] kw = (prefix + k).getBytes(StandardCharsets.UTF_8);
+            writeUvarint(payload, kw.length);
+            payload.write(kw);
+        }
+        payload.write(0xFF); // ITEM_FINAL
+        payload.write(0);    // invert = false
+        ByteArrayOutputStream srs = new ByteArrayOutputStream();
+        srs.write('S'); srs.write('R'); srs.write('S'); srs.write(2);
+        try (java.util.zip.DeflaterOutputStream def = new java.util.zip.DeflaterOutputStream(srs)) {
+            def.write(payload.toByteArray());
+        }
+        return srs.toByteArray();
+    }
+
+    static void writeUvarint(ByteArrayOutputStream out, int value) {
+        int v = value;
+        while ((v & ~0x7F) != 0) {
+            out.write((v & 0x7F) | 0x80);
+            v >>>= 7;
+        }
+        out.write(v);
     }
 
     public static void main(String[]args)throws Exception{

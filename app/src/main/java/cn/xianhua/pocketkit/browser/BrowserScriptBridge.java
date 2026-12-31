@@ -10,8 +10,6 @@ import android.os.Handler;
 import android.webkit.JavascriptInterface;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 
 /**
  * Minimal JS bridge exposed as window.__pkBridge on HTTP/HTTPS pages inside :script_browser.
@@ -28,7 +26,6 @@ public final class BrowserScriptBridge {
     private final BrowserScriptStore store;
     private final Handler uiHandler;
     private final ReloadHandler reloadHandler;
-    private final ExecutorService io = Executors.newSingleThreadExecutor();
     private final Map<String, Long> lastNotifyAt = new ConcurrentHashMap<>();
     private int notifySeq = 9100;
 
@@ -51,12 +48,12 @@ public final class BrowserScriptBridge {
 
     @JavascriptInterface
     public void log(String source, String message) {
-        io.execute(() -> store.appendLog(source, "LOG", message));
+        store.appendLog(source, "LOG", message);
     }
 
     @JavascriptInterface
     public void error(String source, String message) {
-        io.execute(() -> store.appendLog(source, "ERR", message));
+        store.appendLog(source, "ERR", message);
     }
 
     @JavascriptInterface
@@ -64,7 +61,7 @@ public final class BrowserScriptBridge {
         String key = source == null ? "script" : source;
         long now = System.currentTimeMillis();
         Long prev = lastNotifyAt.get(key);
-        io.execute(() -> store.appendLog(key, "NOTIFY", (title == null ? "" : title + ": ") + (message == null ? "" : message)));
+        store.appendLog(key, "NOTIFY", (title == null ? "" : title + ": ") + (message == null ? "" : message));
         if (prev != null && now - prev < NOTIFY_COOLDOWN_MS) return;
         lastNotifyAt.put(key, now);
         uiHandler.post(() -> postAlertNotification(title, message));
@@ -111,6 +108,6 @@ public final class BrowserScriptBridge {
     }
 
     public void shutdown() {
-        io.shutdownNow();
+        // Persistence is owned by the process-shared BrowserScriptStore writer thread.
     }
 }

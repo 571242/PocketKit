@@ -1,5 +1,6 @@
 package cn.xianhua.pocketkit.lanshare;
 
+import cn.xianhua.pocketkit.TestPaths;
 import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -11,6 +12,8 @@ import java.net.HttpURLConnection;
 import java.net.InetAddress;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import org.junit.Test;
 
 /**
  * 用 JDK 自带的 HttpURLConnection 走一遍真实浏览器会走的路径。
@@ -26,15 +29,31 @@ public final class LanEndToEndTest {
 
     private static final String TOKEN = "0123456789abcdefghijklmnopqrstuv";
 
+    @Test
+    public void verifyLanEndToEnd() throws Exception {
+        File work = Files.createTempDirectory("pocketkit-lanshare-e2e").toFile();
+        try {
+            runChecks(work, null);
+        } finally {
+            deleteTree(work);
+        }
+    }
+
     public static void main(String[] args) throws Exception {
-        File root = new File(args.length > 0 ? args[0] : "lanshare-e2e");
+        File root = args.length > 0 ? new File(args[0]) : Files.createTempDirectory("pocketkit-lanshare-e2e").toFile();
+        runChecks(root, args.length > 1 ? args[1] : null);
+    }
+
+    private static void runChecks(File root, String assetPath) throws Exception {
+        checks = 0;
+        failures.clear();
         deleteTree(root);
         if (!root.mkdirs() && !root.isDirectory()) {
             throw new IOException("测试目录建不出来：" + root);
         }
 
         // 用仓库里真实的网页资源，而不是假 HTML：这样页面和服务器是配套验过的。
-        String page = readAssetPage(args.length > 1 ? args[1] : null);
+        String page = readAssetPage(assetPath);
         check(page.contains("局域网互传"), "取到的是真实的局域网互传页面");
         check(page.contains("api/upload"), "页面里引用了上传接口");
         check(page.contains("X-LanShare"), "页面里带了跨站防护头");
@@ -117,7 +136,7 @@ public final class LanEndToEndTest {
             System.out.println("  - " + failure);
         }
         if (!failures.isEmpty()) {
-            System.exit(1);
+            throw new AssertionError("LanEndToEndTest failed (" + failures.size() + " / " + checks + "): " + failures);
         }
     }
 
@@ -182,10 +201,10 @@ public final class LanEndToEndTest {
     // ---------------- 小工具 ----------------
 
     private static String readAssetPage(String path) throws IOException {
-        String location = path == null
-                ? "F:/SPACE/PocketKit/app/src/main/assets/lanshare/index.html"
-                : path;
-        return new String(readFile(new File(location)), StandardCharsets.UTF_8);
+        File file = path == null
+                ? TestPaths.repoRoot().resolve("app/src/main/assets/lanshare/index.html").toFile()
+                : new File(path);
+        return new String(readFile(file), StandardCharsets.UTF_8);
     }
 
     private static String idOf(String stateJson, String name) {
