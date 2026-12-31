@@ -165,6 +165,10 @@ public final class VaultStore {
 
     /**
      * Unlocks and decrypts the local vault using only the master password.
+     *
+     * <p>If any legacy {@code category="totp"} custom-field entries are present, they are
+     * normalized to canonical {@link VaultEntry.Type#TOTP} entries and persisted atomically
+     * before returning. Canonical-only vaults perform zero disk writes and keep their revision.
      */
     public synchronized VaultDocument unlock(char[] masterPassword) throws VaultException {
         UnlockedVault unlocked = unlockWithKey(masterPassword);
@@ -178,6 +182,10 @@ public final class VaultStore {
     /**
      * Unlocks the local vault with the master password and returns the decrypted document
      * together with the derived 32-byte master key (caller must wipe on lock).
+     *
+     * <p>If any legacy {@code category="totp"} custom-field entries are present, they are
+     * normalized to canonical {@link VaultEntry.Type#TOTP} entries and persisted atomically
+     * before returning. Canonical-only vaults perform zero disk writes and keep their revision.
      */
     public synchronized UnlockedVault unlockWithKey(char[] masterPassword) throws VaultException {
         byte[] raw = readLocalEnvelope();
@@ -186,8 +194,18 @@ public final class VaultStore {
         byte[] plaintext = null;
         try {
             masterKey = VaultKeyDerivation.deriveMasterKey(masterPassword, header);
-            plaintext = Pkv1Envelope.decryptWithMasterKey(raw, masterKey);
-            VaultDocument doc = VaultDocument.fromJsonBytes(plaintext);
+            VaultDocument doc;
+            try {
+                plaintext = Pkv1Envelope.decryptWithMasterKey(raw, masterKey);
+                doc = VaultDocument.fromJsonBytes(plaintext);
+            } finally {
+                VaultKeyDerivation.wipe(plaintext);
+                plaintext = null;
+            }
+            VaultDocument normalized = doc.normalizeLegacyTotpEntries();
+            if (normalized != doc) {
+                doc = saveWithMasterKey(normalized, masterKey);
+            }
             byte[] keyOut = masterKey;
             masterKey = null;
             return new UnlockedVault(doc, keyOut);
@@ -200,16 +218,26 @@ public final class VaultStore {
     /**
      * Unlocks and decrypts the local vault using a previously derived (or biometrically unwrapped)
      * 32-byte master key.
+     *
+     * <p>If any legacy {@code category="totp"} custom-field entries are present, they are
+     * normalized to canonical {@link VaultEntry.Type#TOTP} entries and persisted atomically
+     * before returning. Canonical-only vaults perform zero disk writes and keep their revision.
      */
     public synchronized VaultDocument unlockWithMasterKey(byte[] masterKey) throws VaultException {
         byte[] raw = readLocalEnvelope();
         byte[] plaintext = null;
+        VaultDocument document;
         try {
             plaintext = Pkv1Envelope.decryptWithMasterKey(raw, masterKey);
-            return VaultDocument.fromJsonBytes(plaintext);
+            document = VaultDocument.fromJsonBytes(plaintext);
         } finally {
             VaultKeyDerivation.wipe(plaintext);
         }
+        VaultDocument normalized = document.normalizeLegacyTotpEntries();
+        if (normalized != document) {
+            return saveWithMasterKey(normalized, masterKey);
+        }
+        return document;
     }
 
     /**

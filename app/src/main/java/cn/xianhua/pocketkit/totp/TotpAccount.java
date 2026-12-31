@@ -1,6 +1,10 @@
 package cn.xianhua.pocketkit.totp;
 
+import cn.xianhua.pocketkit.vault.TotpConfig;
+import cn.xianhua.pocketkit.vault.VaultAuthenticatorItem;
 import cn.xianhua.pocketkit.vault.VaultEntry;
+import cn.xianhua.pocketkit.vault.VaultException;
+import cn.xianhua.pocketkit.vault.totp.Base32Codec;
 
 import java.util.Arrays;
 import java.util.Map;
@@ -8,12 +12,13 @@ import java.util.Objects;
 import java.util.UUID;
 
 /**
- * In-memory decrypted TOTP account backed by a mutable {@code byte[]} secret buffer
- * that is explicitly zeroed via {@link Arrays#fill(byte[], byte)} when the session locks
- * or the Activity is destroyed.
+ * Compatibility adapter representing an in-memory decrypted TOTP account backed by a mutable
+ * {@code byte[]} secret buffer that is explicitly zeroed via {@link Arrays#fill(byte[], byte)}
+ * when the session locks or the Activity is destroyed.
  *
- * <p>Persisted inside the shared encrypted {@code PKV1} vault as a {@link VaultEntry}
- * with {@code category = "totp"} and TOTP parameters stored in {@code customFields}.
+ * <p>Delegates canonical vault persistence to {@link VaultEntry#newTotp} and projects from
+ * {@link VaultAuthenticatorItem} while preserving backward compatibility for legacy callers
+ * and tests.
  */
 public final class TotpAccount {
 
@@ -104,7 +109,12 @@ public final class TotpAccount {
         if (wiped) {
             throw new IllegalStateException("TOTP secret has been wiped");
         }
-        return TotpGenerator.generate(secretBytes, epochSeconds, periodSeconds, digits, algorithm);
+        return cn.xianhua.pocketkit.vault.totp.TotpGenerator.generateCode(
+                secretBytes,
+                epochSeconds,
+                algorithm.toCanonical(),
+                digits,
+                periodSeconds);
     }
 
     /**
@@ -120,9 +130,16 @@ public final class TotpAccount {
         return secretBytes;
     }
 
+    /**
+     * Returns {@code true} if {@code entry} carries canonical TOTP configuration
+     * ({@link VaultEntry#hasTotp()}) or legacy {@code category="totp"} custom-field TOTP data.
+     */
     public static boolean isTotpEntry(VaultEntry entry) {
         if (entry == null) {
             return false;
+        }
+        if (entry.hasTotp()) {
+            return true;
         }
         Map<String, String> fields = entry.getCustomFields();
         String secret = fields.get(FIELD_SECRET);
@@ -130,11 +147,40 @@ public final class TotpAccount {
     }
 
     /**
-     * Converts a {@link VaultEntry} from the encrypted {@code PKV1} vault into an in-memory
-     * {@link TotpAccount} whose secret is decoded into a wipeable {@code byte[]} buffer.
+     * Adapts a canonical {@link VaultAuthenticatorItem} into an in-memory {@link TotpAccount}
+     * backed by a wipeable {@code byte[]} secret buffer.
+     */
+    public static TotpAccount fromAuthenticatorItem(VaultAuthenticatorItem item) {
+        Objects.requireNonNull(item, "item");
+        TotpConfig totp = item.getTotp();
+        byte[] secretBytes = Base32Codec.decode(totp.getSecret());
+        return new TotpAccount(
+                item.getEntryId(),
+                item.getIssuer(),
+                item.getAccount(),
+                secretBytes,
+                totp.getDigits(),
+                totp.getPeriod(),
+                TotpGenerator.Algorithm.fromCanonical(totp.getAlgorithm().toTotpAlgorithm()));
+    }
+
+    /**
+     * Converts a canonical or legacy {@link VaultEntry} from the encrypted {@code PKV1} vault
+     * into an in-memory {@link TotpAccount} whose secret is decoded into a wipeable {@code byte[]} buffer.
      */
     public static TotpAccount fromVaultEntry(VaultEntry entry) {
         Objects.requireNonNull(entry, "entry");
+        if (entry.hasTotp()) {
+            String issuer = !entry.getIssuer().isEmpty() ? entry.getIssuer() : entry.getTitle();
+            String account = !entry.getAccount().isEmpty() ? entry.getAccount() : entry.getUsername();
+            VaultAuthenticatorItem item = new VaultAuthenticatorItem(
+                    entry.getId(),
+                    entry.getType(),
+                    issuer,
+                    account,
+                    entry.getTotp());
+            return fromAuthenticatorItem(item);
+        }
         Map<String, String> fields = entry.getCustomFields();
         String base32Secret = fields.get(FIELD_SECRET);
         if (base32Secret == null || base32Secret.trim().isEmpty()) {
@@ -150,7 +196,8 @@ public final class TotpAccount {
     }
 
     /**
-     * Builds a {@link VaultEntry} suitable for persisting inside {@code VaultDocument}.
+     * Builds a canonical {@link VaultEntry.Type#TOTP} entry via {@link VaultEntry#newTotp}
+     * suitable for persisting inside {@code VaultDocument}.
      */
     public static VaultEntry toVaultEntry(
             String id,
@@ -161,23 +208,21 @@ public final class TotpAccount {
             int periodSeconds,
             TotpGenerator.Algorithm algorithm) {
         String normalizedSecret = TotpGenerator.normalizeBase32(base32Secret);
-        // Validate Base32 before persisting and immediately wipe probe buffer.
-        byte[] probe = TotpGenerator.decodeBase32(normalizedSecret);
-        Arrays.fill(probe, (byte) 0);
+        TotpGenerator.Algorithm alg = algorithm == null ? TotpGenerator.Algorithm.SHA1 : algorithm;
+        TotpConfig config;
+        try {
+            config = new TotpConfig(
+                    normalizedSecret,
+                    TotpConfig.Algorithm.fromTotpAlgorithm(alg.toCanonical()),
+                    digits,
+                    periodSeconds);
+        } catch (VaultException ex) {
+            throw new IllegalArgumentException(ex.getMessage(), ex);
+        }
 
         String safeIssuer = issuer == null ? "" : issuer.trim();
         String safeAccount = accountName == null ? "" : accountName.trim();
-        String title = safeIssuer.isEmpty() ? (safeAccount.isEmpty() ? "TOTP" : safeAccount) : safeIssuer;
-        TotpGenerator.Algorithm alg = algorithm == null ? TotpGenerator.Algorithm.SHA1 : algorithm;
-
-        VaultEntry.Builder builder = VaultEntry.newCredential(title)
-                .username(safeAccount)
-                .category(VAULT_CATEGORY)
-                .customField(FIELD_SECRET, normalizedSecret)
-                .customField(FIELD_ISSUER, safeIssuer)
-                .customField(FIELD_DIGITS, Integer.toString(digits))
-                .customField(FIELD_PERIOD, Integer.toString(periodSeconds))
-                .customField(FIELD_ALGORITHM, alg.getWireName());
+        VaultEntry.Builder builder = VaultEntry.newTotp(safeIssuer, safeAccount, config);
         if (id != null && !id.isEmpty()) {
             builder.id(id);
         }

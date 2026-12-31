@@ -4,7 +4,10 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
+import android.content.Intent;
 import android.net.VpnService;
+import android.os.PowerManager;
+import cn.xianhua.pocketkit.proxy.PocketVpnService.PowerTransition;
 import cn.xianhua.pocketkit.proxy.PocketVpnService.StartCommandDecision;
 import java.lang.reflect.Modifier;
 import java.nio.charset.StandardCharsets;
@@ -48,6 +51,12 @@ public final class PocketVpnServiceLifecycleTest {
         test.filterValidOutboundsStopsImmediatelyWhenCancelled();
         test.activeStateFieldsAreVolatileAndHotReloadReadsLiveSessionOnWorker();
         test.fallbackValidationUsesBasePreCheckAndCancellation();
+        test.powerTransitionStateMachineDeduplicatesAndRespectsLifecycle();
+        test.notificationPrePostGatingRespectsInteractivePausedThrottleAndDiff();
+        test.powerReceiverCorePausedAndWakeupGatingContractsHold();
+        test.tempProbeValidationCancelsPromptlyWithoutBlockingCoreLock();
+        test.overlappingTempProbeBatchesUseIsolatedCancelTokens();
+        test.startTempProbeSessionValidatesOutsideCoreLockAndStartCoreCancelsBeforeLock();
         System.out.println("PocketVpnServiceLifecycleTest PASS");
     }
 
@@ -519,9 +528,286 @@ public final class PocketVpnServiceLifecycleTest {
                 coreBody.contains("filterValidOutbounds("));
     }
 
+    @Test
+    public void powerTransitionStateMachineDeduplicatesAndRespectsLifecycle() {
+        // Ignored when not running, stopping, or destroyed.
+        assertEquals(PowerTransition.NONE, PocketVpnService.decidePowerTransition(
+                PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED, true, false, false, false, false));
+        assertEquals(PowerTransition.NONE, PocketVpnService.decidePowerTransition(
+                PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED, true, true, true, false, false));
+        assertEquals(PowerTransition.NONE, PocketVpnService.decidePowerTransition(
+                PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED, true, true, false, true, false));
+        assertEquals(PowerTransition.NONE, PocketVpnService.decidePowerTransition(
+                Intent.ACTION_SCREEN_ON, false, false, false, false, true));
+
+        // Entering Doze pauses once and deduplicates repeated pause intents.
+        assertEquals(PowerTransition.PAUSE, PocketVpnService.decidePowerTransition(
+                PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED, true, true, false, false, false));
+        assertEquals(PowerTransition.NONE, PocketVpnService.decidePowerTransition(
+                PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED, true, true, false, false, true));
+
+        // Exiting Doze wakes once and deduplicates repeated wake intents.
+        assertEquals(PowerTransition.WAKE, PocketVpnService.decidePowerTransition(
+                PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED, false, true, false, false, true));
+        assertEquals(PowerTransition.NONE, PocketVpnService.decidePowerTransition(
+                PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED, false, true, false, false, false));
+
+        // Screen on wakes when paused and deduplicates when active.
+        assertEquals(PowerTransition.WAKE, PocketVpnService.decidePowerTransition(
+                Intent.ACTION_SCREEN_ON, false, true, false, false, true));
+        assertEquals(PowerTransition.NONE, PocketVpnService.decidePowerTransition(
+                Intent.ACTION_SCREEN_ON, false, true, false, false, false));
+
+        // Screen off does not immediately pause active background traffic.
+        assertEquals(PowerTransition.NONE, PocketVpnService.decidePowerTransition(
+                Intent.ACTION_SCREEN_OFF, false, true, false, false, false));
+    }
+
+    @Test
+    public void notificationPrePostGatingRespectsInteractivePausedThrottleAndDiff() {
+        assertFalse("non-interactive screen must suppress notification posts",
+                PocketVpnService.shouldPostNotificationUpdate(false, false, 10_000L, 0L, "new", "old"));
+        assertFalse("paused core must suppress notification posts",
+                PocketVpnService.shouldPostNotificationUpdate(true, true, 10_000L, 0L, "new", "old"));
+        assertFalse("unchanged text must suppress notification posts",
+                PocketVpnService.shouldPostNotificationUpdate(true, false, 10_000L, 0L, "same", "same"));
+        assertFalse("updates within 2s window must be throttled before main.post",
+                PocketVpnService.shouldPostNotificationUpdate(true, false, 5_500L, 4_000L, "new", "old"));
+        assertTrue("interactive update after >=2s with changed text must post",
+                PocketVpnService.shouldPostNotificationUpdate(true, false, 6_000L, 4_000L, "new", "old"));
+        assertTrue("first interactive update with lastPostMs=0 must post",
+                PocketVpnService.shouldPostNotificationUpdate(true, false, 500L, 0L, "new", ""));
+    }
+
+    @Test
+    public void powerReceiverCorePausedAndWakeupGatingContractsHold() throws Exception {
+        assertTrue("corePaused must be volatile",
+                Modifier.isVolatile(PocketVpnService.class.getDeclaredField("corePaused").getModifiers()));
+        assertTrue("screenInteractive must be volatile",
+                Modifier.isVolatile(PocketVpnService.class.getDeclaredField("screenInteractive").getModifiers()));
+
+        String serviceSource = readServiceSource();
+
+        // onCreate dynamic receiver registration with RECEIVER_NOT_EXPORTED on API 33+
+        int onCreateStart = serviceSource.indexOf("@Override public void onCreate()");
+        int onCreateEnd = serviceSource.indexOf("private boolean promoteToForeground(", onCreateStart);
+        String onCreateBody = serviceSource.substring(onCreateStart, onCreateEnd);
+        assertTrue("onCreate must register ACTION_SCREEN_OFF, ACTION_SCREEN_ON, ACTION_DEVICE_IDLE_MODE_CHANGED",
+                onCreateBody.contains("Intent.ACTION_SCREEN_OFF")
+                        && onCreateBody.contains("Intent.ACTION_SCREEN_ON")
+                        && onCreateBody.contains("PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED")
+                        && onCreateBody.contains("Context.RECEIVER_NOT_EXPORTED")
+                        && onCreateBody.contains("Build.VERSION_CODES.TIRAMISU"));
+
+        // onDestroy safe unregistration
+        int onDestroyStart = serviceSource.indexOf("@Override public void onDestroy()");
+        int onDestroyEnd = serviceSource.indexOf("private Notification notification(", onDestroyStart);
+        String onDestroyBody = serviceSource.substring(onDestroyStart, onDestroyEnd);
+        assertTrue("onDestroy must unregister powerStateReceiver inside IllegalArgumentException catch",
+                onDestroyBody.contains("unregisterReceiver(powerStateReceiver)")
+                        && onDestroyBody.contains("catch (IllegalArgumentException"));
+
+        // closeCore resets corePaused
+        int closeStart = serviceSource.indexOf("private void closeCore()");
+        int closeEnd = serviceSource.indexOf("private void fail(", closeStart);
+        String closeBody = serviceSource.substring(closeStart, closeEnd);
+        assertTrue("closeCore must reset corePaused = false",
+                closeBody.contains("corePaused = false;"));
+
+        // handlePowerEvent serializes on worker under CORE_LOCK with full guards
+        int powerStart = serviceSource.indexOf("private void handlePowerEvent(");
+        int powerEnd = serviceSource.indexOf("private String formatNotificationText(", powerStart);
+        String powerBody = serviceSource.substring(powerStart, powerEnd);
+        assertTrue("handlePowerEvent must execute on worker under CORE_LOCK and invoke current.pause()/wake()",
+                powerBody.contains("worker.execute(")
+                        && powerBody.contains("synchronized (CORE_LOCK)")
+                        && powerBody.contains("coreOwner != PocketVpnService.this")
+                        && powerBody.contains("current.pause()")
+                        && powerBody.contains("current.wake()")
+                        && powerBody.contains("updateNotification(true)"));
+
+        // startCoreLocked uses enabled nodes only
+        int coreStart = serviceSource.indexOf("private void startCoreLocked(");
+        int coreEnd = serviceSource.indexOf("private static void initializeCore(", coreStart);
+        String coreBody = serviceSource.substring(coreStart, coreEnd);
+        assertTrue("startCoreLocked must iterate profiles.getEnabledNodes()",
+                coreBody.contains("profiles.getEnabledNodes()"));
+        assertFalse("startCoreLocked must not iterate profiles.getNodes()",
+                coreBody.contains("profiles.getNodes()"));
+
+        // Option 1 UI/state source contracts
+        String proxyStateSource = readProxySource("ProxyState.java");
+        int emitStart = proxyStateSource.indexOf("private void emit(");
+        int emitEnd = proxyStateSource.indexOf("public void addListener(", emitStart);
+        assertTrue("ProxyState.emit must short-circuit when listeners.isEmpty()",
+                proxyStateSource.substring(emitStart, emitEnd).contains("if (listeners.isEmpty()) return;"));
+
+        String quickPanelSource = readProxySource("ProxyQuickPanel.java");
+        assertTrue("ProxyQuickPanel must override onWindowVisibilityChanged to gate listener registration",
+                quickPanelSource.contains("onWindowVisibilityChanged(int visibility)")
+                        && quickPanelSource.contains("updateListenerRegistration()"));
+
+        String activitySource = readProxySource("ProxyActivity.java");
+        assertTrue("ProxyActivity must guard durationTicker and onStatusChanged with isStarted",
+                activitySource.contains("private boolean isStarted;")
+                        && activitySource.contains("isStarted = true;")
+                        && activitySource.contains("isStarted = false;")
+                        && activitySource.contains("if (!isStarted) return;"));
+    }
+
+    @Test
+    public void tempProbeValidationCancelsPromptlyWithoutBlockingCoreLock() throws Exception {
+        Map<String, String> nodes = new LinkedHashMap<>();
+        for (int i = 0; i < 64; i++) {
+            nodes.put("probe_" + i, "{\"id\":" + i + "}");
+        }
+
+        CountDownLatch validatorEntered = new CountDownLatch(1);
+        CountDownLatch allowValidatorContinue = new CountDownLatch(1);
+        CountDownLatch workerFinished = new CountDownLatch(1);
+        AtomicInteger checks = new AtomicInteger();
+        AtomicBoolean coreLockAcquiredDuringValidation = new AtomicBoolean(false);
+        AtomicBoolean cancelToken = new AtomicBoolean(false);
+
+        Thread probeThread = new Thread(() -> {
+            try {
+                PocketVpnService.filterTempProbeOutbounds(
+                        nodes,
+                        batch -> {
+                            int count = checks.incrementAndGet();
+                            if (count == 1) {
+                                validatorEntered.countDown();
+                                try {
+                                    allowValidatorContinue.await(5, TimeUnit.SECONDS);
+                                } catch (InterruptedException ignored) {
+                                    Thread.currentThread().interrupt();
+                                }
+                            }
+                            return false;
+                        },
+                        cancelToken);
+            } finally {
+                workerFinished.countDown();
+            }
+        });
+        probeThread.start();
+
+        try {
+            assertTrue("validation should enter batch validator", validatorEntered.await(2, TimeUnit.SECONDS));
+
+            // Verify CORE_LOCK is not held while filterTempProbeOutbounds is running.
+            CountDownLatch lockAcquired = new CountDownLatch(1);
+            Thread coreThread = new Thread(() -> PocketVpnService.runWithCoreLockForTest(() -> {
+                coreLockAcquiredDuringValidation.set(true);
+                lockAcquired.countDown();
+            }));
+            coreThread.start();
+            assertTrue("CORE_LOCK must remain acquirable during temp probe validation",
+                    lockAcquired.await(1, TimeUnit.SECONDS));
+            assertTrue(coreLockAcquiredDuringValidation.get());
+
+            // Simulate startCore() cancelling active temp probes before acquiring CORE_LOCK.
+            PocketVpnService.cancelActiveTempProbes();
+            assertTrue("cancelActiveTempProbes() must set the active batch token", cancelToken.get());
+            allowValidatorContinue.countDown();
+
+            assertTrue("cancelled temp probe validation must exit promptly",
+                    workerFinished.await(2, TimeUnit.SECONDS));
+            assertEquals("cancelled validation must not explore remaining binary splits", 1, checks.get());
+        } finally {
+            allowValidatorContinue.countDown();
+            probeThread.join(2000);
+        }
+    }
+
+    @Test
+    public void overlappingTempProbeBatchesUseIsolatedCancelTokens() throws Exception {
+        Map<String, String> nodes = new LinkedHashMap<>();
+        for (int i = 0; i < 8; i++) {
+            nodes.put("n_" + i, "{\"id\":" + i + "}");
+        }
+
+        AtomicBoolean batch1Token = new AtomicBoolean(false);
+        AtomicBoolean batch2Token = new AtomicBoolean(false);
+        CountDownLatch batch1Started = new CountDownLatch(1);
+        CountDownLatch releaseBatch1 = new CountDownLatch(1);
+        AtomicInteger batch1Checks = new AtomicInteger();
+
+        Thread batch1 = new Thread(() -> PocketVpnService.filterTempProbeOutbounds(
+                nodes,
+                batch -> {
+                    if (batch1Checks.incrementAndGet() == 1) {
+                        batch1Started.countDown();
+                        try {
+                            releaseBatch1.await(5, TimeUnit.SECONDS);
+                        } catch (InterruptedException ignored) {
+                            Thread.currentThread().interrupt();
+                        }
+                    }
+                    return false;
+                },
+                batch1Token));
+        batch1.start();
+
+        try {
+            assertTrue(batch1Started.await(2, TimeUnit.SECONDS));
+
+            // Cancelling batch 1's token must not affect batch 2's independent token.
+            batch1Token.set(true);
+            releaseBatch1.countDown();
+            batch1.join(2000);
+            assertEquals("batch 1 should abort immediately on its token", 1, batch1Checks.get());
+
+            Map<String, String> batch2Result = PocketVpnService.filterTempProbeOutbounds(
+                    nodes,
+                    batch -> true,
+                    batch2Token);
+            assertEquals("batch 2 must complete unaffected by batch 1 cancellation", nodes.size(), batch2Result.size());
+        } finally {
+            releaseBatch1.countDown();
+            batch1.join(2000);
+        }
+    }
+
+    @Test
+    public void startTempProbeSessionValidatesOutsideCoreLockAndStartCoreCancelsBeforeLock() throws Exception {
+        assertTrue("coreOwner must be volatile for lock-free cancellation checks",
+                Modifier.isVolatile(PocketVpnService.class.getDeclaredField("coreOwner").getModifiers()));
+
+        String source = readServiceSource();
+
+        int probeStart = source.indexOf("public static ProbeSession startTempProbeSession(");
+        int probeEnd = source.indexOf("static void cancelActiveTempProbes()", probeStart);
+        assertTrue("startTempProbeSession should exist", probeStart >= 0 && probeEnd > probeStart);
+        String probeBody = source.substring(probeStart, probeEnd);
+
+        int firstLock = probeBody.indexOf("synchronized (CORE_LOCK)");
+        int filterIdx = probeBody.indexOf("filterValidOutbounds(");
+        int secondLock = probeBody.indexOf("synchronized (CORE_LOCK)", filterIdx);
+        int serverStart = probeBody.indexOf("server.start();", secondLock);
+
+        assertTrue("startTempProbeSession must initialize under CORE_LOCK before validation",
+                firstLock >= 0 && filterIdx > firstLock);
+        assertTrue("startTempProbeSession must re-acquire CORE_LOCK after filterValidOutbounds before server.start()",
+                secondLock > filterIdx && serverStart > secondLock);
+
+        int startCoreStart = source.indexOf("private void startCore(");
+        int startCoreEnd = source.indexOf("private void startCoreLocked(", startCoreStart);
+        assertTrue("startCore should exist", startCoreStart >= 0 && startCoreEnd > startCoreStart);
+        String startCoreBody = source.substring(startCoreStart, startCoreEnd);
+        int cancelIdx = startCoreBody.indexOf("cancelActiveTempProbes();");
+        int lockIdx = startCoreBody.indexOf("synchronized (CORE_LOCK)");
+        assertTrue("startCore must cancel active temp probes before acquiring CORE_LOCK",
+                cancelIdx >= 0 && lockIdx > cancelIdx);
+    }
+
     private static String readServiceSource() throws Exception {
-        Path rel = Path.of("app/src/main/java/cn/xianhua/pocketkit/proxy/PocketVpnService.java");
-        Path file = Files.isRegularFile(rel) ? rel : Path.of("src/main/java/cn/xianhua/pocketkit/proxy/PocketVpnService.java");
+        return readProxySource("PocketVpnService.java");
+    }
+
+    private static String readProxySource(String fileName) throws Exception {
+        Path rel = Path.of("app/src/main/java/cn/xianhua/pocketkit/proxy/" + fileName);
+        Path file = Files.isRegularFile(rel) ? rel : Path.of("src/main/java/cn/xianhua/pocketkit/proxy/" + fileName);
         return new String(Files.readAllBytes(file), StandardCharsets.UTF_8);
     }
 }

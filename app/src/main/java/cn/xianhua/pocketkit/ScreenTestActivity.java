@@ -266,6 +266,14 @@ public final class ScreenTestActivity extends Activity {
         hideHudBtn.setOnClickListener(v -> setHudVisible(false));
         row.addView(hideHudBtn, chipParams());
 
+        for (ToolCatalog.TabSpec tab : ToolCatalog.tabsFor("D04")) {
+            if ("D04".equals(tab.id)) continue;
+            Button siblingBtn = hudButton(tab.label, Color.parseColor("#2AFFFFFF"), Color.parseColor("#44FFFFFF"));
+            siblingBtn.setContentDescription("切换到" + tab.label);
+            siblingBtn.setOnClickListener(v -> WorkbenchTabBar.switchTo(this, "D04", tab));
+            row.addView(siblingBtn, chipParams());
+        }
+
         barScroll.addView(row, new FrameLayout.LayoutParams(-2, -2));
         topBar.addView(barScroll, new LinearLayout.LayoutParams(-1, -2));
 

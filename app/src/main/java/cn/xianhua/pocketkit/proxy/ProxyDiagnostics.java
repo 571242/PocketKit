@@ -119,6 +119,7 @@ public final class ProxyDiagnostics {
     private final ExecutorService pool;
     private final ProbeBackend backend;
     private final Set<HttpURLConnection> activeConnections = ConcurrentHashMap.newKeySet();
+    private final Set<DatagramSocket> activeDatagramSockets = ConcurrentHashMap.newKeySet();
     private final AtomicBoolean released = new AtomicBoolean(false);
 
     public ProxyDiagnostics(Context context) {
@@ -174,6 +175,12 @@ public final class ProxyDiagnostics {
                 conn.disconnect();
             } catch (Exception ignored) {}
         }
+        for (DatagramSocket socket : activeDatagramSockets) {
+            activeDatagramSockets.remove(socket);
+            try {
+                socket.close();
+            } catch (Exception ignored) {}
+        }
         pool.shutdownNow();
     }
 
@@ -183,6 +190,36 @@ public final class ProxyDiagnostics {
 
     int activeConnectionCount() {
         return activeConnections.size();
+    }
+
+    int activeDatagramSocketCount() {
+        return activeDatagramSockets.size();
+    }
+
+    void trackDatagramSocket(DatagramSocket socket) throws IOException {
+        if (socket == null) return;
+        if (released.get()) {
+            try {
+                socket.close();
+            } catch (Exception ignored) {}
+            throw new IOException("ProxyDiagnostics released");
+        }
+        activeDatagramSockets.add(socket);
+        if (released.get()) {
+            activeDatagramSockets.remove(socket);
+            try {
+                socket.close();
+            } catch (Exception ignored) {}
+            throw new IOException("ProxyDiagnostics released");
+        }
+    }
+
+    void untrackDatagramSocket(DatagramSocket socket) {
+        if (socket == null) return;
+        activeDatagramSockets.remove(socket);
+        try {
+            socket.close();
+        } catch (Exception ignored) {}
     }
 
     void trackConnection(HttpURLConnection conn) throws IOException {
@@ -307,7 +344,8 @@ public final class ProxyDiagnostics {
                         ? ProxyNodeTester.findPhysicalDirectNetwork(appContext)
                         : null;
                 long t0 = System.nanoTime();
-                String directIp = queryUdpDnsA("223.5.5.5", domain, 2000, physicalNet);
+                String directIp = queryTrackedUdpDnsA("223.5.5.5", 53, domain, 2000, physicalNet);
+                if (released.get()) return;
                 int directMs = elapsedMsSince(t0);
 
                 long t1 = System.nanoTime();
@@ -467,12 +505,27 @@ public final class ProxyDiagnostics {
         return queryUdpDnsA(dnsServerIp, 53, domain, timeoutMs, physicalNet);
     }
 
+    String queryTrackedUdpDnsA(String dnsServerIp, int port, String domain, int timeoutMs, Network physicalNet) {
+        return queryUdpDnsA(dnsServerIp, port, domain, timeoutMs, physicalNet, this);
+    }
+
     static String queryUdpDnsA(String dnsServerIp, int port, String domain, int timeoutMs, Network physicalNet) {
+        return queryUdpDnsA(dnsServerIp, port, domain, timeoutMs, physicalNet, null);
+    }
+
+    private static String queryUdpDnsA(String dnsServerIp, int port, String domain, int timeoutMs,
+                                       Network physicalNet, ProxyDiagnostics tracker) {
         if (domain == null || domain.trim().isEmpty()) return "";
+        if (tracker != null && tracker.isReleased()) return "";
         int txId = ThreadLocalRandom.current().nextInt(0x10000);
         int txHi = (txId >>> 8) & 0xFF;
         int txLo = txId & 0xFF;
-        try (DatagramSocket socket = new DatagramSocket()) {
+        DatagramSocket socket = null;
+        try {
+            socket = new DatagramSocket();
+            if (tracker != null) {
+                tracker.trackDatagramSocket(socket);
+            }
             int effectiveTimeoutMs = Math.max(1, timeoutMs);
             socket.setSoTimeout(effectiveTimeoutMs);
             if (physicalNet != null) {
@@ -502,6 +555,7 @@ public final class ProxyDiagnostics {
             long deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(effectiveTimeoutMs);
             byte[] resp = new byte[512];
             while (true) {
+                if (tracker != null && tracker.isReleased()) return "";
                 long remainingNs = deadlineNs - System.nanoTime();
                 if (remainingNs <= 0) return "";
                 long remainingMs = (remainingNs + 999_999L) / 1_000_000L;
@@ -531,7 +585,16 @@ public final class ProxyDiagnostics {
                 }
                 return "";
             }
-        } catch (Exception ignored) {}
+        } catch (Exception ignored) {
+        } finally {
+            if (tracker != null) {
+                tracker.untrackDatagramSocket(socket);
+            } else if (socket != null) {
+                try {
+                    socket.close();
+                } catch (Exception ignored) {}
+            }
+        }
         return "";
     }
 

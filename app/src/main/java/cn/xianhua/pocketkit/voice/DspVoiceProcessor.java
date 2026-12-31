@@ -1,172 +1,230 @@
 package cn.xianhua.pocketkit.voice;
 
+import java.io.IOException;
 import java.util.Arrays;
 
-/** Small dependency-free voice DSP: WSOLA time stretch plus compensated pitch resampling. */
+/**
+ * Pure-Java streaming stereo/mono voice DSP engine.
+ * Combines streaming WSOLA time-stretching, windowed-sinc anti-aliased resampling,
+ * and a modular {@link DspNode} chain supporting 8 voice presets, gain, fades, peak normalization,
+ * and safe soft clipping.
+ */
 public final class DspVoiceProcessor implements VoiceProcessor {
-    @Override public float[] process(float[] mono, int sampleRate, Params params, Cancellation cancel) throws Exception {
+    private static final int CHUNK_FRAMES = 4096;
+
+    @Override
+    public float[] process(float[] mono, int sampleRate, Params params, Cancellation cancel) throws Exception {
         if (mono == null || mono.length == 0) throw new IllegalArgumentException("没有可处理的音频");
         if (sampleRate < 8000 || sampleRate > 48000) throw new IllegalArgumentException("仅支持 8–48 kHz 音频");
-        cancel.throwIfCancelled();
+        if (params == null) throw new IllegalArgumentException("缺少处理参数");
+        if (cancel != null) cancel.throwIfCancelled();
 
-        float presetPitch = params.preset == Preset.CLEAR ? 1f : params.preset == Preset.DEEP ? -3f : 0f;
-        float semitones = clamp(params.pitchSemitones + presetPitch, -12f, 12f);
-        double pitchFactor = Math.pow(2.0, semitones / 12.0);
-        int pitchedLength = Math.max(1, (int)Math.round(mono.length / pitchFactor));
-        int targetLength = Math.max(1, (int)Math.round(mono.length / params.speed));
-
-        float[] pitched = Math.abs(semitones) < 0.001f ? Arrays.copyOf(mono, mono.length)
-                : resample(mono, pitchedLength, cancel);
-        float[] result = pitched.length == targetLength ? pitched
-                : timeStretch(pitched, targetLength, sampleRate, cancel);
-
-        switch (params.preset) {
-            case CLEAR:
-                clear(result, cancel);
-                break;
-            case DEEP:
-                warm(result, sampleRate, cancel);
-                break;
-            case ROBOT:
-                robot(result, sampleRate, cancel);
-                break;
-            default:
-                break;
+        PcmFrameSource memSource = new MemoryMonoSource(mono, sampleRate);
+        int expected = Math.max(1, (int) Math.round(mono.length / (double) params.speed));
+        GrowingFloatSink sink = new GrowingFloatSink(expected);
+        processToSink(memSource, params, DspNodes.MasterSettings.neutral(), sink, null, cancel);
+        float[] result = sink.toArray();
+        // Normalize peak only if exceeding safe headroom (soft clip already guarantees [-1, 1])
+        float peak = 0f;
+        for (int i = 0; i < result.length; i++) {
+            if ((i & 8191) == 0 && cancel != null) cancel.throwIfCancelled();
+            if (!Float.isFinite(result[i])) result[i] = 0f;
+            peak = Math.max(peak, Math.abs(result[i]));
         }
-        sanitizeAndNormalize(result, cancel);
+        if (peak > 0.98f) {
+            float g = 0.98f / peak;
+            for (int i = 0; i < result.length; i++) result[i] = clamp(result[i] * g, -1f, 1f);
+        }
         return result;
     }
 
-    static float[] resample(float[] input, int outputLength, Cancellation cancel) throws Exception {
-        float[] out = new float[outputLength];
-        if (input.length == 1) {
-            Arrays.fill(out, input[0]);
-            return out;
-        }
-        double scale = (input.length - 1.0) / Math.max(1, outputLength - 1);
-        for (int i = 0; i < outputLength; i++) {
-            if ((i & 8191) == 0) cancel.throwIfCancelled();
-            double source = i * scale;
-            int left = Math.min(input.length - 1, (int)source);
-            int right = Math.min(input.length - 1, left + 1);
-            float fraction = (float)(source - left);
-            out[i] = input[left] + (input[right] - input[left]) * fraction;
-        }
-        return out;
-    }
+    /**
+     * Streams stereo or mono audio from {@code source} through pitch/speed + preset DSP graph +
+     * master gain/fades/normalization/soft-clip into disk-backed {@code dest} with bounded heap.
+     */
+    public long processStream(PcmFrameSource source, PcmTrackStore dest, Params params,
+                              DspNodes.MasterSettings master, ProgressListener progress,
+                              Cancellation cancel) throws Exception {
+        if (source == null || source.totalFrames() <= 0) throw new IllegalArgumentException("没有可处理的音频");
+        if (dest == null) throw new IllegalArgumentException("缺少输出音频存储");
+        if (params == null) throw new IllegalArgumentException("缺少处理参数");
+        if (cancel != null) cancel.throwIfCancelled();
 
-    static float[] timeStretch(float[] input, int targetLength, int sampleRate, Cancellation cancel) throws Exception {
-        if (targetLength == input.length) return Arrays.copyOf(input, input.length);
-        int window = even(clamp((int)(sampleRate * 0.032f), 256, 1536));
-        if (input.length < window * 2 || targetLength < window) return resample(input, targetLength, cancel);
-        int overlap = window / 2;
-        int synthesisHop = window - overlap;
-        double analysisHop = synthesisHop * (input.length / (double)targetLength);
-        int search = Math.min(window / 3, Math.max(24, sampleRate / 125));
-        float[] out = new float[targetLength];
+        DspNodes.MasterSettings effectiveMaster = master == null ? DspNodes.MasterSettings.neutral() : master;
 
-        System.arraycopy(input, 0, out, 0, Math.min(window, targetLength));
-        int outPos = synthesisHop;
-        double expected = analysisHop;
-        while (outPos < targetLength) {
-            cancel.throwIfCancelled();
-            int predicted = (int)Math.round(expected);
-            int min = Math.max(0, predicted - search);
-            int max = Math.min(input.length - window, predicted + search);
-            if (max < min) break;
-            int source = bestOverlap(input, out, outPos, min, max, overlap);
-            int cross = Math.min(overlap, targetLength - outPos);
-            for (int i = 0; i < cross; i++) {
-                float mix = i / (float)Math.max(1, overlap - 1);
-                out[outPos + i] = out[outPos + i] * (1f - mix) + input[source + i] * mix;
+        if (!effectiveMaster.normalizePeak) {
+            return processToSink(source, params, effectiveMaster, dest::appendInterleavedFloats, progress, cancel);
+        }
+
+        // Two-pass streaming peak normalization using a bounded temporary PcmTrackStore:
+        // Pass 1 renders preset + pitch/speed + fades/gain to temp store (tracking global peak for free).
+        // Pass 2 streams temp store through LinearScaleNode + SoftClipNode into dest.
+        PcmTrackStore temp = PcmTrackStore.create(
+                dest.backingFile().getParentFile().getParentFile(),
+                dest.sampleRate(),
+                dest.channels());
+        try {
+            long rendered = processToSink(source, params,
+                    new DspNodes.MasterSettings(effectiveMaster.gainDb, effectiveMaster.fadeInSeconds,
+                            effectiveMaster.fadeOutSeconds, effectiveMaster.fadeCurve, false),
+                    temp::appendInterleavedFloats,
+                    progress == null ? null : (done, tot) -> progress.onProgress(done / 2, tot),
+                    cancel);
+
+            float peak = temp.globalPeak();
+            float scale = peak > 1e-5f ? (0.95f / peak) : 1f;
+            DspNodes.DspChain normChain = new DspNodes.DspChain()
+                    .add(new DspNodes.LinearScaleNode(scale))
+                    .add(new DspNodes.SoftClipNode());
+            normChain.configure(temp.sampleRate(), temp.channels());
+
+            float[] buf = new float[CHUNK_FRAMES * temp.channels()];
+            long pos = 0;
+            while (pos < rendered) {
+                if (cancel != null) cancel.throwIfCancelled();
+                int toRead = (int) Math.min(CHUNK_FRAMES, rendered - pos);
+                int read = temp.readFrames(pos, buf, toRead);
+                if (read <= 0) break;
+                normChain.process(buf, read, pos, rendered);
+                dest.appendInterleavedFloats(buf, read);
+                pos += read;
+                if (progress != null) progress.onProgress(rendered / 2 + pos / 2, rendered);
             }
-            int copyStart = cross;
-            int copy = Math.min(window - copyStart, targetLength - outPos - copyStart);
-            if (copy > 0) System.arraycopy(input, source + copyStart, out, outPos + copyStart, copy);
-            outPos += synthesisHop;
-            expected = source + analysisHop;
+            return pos;
+        } finally {
+            temp.close();
         }
-        if (outPos < targetLength - overlap) {
-            // Very short or extreme combinations use a deterministic tail rather than silent padding.
-            float[] fallback = resample(input, targetLength, cancel);
-            int from = Math.max(0, outPos);
-            System.arraycopy(fallback, from, out, from, targetLength - from);
-        }
-        return out;
     }
 
-    private static int bestOverlap(float[] input, float[] output, int outPos, int min, int max, int overlap) {
-        int best = min;
-        double bestScore = -Double.MAX_VALUE;
-        int candidateStep = Math.max(1, (max - min) / 80);
-        int sampleStep = Math.max(1, overlap / 96);
-        for (int candidate = min; candidate <= max; candidate += candidateStep) {
-            double dot = 0, a2 = 1e-12, b2 = 1e-12;
-            int count = Math.min(overlap, output.length - outPos);
-            for (int i = 0; i < count; i += sampleStep) {
-                float a = output[outPos + i];
-                float b = input[candidate + i];
-                dot += a * b;
-                a2 += a * a;
-                b2 += b * b;
+    private long processToSink(PcmFrameSource source, Params params, DspNodes.MasterSettings master,
+                               StreamingPitchSpeedProcessor.FrameSink sink,
+                               ProgressListener progress, Cancellation cancel) throws Exception {
+        int sampleRate = source.sampleRate();
+        int channels = source.channels();
+        if (sampleRate < 8000 || sampleRate > 48000) throw new IllegalArgumentException("仅支持 8–48 kHz 音频");
+
+        float presetPitch = presetPitchOffset(params.preset);
+        float totalSemitones = clamp(params.pitchSemitones + presetPitch, -16f, 16f);
+        long expectedOutFrames = Math.max(1L, Math.round(source.totalFrames() / (double) params.speed));
+
+        DspNodes.DspChain chain = buildDspChain(params.preset, master);
+        chain.configure(sampleRate, channels);
+
+        final long[] writtenFrames = { 0L };
+        StreamingPitchSpeedProcessor.FrameSink chainedSink = (interleaved, frames) -> {
+            chain.process(interleaved, frames, writtenFrames[0], expectedOutFrames);
+            sink.writeFrames(interleaved, frames);
+            writtenFrames[0] += frames;
+        };
+
+        return StreamingPitchSpeedProcessor.process(
+                source, totalSemitones, params.speed, chainedSink, progress, cancel);
+    }
+
+    public static DspNodes.DspChain buildDspChain(Preset preset, DspNodes.MasterSettings master) {
+        DspNodes.DspChain chain = new DspNodes.DspChain();
+        switch (preset) {
+            case CLEAR:
+                chain.add(new DspNodes.BiquadNode(DspNodes.BiquadNode.Type.HIGHPASS, 110f, 0.707f, 0f));
+                chain.add(new DspNodes.BiquadNode(DspNodes.BiquadNode.Type.PEAKING, 3200f, 1.1f, 4.0f));
+                chain.add(new DspNodes.BiquadNode(DspNodes.BiquadNode.Type.HIGHSHELF, 7500f, 0.707f, 2.0f));
+                break;
+            case DEEP:
+                chain.add(new DspNodes.BiquadNode(DspNodes.BiquadNode.Type.LOWSHELF, 190f, 0.707f, 4.5f));
+                chain.add(new DspNodes.BiquadNode(DspNodes.BiquadNode.Type.LOWPASS, 3200f, 0.707f, 0f));
+                break;
+            case ROBOT:
+                chain.add(new DspNodes.BiquadNode(DspNodes.BiquadNode.Type.BANDPASS, 1100f, 0.7f, 0f));
+                chain.add(new DspNodes.RingModNode(72.0, 0.85f));
+                chain.add(new DspNodes.BiquadNode(DspNodes.BiquadNode.Type.PEAKING, 2200f, 1.4f, 3.0f));
+                break;
+            case CHIPMUNK:
+                chain.add(new DspNodes.BiquadNode(DspNodes.BiquadNode.Type.HIGHPASS, 220f, 0.707f, 0f));
+                chain.add(new DspNodes.BiquadNode(DspNodes.BiquadNode.Type.HIGHSHELF, 2600f, 0.8f, 4.0f));
+                break;
+            case ECHO_REVERB:
+                chain.add(new DspNodes.DelayReverbNode(0.55f, 0.52f));
+                break;
+            case RADIO_TELEPHONE:
+                chain.add(new DspNodes.BiquadNode(DspNodes.BiquadNode.Type.HIGHPASS, 320f, 0.85f, 0f));
+                chain.add(new DspNodes.BiquadNode(DspNodes.BiquadNode.Type.LOWPASS, 3100f, 0.85f, 0f));
+                chain.add(new DspNodes.BiquadNode(DspNodes.BiquadNode.Type.PEAKING, 1450f, 1.5f, 5.0f));
+                chain.add(new DspNodes.DriveNode(2.2f));
+                break;
+            case CHORUS:
+                chain.add(new DspNodes.ChorusNode(1.35f, 16f, 4.5f, 0.58f));
+                break;
+            case ORIGINAL:
+            default:
+                break;
+        }
+        if (master != null) {
+            if (Math.abs(master.gainDb) > 1e-4f) {
+                chain.add(new DspNodes.GainNode(master.gainDb));
             }
-            double score = dot / Math.sqrt(a2 * b2);
-            if (score > bestScore) {
-                bestScore = score;
-                best = candidate;
+            if (master.fadeInSeconds > 0f || master.fadeOutSeconds > 0f) {
+                chain.add(new DspNodes.FadeNode(master.fadeInSeconds, master.fadeOutSeconds, master.fadeCurve));
             }
         }
-        return best;
+        chain.add(new DspNodes.SoftClipNode());
+        return chain;
     }
 
-    private static void clear(float[] data, Cancellation cancel) throws Exception {
-        float previousInput = 0f;
-        float previousOutput = 0f;
-        for (int i = 0; i < data.length; i++) {
-            if ((i & 8191) == 0) cancel.throwIfCancelled();
-            float input = data[i];
-            float high = input - previousInput + 0.94f * previousOutput;
-            previousInput = input;
-            previousOutput = high;
-            data[i] = input * 0.78f + high * 0.32f;
+    static float presetPitchOffset(Preset preset) {
+        switch (preset) {
+            case CLEAR: return 1.0f;
+            case DEEP: return -3.0f;
+            case CHIPMUNK: return 6.0f;
+            default: return 0.0f;
         }
     }
 
-    private static void warm(float[] data, int sampleRate, Cancellation cancel) throws Exception {
-        float cutoff = 2200f;
-        float alpha = (float)(1.0 - Math.exp(-2.0 * Math.PI * cutoff / sampleRate));
-        float low = 0f;
-        for (int i = 0; i < data.length; i++) {
-            if ((i & 8191) == 0) cancel.throwIfCancelled();
-            low += alpha * (data[i] - low);
-            data[i] = 0.25f * data[i] + 0.85f * low;
+    private static float clamp(float value, float min, float max) {
+        return Math.max(min, Math.min(max, value));
+    }
+
+    private static final class MemoryMonoSource implements PcmFrameSource {
+        private final float[] mono;
+        private final int sampleRate;
+
+        MemoryMonoSource(float[] mono, int sampleRate) {
+            this.mono = mono;
+            this.sampleRate = sampleRate;
+        }
+
+        @Override public int sampleRate() { return sampleRate; }
+        @Override public int channels() { return 1; }
+        @Override public long totalFrames() { return mono.length; }
+
+        @Override
+        public int readFrames(long startFrame, float[] interleavedOut, int frameCount) {
+            if (startFrame < 0 || startFrame >= mono.length || frameCount <= 0) return 0;
+            int toCopy = (int) Math.min(frameCount, mono.length - startFrame);
+            System.arraycopy(mono, (int) startFrame, interleavedOut, 0, toCopy);
+            return toCopy;
         }
     }
 
-    private static void robot(float[] data, int sampleRate, Cancellation cancel) throws Exception {
-        double phase = 0;
-        double step = 2.0 * Math.PI * 72.0 / sampleRate;
-        for (int i = 0; i < data.length; i++) {
-            if ((i & 8191) == 0) cancel.throwIfCancelled();
-            float dry = data[i];
-            data[i] = dry * (0.18f + 0.82f * (float)Math.sin(phase));
-            phase += step;
-            if (phase >= Math.PI * 2) phase -= Math.PI * 2;
+    private static final class GrowingFloatSink implements StreamingPitchSpeedProcessor.FrameSink {
+        private float[] data;
+        private int size;
+
+        GrowingFloatSink(int initialCapacity) {
+            this.data = new float[Math.max(256, initialCapacity)];
+        }
+
+        @Override
+        public void writeFrames(float[] interleaved, int frameCount) {
+            if (frameCount <= 0) return;
+            if (size + frameCount > data.length) {
+                data = Arrays.copyOf(data, Math.max(size + frameCount, data.length * 2));
+            }
+            System.arraycopy(interleaved, 0, data, size, frameCount);
+            size += frameCount;
+        }
+
+        float[] toArray() {
+            return Arrays.copyOf(data, size);
         }
     }
-
-    private static void sanitizeAndNormalize(float[] data, Cancellation cancel) throws Exception {
-        float peak = 0f;
-        for (int i = 0; i < data.length; i++) {
-            if ((i & 8191) == 0) cancel.throwIfCancelled();
-            if (!Float.isFinite(data[i])) data[i] = 0f;
-            peak = Math.max(peak, Math.abs(data[i]));
-        }
-        float gain = peak > 0.98f ? 0.98f / peak : 1f;
-        for (int i = 0; i < data.length; i++) data[i] = clamp(data[i] * gain, -1f, 1f);
-    }
-
-    private static int even(int value) { return value & ~1; }
-    private static int clamp(int value, int min, int max) { return Math.max(min, Math.min(max, value)); }
-    private static float clamp(float value, float min, float max) { return Math.max(min, Math.min(max, value)); }
 }

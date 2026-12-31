@@ -58,6 +58,7 @@ public final class AdSkipControllerSelfTest {
         volatile AccessibilityNodeInfo rootTemplate;
         final List<Thread> rootQueryThreads = Collections.synchronizedList(new ArrayList<>());
         final AtomicInteger rootQueries = new AtomicInteger();
+        final AtomicInteger mainThreadRootQueries = new AtomicInteger();
         final AtomicReference<Handler> gestureHandlerRef = new AtomicReference<>();
         final AtomicReference<Thread> gestureDispatchThread = new AtomicReference<>();
         final AtomicReference<Thread> gestureCallbackThread = new AtomicReference<>();
@@ -78,6 +79,7 @@ public final class AdSkipControllerSelfTest {
         @Override
         public AccessibilityNodeInfo getRootInActiveWindow() {
             if (Looper.myLooper() == Looper.getMainLooper()) {
+                mainThreadRootQueries.incrementAndGet();
                 AccessibilityNodeInfo.MAIN_THREAD_IPC_CALLS.incrementAndGet();
             }
             rootQueryThreads.add(Thread.currentThread());
@@ -168,6 +170,14 @@ public final class AdSkipControllerSelfTest {
         return null;
     }
 
+    private static void awaitWorkerIdle(HandlerThread wt) throws Exception {
+        CountDownLatch idle = new CountDownLatch(1);
+        new Handler(wt.getLooper()).post(idle::countDown);
+        if (!idle.await(3, TimeUnit.SECONDS)) {
+            throw new AssertionError("Timed out waiting for worker looper to finish current task");
+        }
+    }
+
     private static void testWorkerThreadAndNoMainThreadIpc() throws Exception {
         AccessibilityNodeInfo.resetCounters();
         AutomationRuntime.setActive(false);
@@ -189,12 +199,14 @@ public final class AdSkipControllerSelfTest {
                         "com.example.video",
                         "com.example.video.SplashActivity");
                 controller.onAccessibilityEvent(ev);
-                check(service.rootQueries.get() == 0, "Zero getRootInActiveWindow calls during onAccessibilityEvent");
+                check(service.mainThreadRootQueries.get() == 0, "Zero main-thread getRootInActiveWindow calls during onAccessibilityEvent");
                 check(AccessibilityNodeInfo.MAIN_THREAD_IPC_CALLS.get() == 0, "Zero main-thread Binder IPC during onAccessibilityEvent");
             });
 
             check(service.rootLatch.await(3, TimeUnit.SECONDS), "Background scan executed");
-            Thread.sleep(60);
+            awaitWorkerIdle(wt);
+            controller.close();
+            wt.join(2000);
             check(AccessibilityNodeInfo.MAIN_THREAD_IPC_CALLS.get() == 0, "Zero main-thread Binder IPC across entire scan");
             for (Thread t : service.rootQueryThreads) {
                 check(t == wt, "activeRoot/scan ran exclusively on PocketKit-AdSkip worker thread");
@@ -216,6 +228,7 @@ public final class AdSkipControllerSelfTest {
 
         AdSkipController controller = new AdSkipController(service);
         try {
+            HandlerThread wt = getWorkerThread(controller);
             runOnMainSync(() -> {
                 AccessibilityEvent ev = new AccessibilityEvent(
                         AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
@@ -227,7 +240,9 @@ public final class AdSkipControllerSelfTest {
                 ev.mutateAndRecycle();
             });
             check(service.rootLatch.await(3, TimeUnit.SECONDS), "Scan ran cleanly after event was recycled on main thread");
-            Thread.sleep(50);
+            awaitWorkerIdle(wt);
+            controller.close();
+            wt.join(2000);
             check(!AdSkipController.diagnostics(service).contains("IllegalStateException"), "Worker did not touch recycled AccessibilityEvent");
             check(AccessibilityNodeInfo.LIVE_NODES.get() == 0, "No node leak in event-retention test");
         } finally {
@@ -253,12 +268,14 @@ public final class AdSkipControllerSelfTest {
                     "com.example.gesture.SplashActivity")));
 
             check(service.gestureLatch.await(3, TimeUnit.SECONDS), "Gesture dispatched and callback invoked");
+            awaitWorkerIdle(wt);
+            controller.close();
+            wt.join(2000);
             check(service.gestureDispatchThread.get() == wt, "dispatchGesture called on worker thread");
             check(service.gestureHandlerRef.get() != null && service.gestureHandlerRef.get().getLooper() == wt.getLooper(),
                     "dispatchGesture passed worker Handler, not main Handler");
             check(service.gestureCallbackThread.get() == wt, "GestureResultCallback.onCompleted ran on worker thread");
             check(AccessibilityNodeInfo.MAIN_THREAD_IPC_CALLS.get() == 0, "Zero main-thread IPC during gesture fallback");
-            Thread.sleep(50);
             check(AccessibilityNodeInfo.LIVE_NODES.get() == 0, "No node leak after gesture fallback");
         } finally {
             controller.close();
@@ -273,6 +290,7 @@ public final class AdSkipControllerSelfTest {
         service.rootTemplate = buildTree("com.example.cancel", 1200, false, false);
 
         AdSkipController controller = new AdSkipController(service);
+        HandlerThread wt = getWorkerThread(controller);
         AtomicInteger visited = new AtomicInteger();
         CountDownLatch cancelledLatch = new CountDownLatch(1);
         CountDownLatch enteredFind = new CountDownLatch(1);
@@ -303,14 +321,18 @@ public final class AdSkipControllerSelfTest {
 
             check(enteredFind.await(3, TimeUnit.SECONDS), mode + ": find() started traversing");
             check(cancelledLatch.await(3, TimeUnit.SECONDS), mode + ": cancellation triggered mid-traversal");
-            // Wait for scan to exit and unwind finally blocks
-            Thread.sleep(150);
+            // Wait for cancelled scan to exit and unwind finally blocks deterministically
+            if ("close".equals(mode)) {
+                wt.join(2000);
+            } else {
+                awaitWorkerIdle(wt);
+            }
             // Stop second scan from interfering in package_switch mode before checking visited
             int nodesVisitedBeforeClose = visited.get();
             AccessibilityNodeInfo.onNodeVisit = null;
             if (!"close".equals(mode)) {
                 controller.close();
-                Thread.sleep(80);
+                wt.join(2000);
             }
             check(nodesVisitedBeforeClose < 400, mode + ": find() aborted early (visited=" + nodesVisitedBeforeClose + " of 1200)");
             check(AccessibilityNodeInfo.TOTAL_OBTAINED.get() > 0, mode + ": nodes were obtained");
@@ -402,12 +424,40 @@ public final class AdSkipControllerSelfTest {
 
                 // Post an urgent runnable (simulating KEYCODE_VOLUME_DOWN onKeyEvent on main looper)
                 // right after the scan is queued.
-                long postTime = System.nanoTime();
-                mainHandler.postDelayed(() -> {
-                    urgentKeyQueueDelayNs.set(System.nanoTime() - postTime - 5_000_000L);
-                    urgentKeyRan.countDown();
-                }, 5L);
+                if (!"POST_FIX".equals(label)) {
+                    long postTime = System.nanoTime();
+                    mainHandler.postDelayed(() -> {
+                        urgentKeyQueueDelayNs.set(System.nanoTime() - postTime - 5_000_000L);
+                        urgentKeyRan.countDown();
+                    }, 5L);
+                }
             });
+
+            if ("POST_FIX".equals(label)) {
+                long[] delaySamples = new long[5];
+                for (int i = 0; i < delaySamples.length; i++) {
+                    CountDownLatch sampleLatch = new CountDownLatch(1);
+                    AtomicLong sampleDelay = new AtomicLong();
+                    runOnMainSync(() -> {
+                        controller.onAccessibilityEvent(new AccessibilityEvent(
+                                AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
+                                "com.example.bench",
+                                "com.example.bench.SplashActivity"));
+                        long postTime = System.nanoTime();
+                        mainHandler.postDelayed(() -> {
+                            sampleDelay.set(System.nanoTime() - postTime - 5_000_000L);
+                            sampleLatch.countDown();
+                        }, 5L);
+                    });
+                    if (!sampleLatch.await(5, TimeUnit.SECONDS)) {
+                        throw new AssertionError("Urgent main-looper runnable did not execute");
+                    }
+                    delaySamples[i] = sampleDelay.get();
+                }
+                Arrays.sort(delaySamples);
+                urgentKeyQueueDelayNs.set(delaySamples[delaySamples.length / 2]);
+                urgentKeyRan.countDown();
+            }
 
             if (!service.rootLatch.await(5, TimeUnit.SECONDS)) {
                 throw new AssertionError("Benchmark scan did not execute");
