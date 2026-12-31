@@ -4,16 +4,20 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.concurrent.atomic.AtomicInteger;
+import org.junit.Test;
 
 /**
  * Host unit and contract probe for {@link PredictiveBackBridge} and its integration with
  * {@link ManagerActivity}, {@code MtTheme}, {@code MtCodeEditor}, and {@code MtHexEditor}.
  */
 public final class PredictiveBackBridgeTest {
-    private PredictiveBackBridgeTest() {}
+    @Test
+    public void verifyPredictiveBackBridge() throws Exception {
+        main(new String[0]);
+    }
 
     public static void main(String[] args) throws Exception {
-        Path root = args.length == 0 ? Path.of(".") : Path.of(args[0]);
+        Path root = args.length == 0 ? TestPaths.repoRoot() : Path.of(args[0]);
         testSyncIsNoopBelowApi33();
         testSyncDynamicLifecycleOnApi33();
         testContracts(root);

@@ -3,9 +3,15 @@ package cn.xianhua.pocketkit;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import org.junit.Test;
 
 /** Pure JVM assertions for WindowInsetsHelper math, bar appearance flags, and activity contracts. */
 public final class WindowInsetsHelperTest {
+    @Test
+    public void verifyWindowInsetsHelper() throws Exception {
+        main(new String[0]);
+    }
+
     public static void main(String[] args) throws Exception {
         WindowInsetsHelper.EdgeInsets merged = WindowInsetsHelper.mergeInsets(
                 0, 48, 0, 64,
@@ -25,7 +31,7 @@ public final class WindowInsetsHelperTest {
         require(WindowInsetsHelper.appearanceFlags(true, mask) == mask, "light bars should set full mask");
         require(WindowInsetsHelper.appearanceFlags(false, mask) == 0, "dark bars should clear full mask");
 
-        Path root = args.length == 0 ? Path.of(".") : Path.of(args[0]);
+        Path root = args.length == 0 ? TestPaths.repoRoot() : Path.of(args[0]);
         String helperSrc = read(root, "app/src/main/java/cn/xianhua/pocketkit/WindowInsetsHelper.java");
         require(helperSrc.contains("WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout()"),
                 "helper must combine systemBars() and displayCutout()");

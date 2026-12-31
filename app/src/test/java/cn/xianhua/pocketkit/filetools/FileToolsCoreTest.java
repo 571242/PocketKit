@@ -14,6 +14,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import org.junit.Test;
 
 /**
  * 重复查找与批量改名的宿主测试：真断言 + 真临时文件，不依赖 Android。
@@ -25,12 +26,37 @@ public final class FileToolsCoreTest {
 
     private static int checks;
 
+    @Test
+    public void verifyFileToolsCore() throws Exception {
+        Path work = Files.createTempDirectory("pocketkit-filetools-test");
+        try {
+            runChecks(work);
+        } finally {
+            deleteTree(work.toFile());
+        }
+    }
+
+    private static void deleteTree(File file) {
+        if (file == null || !file.exists()) return;
+        File[] children = file.listFiles();
+        if (children != null) {
+            for (File child : children) deleteTree(child);
+        }
+        file.delete();
+    }
+
     public static void main(String[] args) throws Exception {
+        Path work = args.length > 0 ? Path.of(args[0]) : Files.createTempDirectory("pocketkit-filetools-test");
+        Files.createDirectories(work);
+        runChecks(work);
+    }
+
+    private static void runChecks(Path work) throws Exception {
+        checks = 0;
         // 没有 -ea 时 assert 全部变成空操作，测试会假装通过。宁可在这里炸掉。
         if (!FileToolsCoreTest.class.desiredAssertionStatus()) {
             throw new IllegalStateException("必须以 -ea 运行本测试，否则断言不会生效");
         }
-        Path work = Path.of(args.length > 0 ? args[0] : ".scratch/file-tools-cleanup/work");
         Files.createDirectories(work);
 
         sizeBuckets();

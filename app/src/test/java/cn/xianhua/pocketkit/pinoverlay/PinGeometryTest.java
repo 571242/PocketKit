@@ -1,11 +1,19 @@
 package cn.xianhua.pocketkit.pinoverlay;
 
+import org.junit.Test;
+
 /**
  * Host-side checks for the pin geometry: no Android runtime, no device claims. Runs under a plain
  * JDK 17 with {@code java -ea} or without it, because every failure throws a real AssertionError.
  */
 public final class PinGeometryTest {
     private static int checks;
+
+    @Test
+    public void verifyPinGeometry() {
+        checks = 0;
+        main(new String[0]);
+    }
 
     public static void main(String[] args) {
         sampling();

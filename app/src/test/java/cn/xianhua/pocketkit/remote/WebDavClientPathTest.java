@@ -14,6 +14,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import org.junit.Test;
 
 /**
  * Pure Java 17 host-side self-test for {@link WebDavClient} path decoding, {@code rootPath}
@@ -23,7 +24,13 @@ public final class WebDavClientPathTest {
 
     private static int checks;
 
+    @Test
+    public void verifyWebDavClientPaths() throws Exception {
+        main(new String[0]);
+    }
+
     public static void main(String[] args) throws Exception {
+        checks = 0;
         testPathOfUrl();
         testPathOfSingleDecodeAndBoundedStripping();
         testNameOfRawSegmentSplitting();

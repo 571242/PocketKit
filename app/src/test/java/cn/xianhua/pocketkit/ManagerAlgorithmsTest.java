@@ -5,6 +5,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.util.*;
 import java.util.zip.*;
+import org.junit.Test;
 
 /** Executable host tests; intentionally no Android runtime or device claims. */
 public final class ManagerAlgorithmsTest {
@@ -13,7 +14,25 @@ public final class ManagerAlgorithmsTest {
     private static void check(boolean ok,String label){checks++;if(!ok)throw new AssertionError(label);}
     private static void rejects(Checked work,String label)throws Exception{try{work.run();throw new AssertionError(label);}catch(IOException expected){checks++;}}
     private static InputStream bytes(String s){return new ByteArrayInputStream(s.getBytes(StandardCharsets.UTF_8));}
-    public static void main(String[] args)throws Exception {
+
+    @Test
+    public void verifyManagerAlgorithms() throws Exception {
+        Path work = Files.createTempDirectory("pocketkit-manager-tests");
+        try {
+            runChecks(work);
+        } finally {
+            Files.deleteIfExists(work);
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
+        Path work = args.length == 0 ? Files.createTempDirectory("pocketkit-manager-tests") : Path.of(args[0]);
+        Files.createDirectories(work);
+        runChecks(work);
+    }
+
+    private static void runChecks(Path work) throws Exception {
+        checks = 0;
         for(String s:new String[]{"..",".","../x","a/b","a\\b","","\u0000"})rejects(()->ManagerAlgorithms.safeName(s),"bad name");
         check(ManagerAlgorithms.safeName("中文.txt").equals("中文.txt"),"Unicode names");
         check(ManagerAlgorithms.primaryDocumentRelativePath("primary:Download/report.pdf").equals("Download/report.pdf"),"primary document path");
@@ -37,7 +56,7 @@ public final class ManagerAlgorithmsTest {
         for(String[] pair:new String[][]{{"",""},{"a","b"},{"a\nb\nc","a\nc"},{"x\ny","z\nx\ny"},{"a\r\nb","a\nb"},{"a","a\n"}})roundtrip(pair[0],pair[1]);
         Random random=new Random(7);for(int t=0;t<120;t++){StringBuilder a=new StringBuilder(),b=new StringBuilder();for(int i=0;i<random.nextInt(30);i++)a.append(random.nextInt(5)).append('\n');for(int i=0;i<random.nextInt(30);i++)b.append(random.nextInt(5)).append('\n');roundtrip(a.toString(),b.toString());}
         rejects(()->ManagerAlgorithms.diff("x\n".repeat(1601),""),"diff line cap");
-        Path work=Path.of(args.length==0?".scratch/manager-tests":args[0]);Files.createDirectories(work);Path archive=work.resolve("fixture.zip");
+        Path archive=work.resolve("fixture.zip");
         try{
             try(ZipOutputStream zip=new ZipOutputStream(Files.newOutputStream(archive))){zip.putNextEntry(new ZipEntry("folder/test.txt"));zip.write("hello ZIP".getBytes(StandardCharsets.UTF_8));zip.closeEntry();}
             try(InputStream in=ManagerAlgorithms.zipInput(archive.toFile(),"folder/test.txt",100)){check(ManagerAlgorithms.utf8(in).equals("hello ZIP"),"real zip stream and CRC");}
