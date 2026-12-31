@@ -267,13 +267,6 @@ public final class ReaderActivity extends BaseToolActivity {
             if (first) where.setText("还没有打开文档 · 用下方「选文件」选择");
             return;
         }
-        if ((intent.getFlags() & Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0) {
-            try {
-                getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            } catch (SecurityException temporaryGrantOnly) {
-                // A one-shot grant is enough: the bytes are read once and the model is kept in memory.
-            }
-        }
         open(uri, displayName(uri));
     }
 
@@ -282,7 +275,7 @@ public final class ReaderActivity extends BaseToolActivity {
                 .addCategory(Intent.CATEGORY_OPENABLE)
                 .setType("*/*")
                 .putExtra(Intent.EXTRA_MIME_TYPES, DocumentFormat.pickerMimeTypes())
-                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         try {
             startActivityForResult(intent, PICK);
         } catch (RuntimeException noPicker) {
@@ -293,11 +286,6 @@ public final class ReaderActivity extends BaseToolActivity {
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
         if (request != PICK || result != RESULT_OK || data == null || data.getData() == null) return;
-        try {
-            getContentResolver().takePersistableUriPermission(data.getData(), Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        } catch (SecurityException temporaryGrantOnly) {
-            // Read once below; nothing keeps the grant alive afterwards.
-        }
         open(data.getData(), displayName(data.getData()));
     }
 

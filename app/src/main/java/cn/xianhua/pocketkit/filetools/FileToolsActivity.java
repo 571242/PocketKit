@@ -39,6 +39,7 @@ public class FileToolsActivity extends BaseToolActivity implements Host {
 
     private static final int REQUEST_OPEN_MULTI = 4301;
     private static final int REQUEST_TREE = 4302;
+    private static final String STATE_LAST_TREE = "last_picked_tree";
 
     private DuplicatePanel duplicate;
     private RenamePanel rename;
@@ -48,6 +49,7 @@ public class FileToolsActivity extends BaseToolActivity implements Host {
 
     private Host.UriListCallback pendingMulti;
     private Host.UriCallback pendingTree;
+    private Uri lastPickedTree;
     private Runnable canceller;
     private android.widget.Button cancelButton;
 
@@ -63,6 +65,12 @@ public class FileToolsActivity extends BaseToolActivity implements Host {
         }
         super.onCreate(state);
         retained = getLastNonConfigurationInstance();
+        if (state != null) {
+            String savedTree = state.getString(STATE_LAST_TREE);
+            if (savedTree != null && !savedTree.isEmpty()) {
+                lastPickedTree = Uri.parse(savedTree);
+            }
+        }
         String id = toolId == null ? "" : toolId;
         if (!supports(id)) {
             note("这个工具暂时不可用。");
@@ -361,6 +369,16 @@ public class FileToolsActivity extends BaseToolActivity implements Host {
      * 但要说清楚下次得重选，而不是静默变成"扫不到东西"。
      */
     private void persist(Uri tree, int flags) {
+        Uri previous = lastPickedTree;
+        if (previous != null && !previous.equals(tree)) {
+            try {
+                getContentResolver().releasePersistableUriPermission(previous,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+            } catch (SecurityException | IllegalArgumentException ignored) {
+                // Prior grant may already be transient or released.
+            }
+        }
+        lastPickedTree = tree;
         int read = Intent.FLAG_GRANT_READ_URI_PERMISSION;
         int write = Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
         int take = 0;
@@ -378,6 +396,13 @@ public class FileToolsActivity extends BaseToolActivity implements Host {
             getContentResolver().takePersistableUriPermission(tree, take);
         } catch (SecurityException error) {
             note("这个位置无法长期记住授权，重启后需要重新选择。");
+        }
+    }
+
+    @Override protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        if (lastPickedTree != null) {
+            state.putString(STATE_LAST_TREE, lastPickedTree.toString());
         }
     }
 

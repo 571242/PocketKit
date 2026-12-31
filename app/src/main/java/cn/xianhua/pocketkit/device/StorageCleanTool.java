@@ -251,20 +251,17 @@ public final class StorageCleanTool {
             pick.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
             ui.requestActivityResult(pick, (code, data) -> {
                 if (code != android.app.Activity.RESULT_OK || data == null || data.getData() == null) return;
-                selected[0] = data.getData();
-                int flags = data.getFlags() & (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
-                try {
-                    if ((flags & Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0) {
-                        ui.activity().getContentResolver().takePersistableUriPermission(selected[0],
-                            (flags & Intent.FLAG_GRANT_WRITE_URI_PERMISSION) != 0
-                                ? Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                                : Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                    } else if ((flags & Intent.FLAG_GRANT_WRITE_URI_PERMISSION) != 0) {
-                        ui.activity().getContentResolver().takePersistableUriPermission(selected[0], Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                Uri next = data.getData();
+                Uri previous = selected[0];
+                if (previous != null && !previous.equals(next)) {
+                    try {
+                        ui.activity().getContentResolver().releasePersistableUriPermission(previous,
+                                Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                    } catch (SecurityException | IllegalArgumentException ignored) {
+                        // Prior grant may already be transient or released.
                     }
-                } catch (SecurityException ex) {
-                    status.setText("本次授权可用，下次可能需要重新选择文件夹。");
                 }
+                selected[0] = next;
                 scanFolder(ui, id, selected[0], session, preview, status, defaultCheck, renderList);
             });
         });
