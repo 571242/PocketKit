@@ -36,6 +36,7 @@ import net.lingala.zip4j.model.enums.AesVersion;
 import net.lingala.zip4j.model.enums.CompressionLevel;
 import net.lingala.zip4j.model.enums.CompressionMethod;
 import net.lingala.zip4j.model.enums.EncryptionMethod;
+import org.junit.Test;
 
 /**
  * 持久化 SQLite 归档目录索引（{@link ArchiveIndexStore} + {@link ArchiveVfs}）纯 JVM 回归测试与性能基准。
@@ -57,8 +58,27 @@ public final class ArchiveIndexStoreTest {
     private static final List<String> failures = new ArrayList<>();
     private static File root;
 
+    @Test
+    public void verifyPersistentSqliteArchiveIndex() throws Exception {
+        File work = Files.createTempDirectory("pocketkit-archive-index-test").toFile();
+        try {
+            runChecks(work);
+        } finally {
+            deleteTree(work);
+        }
+    }
+
     public static void main(String[] args) throws Exception {
-        root = new File(args.length > 0 ? args[0] : ".scratch/archive-index-test");
+        File work = args.length > 0
+                ? new File(args[0])
+                : Files.createTempDirectory("pocketkit-archive-index-test").toFile();
+        runChecks(work);
+    }
+
+    private static void runChecks(File work) throws Exception {
+        checks = 0;
+        failures.clear();
+        root = work;
         deleteTree(root);
         if (!root.mkdirs() && !root.isDirectory()) {
             throw new IOException("无法创建测试目录：" + root);
@@ -78,9 +98,7 @@ public final class ArchiveIndexStoreTest {
         }
 
         if (!failures.isEmpty()) {
-            System.out.println("FAILED " + failures.size() + " / " + checks);
-            for (String f : failures) System.out.println("  - " + f);
-            System.exit(1);
+            throw new AssertionError("ArchiveIndexStoreTest failed (" + failures.size() + " / " + checks + "): " + failures);
         }
         System.out.println("ArchiveIndexStoreTest OK: " + checks + " checks");
     }
@@ -1013,15 +1031,43 @@ public final class ArchiveIndexStoreTest {
             this.dbFile = dbFile;
         }
 
+        private static volatile String resolvedPythonExecutable;
+
+        private static String resolvePythonExecutable() throws IOException {
+            String cached = resolvedPythonExecutable;
+            if (cached != null) return cached;
+            String osName = System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT);
+            String[] candidates = osName.contains("win")
+                    ? new String[]{"python", "python3"}
+                    : new String[]{"python3", "python"};
+            for (String candidate : candidates) {
+                try {
+                    Process p = new ProcessBuilder(candidate, "-c", "import sqlite3; print('ok')")
+                            .redirectErrorStream(true)
+                            .start();
+                    boolean finished = p.waitFor(5, java.util.concurrent.TimeUnit.SECONDS);
+                    if (finished && p.exitValue() == 0) {
+                        resolvedPythonExecutable = candidate;
+                        return candidate;
+                    }
+                    p.destroyForcibly();
+                } catch (Exception ignored) {
+                }
+            }
+            throw new IOException("Could not locate a working python3/python executable with sqlite3");
+        }
+
         private synchronized void ensureStarted() throws IOException {
             if (proc != null && proc.isAlive()) return;
             ProcessBuilder pb = new ProcessBuilder(
-                    "python3", "-c", PY_WORKER,
+                    resolvePythonExecutable(), "-c", PY_WORKER,
                     dbFile.getAbsolutePath(),
                     ArchiveIndexStore.SQL_CREATE_ARCHIVES,
                     ArchiveIndexStore.SQL_CREATE_ENTRIES,
                     ArchiveIndexStore.SQL_CREATE_ENTRIES_INDEX,
                     ArchiveIndexStore.SQL_CREATE_ARCHIVES_LRU_INDEX);
+            pb.environment().put("PYTHONUTF8", "1");
+            pb.environment().put("PYTHONIOENCODING", "utf-8");
             pb.redirectErrorStream(true);
             proc = pb.start();
             out = new BufferedWriter(new OutputStreamWriter(proc.getOutputStream(), StandardCharsets.UTF_8));
@@ -1143,6 +1189,11 @@ public final class ArchiveIndexStoreTest {
                 } catch (Exception ignored) {
                 } finally {
                     proc.destroyForcibly();
+                    try {
+                        proc.waitFor(2, java.util.concurrent.TimeUnit.SECONDS);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
                     proc = null;
                     out = null;
                     in = null;
