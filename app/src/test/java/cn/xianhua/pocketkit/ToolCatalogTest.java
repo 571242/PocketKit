@@ -113,11 +113,11 @@ public final class ToolCatalogTest {
             require(found.contains(archivedId), "archived id absent from selected-tools.json: " + archivedId);
             require(!ToolCatalog.isAlias(archivedId), "archived id must not collide with alias: " + archivedId);
         }
-        require(found.size() == 116, "catalog did not load expected 116 tools, got " + found.size());
-        require(aliases == 55, "expected 3 legacy aliases + 52 consolidated tools = 55 aliases, got " + aliases);
+        require(found.size() == 117, "catalog did not load expected 117 tools, got " + found.size());
+        require(aliases == 56, "expected 3 legacy aliases + 53 consolidated tools = 56 aliases, got " + aliases);
         require(archived == 0, "expected 0 archived tools in unified catalog, got " + archived);
-        require(hidden == aliases && hidden == 55,
-                "expected only 55 aliases hidden in unified catalog, got " + hidden);
+        require(hidden == aliases && hidden == 56,
+                "expected only 56 aliases hidden in unified catalog, got " + hidden);
         require(found.size() - hidden == 61, "expected 61 visible tools in unified catalog, got " + (found.size() - hidden));
         require(searchCanonicalFalse.size() == 61 && searchCanonicalTrue.size() == 61,
                 "expected 61 unique searchable tools regardless of Labs toggle");
@@ -164,6 +164,7 @@ public final class ToolCatalogTest {
         require(ToolCatalog.canonicalId("104").equals("094") && ToolCatalog.canonicalId("L02").equals("L01"), "dict and mock location aliases");
         require(ToolCatalog.canonicalId("071").equals("C01") && ToolCatalog.canonicalId("081").equals("N01"), "automation and LAN transfer aliases");
         require(ToolCatalog.canonicalId("073").equals("D04") && ToolCatalog.canonicalId("077").equals("D04"), "hardware test aliases");
+        require(ToolCatalog.canonicalId("072").equals("067") && ToolCatalog.resolveLaunchToolId("072").equals("072"), "ruler workbench alias");
         require(ToolCatalog.resolveLaunchToolId("A02").equals("A02") && ToolCatalog.resolveLaunchToolId("074").equals("074")
                 && ToolCatalog.resolveLaunchToolId("023").equals("011") && ToolCatalog.resolveLaunchToolId("015").equals("I03"), "legacy deep-link resolution");
         require(ToolCatalog.tabKeyFor("048").equals("V01") && ToolCatalog.tabKeyFor("023").equals("011")
@@ -183,6 +184,7 @@ public final class ToolCatalogTest {
         require(ToolCatalog.keywords("076").contains("安装包清理") && ToolCatalog.keywords("076").contains("重复文件"), "merged child titles searchable on 076");
         require(ToolCatalog.keywords("064").contains("番茄时钟"), "merged child title searchable on 064");
         require(ToolCatalog.keywords("094").contains("近反义词"), "merged child title searchable on 094");
+        require(ToolCatalog.keywords("067").contains("尺子"), "merged ruler title searchable on 067");
         require(ToolCatalog.CATEGORIES.size() == 9, "expected 9 balanced categories");
         require(ToolCatalog.category("071", "").equals("设备与系统"), "ticket helper purpose");
         require(ToolCatalog.category("C01", "").equals("设备与系统"), "autoclicker demoted to device & system");

@@ -205,11 +205,11 @@ public final class GitHubVaultSyncTransport implements VaultSyncTransport {
         return sb.toString();
     }
 
-    private static String encodeSegment(String value) {
+    static String encodeSegment(String value) {
         try {
             return URLEncoder.encode(value, StandardCharsets.UTF_8.name()).replace("+", "%20");
         } catch (UnsupportedEncodingException ex) {
-            throw new AssertionError(ex);
+            throw new AssertionError("UTF-8 must be supported", ex);
         }
     }
 
