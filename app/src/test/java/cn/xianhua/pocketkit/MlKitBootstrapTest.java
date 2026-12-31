@@ -2,9 +2,15 @@ package cn.xianhua.pocketkit;
 
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicInteger;
+import org.junit.Test;
 
 /** Narrow contract test for lazy, repeat-safe, concurrent ML Kit initialization. */
 public final class MlKitBootstrapTest {
+    @Test
+    public void verifyLazyConcurrentInitialization() throws Exception {
+        main(new String[0]);
+    }
+
     public static void main(String[] args) throws Exception {
         MlKitBootstrap.Once failed = new MlKitBootstrap.Once();
         AtomicInteger retries = new AtomicInteger();

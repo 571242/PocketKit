@@ -1,5 +1,7 @@
 package cn.xianhua.pocketkit.timer;
 
+import org.junit.Test;
+
 /**
  * TimerState 的纯 JVM 断言检查；无 Android 运行时、无设备依赖。
  *
@@ -19,6 +21,12 @@ public final class TimerStateTest {
         if (!ok) {
             throw new AssertionError(label);
         }
+    }
+
+    @Test
+    public void verifyTimerState() {
+        checks = 0;
+        main(new String[0]);
     }
 
     public static void main(String[] args) {

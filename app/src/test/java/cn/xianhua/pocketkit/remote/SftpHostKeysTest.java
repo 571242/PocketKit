@@ -8,9 +8,17 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Base64;
+import org.junit.Test;
 
 public final class SftpHostKeysTest {
     private static int checks;
+
+    @Test
+    public void verifySftpHostKeys() throws Exception {
+        checks = 0;
+        main(new String[0]);
+    }
+
     public static void main(String[] args) throws Exception {
         byte[] first = key((byte) 3), other = key((byte) 4);
         SftpHostKeys unknown = new SftpHostKeys("nas.example", 22, "");

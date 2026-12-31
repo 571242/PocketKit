@@ -1,13 +1,14 @@
 package cn.xianhua.pocketkit.reader;
 
+import cn.xianhua.pocketkit.TestPaths;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import org.junit.Test;
 
 /**
  * Real-host checks for the reader: every format that needs no Android framework is opened from
@@ -24,8 +25,17 @@ public final class ReaderParsingTest {
         if (!ok) throw new AssertionError(label);
     }
 
+    @Test
+    public void verifyReaderParsing() throws Exception {
+        runChecks(TestPaths.repoRoot());
+    }
+
     public static void main(String[] args) throws Exception {
-        Path root = args.length == 0 ? Path.of(".") : Path.of(args[0]);
+        runChecks(args.length == 0 ? TestPaths.repoRoot() : Path.of(args[0]));
+    }
+
+    private static void runChecks(Path root) throws Exception {
+        checks = 0;
         markdown();
         plainText();
         offlineHtml();
@@ -241,7 +251,7 @@ public final class ReaderParsingTest {
     // ------------------------------------------------------------------ viewer template
 
     private static void viewerTemplate(Path root) throws Exception {
-        String template = new String(Files.readAllBytes(root.resolve("app/src/main/assets/reader/reader.html")), StandardCharsets.UTF_8);
+        String template = TestPaths.readUtf8(root.resolve("app/src/main/assets/reader/reader.html"));
         check(template.contains("Content-Security-Policy"), "template declares a CSP");
         check(template.contains("script-src 'none'"), "template forbids scripts");
         check(template.contains("connect-src 'none'"), "template forbids network access");
@@ -283,6 +293,4 @@ public final class ReaderParsingTest {
         int at = page.indexOf("{{");
         return at < 0 ? "" : page.substring(at, Math.min(page.length(), at + 12));
     }
-
-    private ReaderParsingTest() { }
 }

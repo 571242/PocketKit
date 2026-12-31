@@ -1,17 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
-PROJ=$(cd "$(dirname "$0")/../.." && pwd)
+source "$(cd "$(dirname "$0")/.." && pwd)/selftest-env.sh"
+
 OUT="$PROJ/.scratch/manager-permission-selftest/classes"
-JDK=${JDK:-/f/mlbuild/tools/jdk-17.0.20.1+1}
-GRADLE=${GRADLE:-/f/mlbuild/tools/gradle-8.14.3/bin/gradle}
+GRADLE="${GRADLE:-$PROJ/gradlew}"
 mkdir -p "$OUT"
 rm -rf "$OUT"/*
-"$JDK/bin/javac.exe" -encoding UTF-8 -source 17 -target 17 -d "$OUT" \
-  "$PROJ/app/src/main/java/cn/xianhua/pocketkit/ManagerAlgorithms.java" \
-  "$PROJ/tools/manager-permission-selftest/ManagerPermissionSelfTest.java"
-CP=$(cygpath -w "$OUT" 2>/dev/null || echo "$OUT")
-ROOT=$(cygpath -w "$PROJ" 2>/dev/null || echo "$PROJ")
-"$JDK/bin/java.exe" -Dfile.encoding=UTF-8 -cp "$CP" cn.xianhua.pocketkit.ManagerPermissionSelfTest "$ROOT"
+"$JAVAC" -encoding UTF-8 -source 17 -target 17 -d "$(win_path "$OUT")" \
+  "$(win_path "$PROJ/app/src/main/java/cn/xianhua/pocketkit/ManagerAlgorithms.java")" \
+  "$(win_path "$PROJ/tools/manager-permission-selftest/ManagerPermissionSelfTest.java")"
+"$JAVA" -Dfile.encoding=UTF-8 -cp "$(win_path "$OUT")" cn.xianhua.pocketkit.ManagerPermissionSelfTest "$(win_path "$PROJ")"
 
 if [[ ${1:-} != --android ]]; then
   echo 'Android instrumentation not run; pass --android with one adb device connected.'

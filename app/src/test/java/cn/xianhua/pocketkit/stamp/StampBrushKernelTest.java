@@ -1,6 +1,7 @@
 package cn.xianhua.pocketkit.stamp;
 
 import java.util.Arrays;
+import org.junit.Test;
 
 /**
  * Standalone JVM self-check and micro-benchmark for {@link StampBrushKernel}.
@@ -10,6 +11,11 @@ import java.util.Arrays;
  * fallback, then benchmarks a 1400x1400 drag with {@code r = 154} across 11 steps.
  */
 public final class StampBrushKernelTest {
+    @Test
+    public void verifyStampBrushKernel() {
+        main(new String[0]);
+    }
+
     public static void main(String[] args) {
         testEraseAndRestoreParity();
         testEdgeClippingParity();

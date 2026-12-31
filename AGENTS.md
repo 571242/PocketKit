@@ -29,15 +29,31 @@ Read [POCKETKIT_UPDATE_ARCHIVE.md](POCKETKIT_UPDATE_ARCHIVE.md) before making no
 # 1. Fetch prebuilt libbox-1.14.3.aar (uses existing local file if present)
 python3 tools/fetch-libbox.py
 
-# 2. Build debug APK (most files in app/src/test are standalone JDK main() harnesses, not JUnit)
+# 2. Build debug APK and run JUnit 4 unit tests
 mkdir -p .scratch
-./gradlew --console=plain :app:resolveToolDependencies :app:assembleDebug
+./gradlew --console=plain :app:resolveToolDependencies :app:assembleDebug :app:testDebugUnitTest
 
-# 3. Run regression self-tests
+# 3. Run portable host self-tests (deterministic offline suites; pass --live-network or RUN_LIVE_NETWORK=1 to device-selftest for live HTTP checks)
 python3 tools/startup-selftest/run.py
 python3 tools/startup-selftest/insets_order.py
-pwsh -File tools/proxy-selftest/run.ps1
-pwsh -File tools/proxy-bypass-selftest/run.ps1
+python3 tools/release-verify-selftest.py
+python3 tools/release-coverage-selftest.py
+python3 tools/verify-proxy-apk-selftest.py
+python3 tools/browser-selftest/run.py
+node tools/browser-selftest/privacy.test.cjs
+bash tools/adskip-selftest/run.sh
+bash tools/audit-fixes-selftest/run.sh
+bash tools/automation-selftest/run.sh
+bash tools/automation-vision-selftest/run.sh
+bash tools/device-selftest/run.sh
+bash tools/device-selftest/lexicon-test.sh
+bash tools/manager-permission-selftest/run.sh
+bash tools/overlay-selftest/run.sh
+bash tools/selftest/run.sh
+bash tools/stamp-selftest/run.sh
+bash tools/voice-selftest/run.sh
+bash tools/proxy-selftest/run.sh
+bash tools/proxy-bypass-selftest/run.sh
 
 # 4. Run APK release gates
 python3 tools/release-coverage.py \

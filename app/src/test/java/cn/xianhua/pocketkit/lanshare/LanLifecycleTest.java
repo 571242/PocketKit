@@ -6,6 +6,8 @@ import java.io.InputStream;
 import java.net.ConnectException;
 import java.net.InetAddress;
 import java.net.Socket;
+import java.nio.file.Files;
+import org.junit.Test;
 
 /**
  * 验证「闲置超时释放 Socket」这条承诺真的成立，而不只是写在文档里。
@@ -19,8 +21,24 @@ public final class LanLifecycleTest {
     private static int checks;
     private static final java.util.List<String> failures = new java.util.ArrayList<>();
 
+    @Test
+    public void verifyLanLifecycle() throws Exception {
+        File work = Files.createTempDirectory("pocketkit-lanshare-lifecycle").toFile();
+        try {
+            runChecks(work);
+        } finally {
+            deleteTree(work);
+        }
+    }
+
     public static void main(String[] args) throws Exception {
-        File root = new File(args.length > 0 ? args[0] : "lanshare-lifecycle");
+        File root = args.length > 0 ? new File(args[0]) : Files.createTempDirectory("pocketkit-lanshare-lifecycle").toFile();
+        runChecks(root);
+    }
+
+    private static void runChecks(File root) throws Exception {
+        checks = 0;
+        failures.clear();
         deleteTree(root);
         if (!root.mkdirs() && !root.isDirectory()) {
             throw new IOException("测试目录建不出来：" + root);
@@ -78,7 +96,7 @@ public final class LanLifecycleTest {
             System.out.println("  - " + failure);
         }
         if (!failures.isEmpty()) {
-            System.exit(1);
+            throw new AssertionError("LanLifecycleTest failed (" + failures.size() + " / " + checks + "): " + failures);
         }
     }
 

@@ -1,12 +1,11 @@
 package cn.xianhua.pocketkit;
 
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import org.json.JSONArray;
+import org.junit.Test;
 
 /**
  * Pure JVM benchmark and regression suite for PocketKit home screen search indexing,
@@ -50,16 +49,21 @@ public final class HomeSearchPerformanceTest {
         }
     }
 
+    @Test
+    public void verifyHomeSearchPerformance() throws Exception {
+        main(new String[0]);
+    }
+
     public static void main(String[] args) throws Exception {
-        Path root = args.length == 0 ? Path.of(".") : Path.of(args[0]);
+        Path root = args.length == 0 ? TestPaths.repoRoot() : Path.of(args[0]);
         List<ToolRegistry.Entry> entries = loadEntries(root);
-        require(entries.size() == 119, "Expected 119 catalog tools, got " + entries.size());
+        require(entries.size() == 120, "Expected 120 catalog tools, got " + entries.size());
 
         List<ToolRegistry.Entry> visible = new ArrayList<>();
         for (ToolRegistry.Entry e : entries) {
             if (ToolCatalog.visible(e.id)) visible.add(e);
         }
-        require(visible.size() == 117, "Expected 117 visible tools, got " + visible.size());
+        require(visible.size() == 118, "Expected 118 visible tools, got " + visible.size());
 
         verifySearchEquivalence(visible);
         benchmarkSearch(visible);
@@ -71,7 +75,7 @@ public final class HomeSearchPerformanceTest {
     }
 
     private static List<ToolRegistry.Entry> loadEntries(Path root) throws Exception {
-        String json = new String(Files.readAllBytes(root.resolve("app/src/main/assets/selected-tools.json")), StandardCharsets.UTF_8);
+        String json = TestPaths.readUtf8(root.resolve("app/src/main/assets/selected-tools.json"));
         JSONArray array = new JSONArray(json);
         List<ToolRegistry.Entry> entries = new ArrayList<>(array.length());
         for (int i = 0; i < array.length(); i++) {
@@ -219,7 +223,7 @@ public final class HomeSearchPerformanceTest {
 
     private static void verifyPoolReuse(List<ToolRegistry.Entry> entries) {
         ReusablePool<StringBuilder> cardPool = new ReusablePool<>(StringBuilder::new);
-        // Warm-up render with full catalog (117 visible tools).
+        // Warm-up render with full catalog (118 visible tools).
         cardPool.beginFrame();
         for (ToolRegistry.Entry e : entries) {
             StringBuilder holder = cardPool.acquire();
@@ -249,7 +253,7 @@ public final class HomeSearchPerformanceTest {
     }
 
     private static void verifyMainActivityContracts(Path root) throws Exception {
-        String main = new String(Files.readAllBytes(root.resolve("app/src/main/java/cn/xianhua/pocketkit/MainActivity.java")), StandardCharsets.UTF_8);
+        String main = TestPaths.readUtf8(root.resolve("app/src/main/java/cn/xianhua/pocketkit/MainActivity.java"));
         require(!main.contains("filters.removeAllViews()"), "MainActivity must not call filters.removeAllViews()");
         require(!main.contains("results.removeAllViews()"), "MainActivity must not call results.removeAllViews()");
         require(main.contains("e.searchText.contains(query)"), "MainActivity must filter using precomputed e.searchText");
@@ -260,7 +264,7 @@ public final class HomeSearchPerformanceTest {
         require(main.contains("ReusablePool<RowHolder>"), "MainActivity must pool RowHolder views");
         require(main.contains("holder.icon.setIcon("), "MainActivity must rebind ToolIconView via setIcon()");
 
-        String icon = new String(Files.readAllBytes(root.resolve("app/src/main/java/cn/xianhua/pocketkit/ToolIconView.java")), StandardCharsets.UTF_8);
+        String icon = TestPaths.readUtf8(root.resolve("app/src/main/java/cn/xianhua/pocketkit/ToolIconView.java"));
         require(icon.contains("public void setIcon(String kind, int color)"), "ToolIconView must expose setIcon(String kind, int color)");
     }
 

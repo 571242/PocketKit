@@ -5,6 +5,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import org.junit.Test;
 
 /**
  * Host-side checks for the remote browser. No Android, no network, no server: every assertion is
@@ -16,8 +17,18 @@ public final class RemotePanelContractTest {
     private static int checks;
     private static final StringBuilder failures = new StringBuilder();
 
+    @Test
+    public void verifyRemotePanelContract() throws Exception {
+        verify(TestPaths.repoRoot());
+    }
+
     public static void main(String[] args) throws Exception {
-        Path root = Paths.get(args.length > 0 ? args[0] : ".");
+        verify(args.length > 0 ? Paths.get(args[0]) : TestPaths.repoRoot());
+    }
+
+    private static void verify(Path root) throws Exception {
+        checks = 0;
+        failures.setLength(0);
         Path remote = root.resolve("app/src/main/java/cn/xianhua/pocketkit/remote");
         String remoteClient = read(remote.resolve("RemoteClient.java"));
         String panel = read(remote.resolve("RemotePanel.java"));
@@ -146,8 +157,7 @@ public final class RemotePanelContractTest {
 
         System.out.println(checks + " checks, " + (failures.length() == 0 ? "all passed" : "FAILURES"));
         if (failures.length() > 0) {
-            System.out.println(failures);
-            System.exit(1);
+            throw new AssertionError("RemotePanelContractTest failures:\n" + failures);
         }
     }
 
