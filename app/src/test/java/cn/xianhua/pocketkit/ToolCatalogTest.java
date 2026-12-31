@@ -25,6 +25,9 @@ public final class ToolCatalogTest {
         JSONArray array = new JSONArray(json);
         Set<String> found = new HashSet<>();
         int hidden = 0;
+        int aliases = 0;
+        int archived = 0;
+        int standaloneArchived = 0;
         for (int i = 0; i < array.length(); i++) {
             JSONObject obj = array.getJSONObject(i);
             String id = obj.getString("id");
@@ -37,13 +40,23 @@ public final class ToolCatalogTest {
             require(activeCategory.equals(rawCategory),
                     "stale raw category in selected-tools.json for " + id + ": expected " + activeCategory + ", got " + rawCategory);
 
+            if (ToolCatalog.isAlias(id)) aliases++;
+            if (ToolCatalog.archived(id)) {
+                archived++;
+                if (!ToolCatalog.isAlias(id)) standaloneArchived++;
+            }
+
             ToolRegistry.Entry entry = new ToolRegistry.Entry(obj);
             if (!ToolCatalog.visible(id)) {
                 hidden++;
-                String canonical = ToolCatalog.canonicalId(id);
-                require(!canonical.equals(id), "hidden tool must redirect to canonical id: " + id);
-                require(!ToolCatalog.keywords(canonical).trim().isEmpty(),
-                        "canonical target missing keywords for hidden alias " + id + " -> " + canonical);
+                if (ToolCatalog.isAlias(id)) {
+                    String canonical = ToolCatalog.canonicalId(id);
+                    require(!canonical.equals(id), "hidden alias must redirect to canonical id: " + id);
+                    require(!ToolCatalog.keywords(canonical).trim().isEmpty(),
+                            "canonical target missing keywords for hidden alias " + id + " -> " + canonical);
+                } else {
+                    require(ToolCatalog.archived(id), "non-alias hidden tool must be archived: " + id);
+                }
             } else {
                 require(ToolDescriptions.has(id), "missing description in ToolDescriptions.COPY for visible tool: " + id);
                 String desc = ToolDescriptions.get(entry).trim();
@@ -60,9 +73,23 @@ public final class ToolCatalogTest {
         for (String removedId : Arrays.asList("009", "093", "098", "099", "110", "112")) {
             require(!ToolDescriptions.has(removedId), "removed tool id must not remain in ToolDescriptions.COPY: " + removedId);
         }
-        require(found.size() == 124, "catalog did not load expected 124 tools, got " + found.size());
-        require(hidden == 56, "expected 3 legacy aliases + 53 consolidated tools = 56 hidden, got " + hidden);
-        require(found.size() - hidden == 68, "expected 68 visible tools after 53-entry consolidation (+K01)");
+        for (String retiredId : RemovedToolNotice.allIds()) {
+            require(!found.contains(retiredId), "retired tool still in selected-tools.json: " + retiredId);
+            require(!ToolDescriptions.has(retiredId), "retired tool id must not remain in ToolDescriptions.COPY: " + retiredId);
+            RemovedToolNotice.Entry notice = RemovedToolNotice.get(retiredId);
+            require(notice != null && !notice.dialogMessage().isEmpty(), "missing migration notice for " + retiredId);
+        }
+        for (String archivedId : ToolCatalog.ARCHIVED) {
+            require(ToolCatalog.archived(archivedId) && !ToolCatalog.visible(archivedId), "archived tool must be hidden by default: " + archivedId);
+            require(ToolCatalog.visibleInSearch(archivedId, true), "archived tool must be searchable when Labs in Search is enabled: " + archivedId);
+            require(!ToolCatalog.visibleInSearch(archivedId, false), "archived tool must not be searchable when Labs in Search is disabled: " + archivedId);
+        }
+        require(found.size() == 116, "catalog did not load expected 116 tools (+K01), got " + found.size());
+        require(aliases == 55, "expected 3 legacy aliases + 52 consolidated tools = 55 aliases, got " + aliases);
+        require(archived == 16, "expected 16 archived offline novelties in selected-tools.json, got " + archived);
+        require(hidden == aliases + standaloneArchived && hidden == 66,
+                "expected 55 aliases + 11 standalone archived = 66 hidden, got " + hidden);
+        require(found.size() - hidden == 50, "expected 50 visible tools after consolidation and Labs demotion (+K01)");
         require(ToolCatalog.canonicalId("048").equals("V01") && ToolCatalog.canonicalId("V02").equals("V01"), "legacy voice pins");
         require(ToolCatalog.canonicalId("V03").equals("V01") && ToolCatalog.canonicalId("080").equals("V01") && ToolCatalog.canonicalId("A08").equals("V01"), "AV workbench aliases");
         require(ToolCatalog.canonicalId("015").equals("I03"), "legacy watermark pin redirects to unified stamp studio");
