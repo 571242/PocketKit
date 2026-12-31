@@ -127,7 +127,7 @@ public final class ToolDescriptions {
         COPY.put("A04", "识别人脸和敏感文本并自动打码");
         COPY.put("A08", "压缩视频并裁剪片段");
         COPY.put("B02", "按单位价格比较商品成本");
-        COPY.put("B05", "记录账目、收据报销和周期付款");
+        COPY.put("B05", "离线记账、预算统计、周期付款与多人 AA 分账结算");
         COPY.put("D01", "通过相机和倾角估算距离与高度");
         COPY.put("L01", "把系统定位改到地图上选定的地点");
         COPY.put("L02", "沿一条自定路线匀速移动，模拟走出的足迹");
