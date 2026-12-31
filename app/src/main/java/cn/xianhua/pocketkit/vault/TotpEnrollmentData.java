@@ -84,19 +84,36 @@ public final class TotpEnrollmentData {
     }
 
     /**
+     * Converts this validated TOTP account into a {@link TotpConfig} compatible with the
+     * unified {@code PKV1} vault authenticator model.
+     */
+    public TotpConfig toTotpConfig() throws VaultException {
+        TotpConfig.Algorithm configAlgorithm;
+        if (algorithm == TotpAlgorithm.SHA256) {
+            configAlgorithm = TotpConfig.Algorithm.SHA256;
+        } else if (algorithm == TotpAlgorithm.SHA512) {
+            configAlgorithm = TotpConfig.Algorithm.SHA512;
+        } else {
+            configAlgorithm = TotpConfig.Algorithm.SHA1;
+        }
+        return new TotpConfig(secret, configAlgorithm, digits, period);
+    }
+
+    /**
      * Converts this validated TOTP account into a {@link VaultEntry} stored inside the
      * same encrypted {@code PKV1} vault document.
      */
     public VaultEntry toVaultEntry() {
-        return VaultEntry.newTotp(getDisplayTitle())
+        TotpConfig config;
+        try {
+            config = toTotpConfig();
+        } catch (VaultException ex) {
+            throw new IllegalStateException("Invalid TOTP enrollment parameters", ex);
+        }
+        return VaultEntry.newTotp(issuer, accountLabel, config)
+                .title(getDisplayTitle())
                 .username(accountLabel)
                 .category("2FA")
-                .customField(FIELD_ISSUER, issuer)
-                .customField(FIELD_ACCOUNT, accountLabel)
-                .customField(FIELD_SECRET, secret)
-                .customField(FIELD_ALGORITHM, algorithm.getWireValue())
-                .customField(FIELD_DIGITS, String.valueOf(digits))
-                .customField(FIELD_PERIOD, String.valueOf(period))
                 .build();
     }
 
@@ -106,6 +123,18 @@ public final class TotpEnrollmentData {
     public static TotpEnrollmentData fromVaultEntry(VaultEntry entry) throws TotpParseException {
         if (entry == null || entry.getType() != VaultEntry.Type.TOTP) {
             throw new TotpParseException(TotpParseException.ErrorKind.MALFORMED_URI, "该条目不是 TOTP 验证器记录");
+        }
+        TotpConfig totp = entry.getTotp();
+        if (totp != null) {
+            String issuer = entry.getIssuer();
+            String account = !entry.getAccount().isEmpty() ? entry.getAccount() : entry.getUsername();
+            return TotpUriParser.parseManualEntry(
+                    issuer,
+                    account,
+                    totp.getSecret(),
+                    totp.getAlgorithm().getWireValue(),
+                    String.valueOf(totp.getDigits()),
+                    String.valueOf(totp.getPeriod()));
         }
         Map<String, String> fields = entry.getCustomFields();
         String issuer = fields.getOrDefault(FIELD_ISSUER, "");

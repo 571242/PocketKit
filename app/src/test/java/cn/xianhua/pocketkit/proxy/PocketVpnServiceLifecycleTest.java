@@ -4,10 +4,16 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
+import android.net.VpnService;
 import cn.xianhua.pocketkit.proxy.PocketVpnService.StartCommandDecision;
+import java.lang.reflect.Modifier;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -37,6 +43,11 @@ public final class PocketVpnServiceLifecycleTest {
         test.onDestroySourceUsesBoundedWaitAndFallbackCleanup();
         test.shouldReloadForRuleModeDetectsRuleAndAdsChanges();
         test.switchModeOrReloadAndCandidateAcceptedHonorRuleFingerprintAndDnsFilter();
+        test.alwaysOnVpnServiceInterfaceTreatedAsStartAction();
+        test.filterValidOutboundsIsolatesBadNodesInLogarithmicChecks();
+        test.filterValidOutboundsStopsImmediatelyWhenCancelled();
+        test.activeStateFieldsAreVolatileAndHotReloadReadsLiveSessionOnWorker();
+        test.fallbackValidationUsesBasePreCheckAndCancellation();
         System.out.println("PocketVpnServiceLifecycleTest PASS");
     }
 
@@ -310,6 +321,202 @@ public final class PocketVpnServiceLifecycleTest {
                 candBody.contains("ProxyRules.DnsFilterOptions")
                         && candBody.contains("buildRuntimeConfigWithPool(")
                         && candBody.contains("Libbox.checkConfig("));
+    }
+
+    @Test
+    public void alwaysOnVpnServiceInterfaceTreatedAsStartAction() {
+        String alwaysOnAction = VpnService.SERVICE_INTERFACE;
+        assertEquals("android.net.VpnService", alwaysOnAction);
+        assertEquals(
+                StartCommandDecision.PROMOTE_AND_STOP_SELF,
+                PocketVpnService.decideStartCommand(alwaysOnAction, true, false, false, false));
+        assertEquals(
+                StartCommandDecision.PROMOTE_AND_DEFER_RESTART,
+                PocketVpnService.decideStartCommand(alwaysOnAction, false, true, false, false));
+        assertEquals(
+                StartCommandDecision.PROMOTE_AND_IGNORE,
+                PocketVpnService.decideStartCommand(alwaysOnAction, false, false, true, false));
+        assertEquals(
+                StartCommandDecision.PROMOTE_AND_IGNORE,
+                PocketVpnService.decideStartCommand(alwaysOnAction, false, false, false, true));
+        assertEquals(
+                StartCommandDecision.PROMOTE_AND_START,
+                PocketVpnService.decideStartCommand(alwaysOnAction, false, false, false, false));
+    }
+
+    @Test
+    public void filterValidOutboundsIsolatesBadNodesInLogarithmicChecks() {
+        Map<String, String> allNodes = new LinkedHashMap<>();
+        for (int i = 0; i < 120; i++) {
+            allNodes.put("node_" + i, "{\"id\":" + i + "}");
+        }
+
+        // Single bad node out of 120 should be isolated in O(log N) checks (~15 checks, far below 120).
+        AtomicInteger checks = new AtomicInteger();
+        Map<String, String> filtered = PocketVpnService.filterValidOutbounds(
+                allNodes,
+                batch -> {
+                    checks.incrementAndGet();
+                    return !batch.containsKey("node_87");
+                },
+                () -> false);
+        assertEquals("119 valid nodes should remain", 119, filtered.size());
+        assertFalse("bad node must be excluded", filtered.containsKey("node_87"));
+        assertTrue("binary split must run in O(log N) checks, got " + checks.get(), checks.get() <= 16);
+
+        // Order preservation check.
+        List<String> expectedOrder = new ArrayList<>();
+        for (int i = 0; i < 120; i++) {
+            if (i != 87) expectedOrder.add("node_" + i);
+        }
+        assertEquals("insertion order must be preserved", expectedOrder, new ArrayList<>(filtered.keySet()));
+
+        // All valid fast path: 1 check.
+        AtomicInteger allValidChecks = new AtomicInteger();
+        Map<String, String> allValid = PocketVpnService.filterValidOutbounds(
+                allNodes,
+                batch -> {
+                    allValidChecks.incrementAndGet();
+                    return true;
+                },
+                () -> false);
+        assertEquals(120, allValid.size());
+        assertEquals("all-valid batch should complete in 1 check", 1, allValidChecks.get());
+
+        // Multiple bad nodes (first, middle, last).
+        Map<String, String> multiFiltered = PocketVpnService.filterValidOutbounds(
+                allNodes,
+                batch -> !batch.containsKey("node_0")
+                        && !batch.containsKey("node_59")
+                        && !batch.containsKey("node_119"),
+                () -> false);
+        assertEquals(117, multiFiltered.size());
+        assertFalse(multiFiltered.containsKey("node_0"));
+        assertFalse(multiFiltered.containsKey("node_59"));
+        assertFalse(multiFiltered.containsKey("node_119"));
+
+        // All bad nodes.
+        Map<String, String> small = new LinkedHashMap<>();
+        small.put("a", "{}");
+        small.put("b", "{}");
+        assertTrue("all bad nodes should yield empty map",
+                PocketVpnService.filterValidOutbounds(small, batch -> false, () -> false).isEmpty());
+
+        // Empty / null input.
+        AtomicInteger emptyChecks = new AtomicInteger();
+        assertTrue(PocketVpnService.filterValidOutbounds(null, batch -> {
+            emptyChecks.incrementAndGet();
+            return true;
+        }, () -> false).isEmpty());
+        assertTrue(PocketVpnService.filterValidOutbounds(new LinkedHashMap<>(), batch -> {
+            emptyChecks.incrementAndGet();
+            return true;
+        }, () -> false).isEmpty());
+        assertEquals(0, emptyChecks.get());
+    }
+
+    @Test
+    public void filterValidOutboundsStopsImmediatelyWhenCancelled() {
+        Map<String, String> nodes = new LinkedHashMap<>();
+        for (int i = 0; i < 120; i++) {
+            nodes.put("node_" + i, "{\"id\":" + i + "}");
+        }
+
+        // Pre-cancelled: zero validator calls.
+        AtomicInteger preChecks = new AtomicInteger();
+        Map<String, String> preResult = PocketVpnService.filterValidOutbounds(
+                nodes,
+                batch -> {
+                    preChecks.incrementAndGet();
+                    return true;
+                },
+                () -> true);
+        assertTrue(preResult.isEmpty());
+        assertEquals("pre-cancelled filter must perform 0 checks", 0, preChecks.get());
+
+        // Cancelled mid-way: stops without exploring remaining splits.
+        AtomicInteger midChecks = new AtomicInteger();
+        AtomicBoolean cancelled = new AtomicBoolean(false);
+        PocketVpnService.filterValidOutbounds(
+                nodes,
+                batch -> {
+                    if (midChecks.incrementAndGet() >= 2) {
+                        cancelled.set(true);
+                    }
+                    return false;
+                },
+                cancelled::get);
+        assertEquals("cancelled filter must stop immediately after cancellation", 2, midChecks.get());
+    }
+
+    @Test
+    public void activeStateFieldsAreVolatileAndHotReloadReadsLiveSessionOnWorker() throws Exception {
+        assertTrue("activeMode must be volatile for cross-thread rollback visibility",
+                Modifier.isVolatile(PocketVpnService.class.getDeclaredField("activeMode").getModifiers()));
+        assertTrue("activeProxy must be volatile for cross-thread rollback visibility",
+                Modifier.isVolatile(PocketVpnService.class.getDeclaredField("activeProxy").getModifiers()));
+
+        String source = readServiceSource();
+
+        int modeStart = source.indexOf("public static void switchModeOrReload(");
+        int nodeStart = source.indexOf("public static void switchNodeOrReload(", modeStart);
+        int clashStart = source.indexOf("private static boolean clashApiRequest(", nodeStart);
+        assertTrue("switchModeOrReload and switchNodeOrReload should exist",
+                modeStart >= 0 && nodeStart > modeStart && clashStart > nodeStart);
+
+        String modeBody = source.substring(modeStart, nodeStart);
+        int modeWorkerExec = modeBody.indexOf("owner.worker.execute(");
+        assertTrue("switchModeOrReload must queue work on owner.worker", modeWorkerExec > 0);
+        String modeBeforeWorker = modeBody.substring(0, modeWorkerExec);
+        String modeInsideWorker = modeBody.substring(modeWorkerExec);
+        assertFalse("switchModeOrReload must not snapshot activeProbeSession before owner.worker.execute()",
+                modeBeforeWorker.contains("activeProbeSession"));
+        assertTrue("switchModeOrReload must read activeProbeSession under CORE_LOCK on owner.worker",
+                modeInsideWorker.contains("synchronized (CORE_LOCK)")
+                        && modeInsideWorker.contains("activeProbeSession"));
+
+        String nodeBody = source.substring(nodeStart, clashStart);
+        int nodeWorkerExec = nodeBody.indexOf("owner.worker.execute(");
+        assertTrue("switchNodeOrReload must queue work on owner.worker", nodeWorkerExec > 0);
+        String nodeBeforeWorker = nodeBody.substring(0, nodeWorkerExec);
+        String nodeInsideWorker = nodeBody.substring(nodeWorkerExec);
+        assertFalse("switchNodeOrReload must not snapshot activeProbeSession before owner.worker.execute()",
+                nodeBeforeWorker.contains("activeProbeSession"));
+        assertFalse("switchNodeOrReload must not resolve session.tagFor before owner.worker.execute()",
+                nodeBeforeWorker.contains("tagFor("));
+        assertTrue("switchNodeOrReload must read activeProbeSession under CORE_LOCK and resolve tagFor on owner.worker",
+                nodeInsideWorker.contains("synchronized (CORE_LOCK)")
+                        && nodeInsideWorker.contains("activeProbeSession")
+                        && nodeInsideWorker.contains("session.tagFor("));
+    }
+
+    @Test
+    public void fallbackValidationUsesBasePreCheckAndCancellation() throws Exception {
+        String source = readServiceSource();
+
+        int probeStart = source.indexOf("public static ProbeSession startTempProbeSession(");
+        int probeEnd = source.indexOf("public static void stopTempProbeSession()", probeStart);
+        assertTrue("startTempProbeSession should exist", probeStart >= 0 && probeEnd > probeStart);
+        String probeBody = source.substring(probeStart, probeEnd);
+        assertTrue("startTempProbeSession must pre-check base config with empty map",
+                probeBody.contains("ProxyConfig.buildUrlTestConfig(Collections.emptyMap()"));
+        assertTrue("startTempProbeSession must check interrupt and coreOwner.running cancellation",
+                probeBody.contains("Thread.currentThread().isInterrupted()")
+                        && probeBody.contains("coreOwner != null && coreOwner.running"));
+        assertTrue("startTempProbeSession must delegate fallback filtering to filterValidOutbounds",
+                probeBody.contains("filterValidOutbounds("));
+
+        int coreStart = source.indexOf("private void startCoreLocked(");
+        int coreEnd = source.indexOf("private static void initializeCore(", coreStart);
+        assertTrue("startCoreLocked should exist", coreStart >= 0 && coreEnd > coreStart);
+        String coreBody = source.substring(coreStart, coreEnd);
+        assertTrue("startCoreLocked must pre-check base config with placeholder outbound via buildRuntimeConfigWithPool",
+                coreBody.contains("ProxyConfig.buildRuntimeConfigWithPool(")
+                        && coreBody.contains("PLACEHOLDER_OUTBOUND_JSON"));
+        assertTrue("startCoreLocked must cancel fallback validation on generation mismatch",
+                coreBody.contains("token != generation.get()"));
+        assertTrue("startCoreLocked must delegate fallback filtering to filterValidOutbounds",
+                coreBody.contains("filterValidOutbounds("));
     }
 
     private static String readServiceSource() throws Exception {
