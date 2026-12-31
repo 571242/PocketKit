@@ -1,7 +1,7 @@
 package cn.xianhua.pocketkit.totp;
 
+import java.io.ByteArrayOutputStream;
 import java.net.URI;
-import java.net.URLDecoder;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
@@ -340,8 +340,41 @@ public final class TotpGenerator {
         return map;
     }
 
-    private static String urlDecode(String value) {
-        return URLDecoder.decode(value, StandardCharsets.UTF_8);
+    static String urlDecode(String value) {
+        if (value == null || value.isEmpty()) {
+            return "";
+        }
+        int len = value.length();
+        StringBuilder out = new StringBuilder(len);
+        ByteArrayOutputStream bytes = null;
+        int i = 0;
+        while (i < len) {
+            char c = value.charAt(i);
+            if (c != '%') {
+                out.append(c);
+                i++;
+                continue;
+            }
+            if (bytes == null) {
+                bytes = new ByteArrayOutputStream();
+            } else {
+                bytes.reset();
+            }
+            while (i < len && value.charAt(i) == '%') {
+                if (i + 2 >= len) {
+                    throw new IllegalArgumentException("Incomplete percent-encoding in URI");
+                }
+                int hi = Character.digit(value.charAt(i + 1), 16);
+                int lo = Character.digit(value.charAt(i + 2), 16);
+                if (hi < 0 || lo < 0) {
+                    throw new IllegalArgumentException("Invalid percent-encoding in URI");
+                }
+                bytes.write((hi << 4) | lo);
+                i += 3;
+            }
+            out.append(new String(bytes.toByteArray(), StandardCharsets.UTF_8));
+        }
+        return out.toString();
     }
 
     private static int parsePositiveInt(String raw, int defaultValue, String fieldName) {

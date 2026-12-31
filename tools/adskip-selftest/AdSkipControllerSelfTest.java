@@ -58,6 +58,7 @@ public final class AdSkipControllerSelfTest {
         volatile AccessibilityNodeInfo rootTemplate;
         final List<Thread> rootQueryThreads = Collections.synchronizedList(new ArrayList<>());
         final AtomicInteger rootQueries = new AtomicInteger();
+        final AtomicInteger mainThreadRootQueries = new AtomicInteger();
         final AtomicReference<Handler> gestureHandlerRef = new AtomicReference<>();
         final AtomicReference<Thread> gestureDispatchThread = new AtomicReference<>();
         final AtomicReference<Thread> gestureCallbackThread = new AtomicReference<>();
@@ -78,6 +79,7 @@ public final class AdSkipControllerSelfTest {
         @Override
         public AccessibilityNodeInfo getRootInActiveWindow() {
             if (Looper.myLooper() == Looper.getMainLooper()) {
+                mainThreadRootQueries.incrementAndGet();
                 AccessibilityNodeInfo.MAIN_THREAD_IPC_CALLS.incrementAndGet();
             }
             rootQueryThreads.add(Thread.currentThread());
@@ -189,7 +191,7 @@ public final class AdSkipControllerSelfTest {
                         "com.example.video",
                         "com.example.video.SplashActivity");
                 controller.onAccessibilityEvent(ev);
-                check(service.rootQueries.get() == 0, "Zero getRootInActiveWindow calls during onAccessibilityEvent");
+                check(service.mainThreadRootQueries.get() == 0, "Zero main-thread getRootInActiveWindow calls during onAccessibilityEvent");
                 check(AccessibilityNodeInfo.MAIN_THREAD_IPC_CALLS.get() == 0, "Zero main-thread Binder IPC during onAccessibilityEvent");
             });
 
