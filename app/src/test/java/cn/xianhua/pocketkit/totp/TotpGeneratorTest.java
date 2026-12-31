@@ -86,31 +86,38 @@ public class TotpGeneratorTest {
     }
 
     @Test
-    public void parseOtpAuthUriPreservesLiteralPlusCharactersAndDecodesPercentEncoding() {
-        TotpGenerator.ParsedUri fromLabel = TotpGenerator.parseOtpAuthUri(
-                "otpauth://totp/Acme+Inc:alice+work@example.com?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ");
-        assertEquals("Acme+Inc", fromLabel.getIssuer());
-        assertEquals("alice+work@example.com", fromLabel.getAccountName());
+    public void parseOtpAuthUriPreservesLiteralPlusAndDecodesUtf8PercentEncoding() {
+        TotpGenerator.ParsedUri parsed = TotpGenerator.parseOtpAuthUri(
+                "otpauth://totp/My%20Corp%20%E4%B8%AD%E6%96%87:alice+work%40example.com"
+                        + "?secret=GEZDGNBVGY3TQOJQ&issuer=My%20Corp%20%E4%B8%AD%E6%96%87");
+        assertEquals("My Corp 中文", parsed.getIssuer());
+        assertEquals("alice+work@example.com", parsed.getAccountName());
+
+        TotpGenerator.ParsedUri plusIssuer = TotpGenerator.parseOtpAuthUri(
+                "otpauth://totp/C%2B%2B+Lab:dev+ops@example.com?secret=GEZDGNBVGY3TQOJQ");
+        assertEquals("C+++Lab", plusIssuer.getIssuer());
+        assertEquals("dev+ops@example.com", plusIssuer.getAccountName());
 
         TotpGenerator.ParsedUri fromQuery = TotpGenerator.parseOtpAuthUri(
                 "otpauth://totp/Acme%20Inc:alice+ops%2B1%40example.com?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Acme+Inc");
         assertEquals("Acme+Inc", fromQuery.getIssuer());
         assertEquals("alice+ops+1@example.com", fromQuery.getAccountName());
+    }
 
-        TotpGenerator.ParsedUri utf8 = TotpGenerator.parseOtpAuthUri(
-                "otpauth://totp/%E6%8B%BE%E7%94%A8:%E6%B5%8B%E8%AF%95+1?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ");
-        assertEquals("拾用", utf8.getIssuer());
-        assertEquals("测试+1", utf8.getAccountName());
-
-        try {
-            TotpGenerator.urlDecode("bad%2");
-            fail("Expected truncated percent-encoding to be rejected");
-        } catch (IllegalArgumentException expected) {
-            // expected
+    @Test
+    public void urlDecodeRejectsMalformedPercentSequences() {
+        String[] malformed = {"abc%", "abc%2", "abc%ZZ", "%G0", "otpauth://totp/Test:bad%2G?secret=GEZDGNBVGY3TQOJQ"};
+        for (String input : malformed) {
+            try {
+                TotpGenerator.urlDecode(input);
+                fail("Expected IllegalArgumentException for malformed percent sequence: " + input);
+            } catch (IllegalArgumentException expected) {
+                // expected
+            }
         }
         try {
-            TotpGenerator.urlDecode("bad%ZZ");
-            fail("Expected non-hex percent-encoding to be rejected");
+            TotpGenerator.parseOtpAuthUri("otpauth://totp/Test:bad%ZZ?secret=GEZDGNBVGY3TQOJQ");
+            fail("Expected IllegalArgumentException for malformed otpauth URI");
         } catch (IllegalArgumentException expected) {
             // expected
         }

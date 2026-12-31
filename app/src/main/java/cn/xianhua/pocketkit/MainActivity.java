@@ -1,5 +1,6 @@
 package cn.xianhua.pocketkit;
 
+import android.annotation.SuppressLint;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Color;
@@ -134,6 +135,8 @@ public final class MainActivity extends BaseToolActivity {
     private ReusablePool<ActionHolder> actionPool;
     private int columns;
     private boolean dark;
+    private PredictiveBackBridge.Handle backHandle = PredictiveBackBridge.Handle.NOOP;
+    private boolean backSyncActive;
 
     @Override protected void onCreate(Bundle state) {
         try {
@@ -254,6 +257,7 @@ public final class MainActivity extends BaseToolActivity {
             public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
             public void onTextChanged(CharSequence s, int start, int before, int count) {
                 clear.setVisibility(s.length() == 0 ? View.GONE : View.VISIBLE);
+                syncBackInterception();
                 searchDebouncer.onQueryChanged(s);
             }
             public void afterTextChanged(Editable s) { }
@@ -433,6 +437,7 @@ public final class MainActivity extends BaseToolActivity {
         reconcileChildren(results, desiredResults, null);
         cardPool.forEachUnused(h -> h.entry = null);
         hubCardPool.forEachUnused(h -> h.action = null);
+        syncBackInterception();
     }
 
     private void renderSearch(String query) {
@@ -975,24 +980,63 @@ public final class MainActivity extends BaseToolActivity {
         } catch (Exception ex) { fail(ex); }
     }
 
-    @Override public void onBackPressed() {
+    @Override protected void onStart() {
+        super.onStart();
+        backSyncActive = true;
+        syncBackInterception();
+    }
+
+    @Override protected void onStop() {
+        backSyncActive = false;
+        backHandle = PredictiveBackBridge.unregister(backHandle);
+        super.onStop();
+    }
+
+    private boolean shouldInterceptBack() {
+        if (search != null && search.length() > 0) return true;
+        if (SCOPE_CATEGORIES.equals(scope) && !ALL_CATEGORIES.equals(category)) return true;
+        return !SCOPE_HOME.equals(scope);
+    }
+
+    private void syncBackInterception() {
+        boolean intercept = backSyncActive && !isFinishing() && !isDestroyed() && shouldInterceptBack();
+        backHandle = PredictiveBackBridge.sync(this, backHandle, intercept, this::onPredictiveBackInvoked);
+    }
+
+    private void onPredictiveBackInvoked() {
+        if (!handleBackNavigation()) {
+            finish();
+        }
+    }
+
+    private boolean handleBackNavigation() {
         if (search != null && search.length() > 0) {
             search.setText("");
-            return;
+            syncBackInterception();
+            return true;
         }
         if (SCOPE_CATEGORIES.equals(scope) && !ALL_CATEGORIES.equals(category)) {
             category = ALL_CATEGORIES;
             renderNow();
             scrollToTop();
-            return;
+            syncBackInterception();
+            return true;
         }
         if (!SCOPE_HOME.equals(scope)) {
             scope = SCOPE_HOME;
             renderNow();
             scrollToTop();
-            return;
+            syncBackInterception();
+            return true;
         }
-        super.onBackPressed();
+        return false;
+    }
+
+    @SuppressLint("GestureBackNavigation")
+    @Override public void onBackPressed() {
+        if (!handleBackNavigation()) {
+            super.onBackPressed();
+        }
     }
 
     @Override protected void onSaveInstanceState(Bundle out) {

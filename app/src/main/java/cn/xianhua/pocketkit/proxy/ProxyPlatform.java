@@ -70,6 +70,7 @@ final class ProxyPlatform implements PlatformInterface {
     public boolean useProcFS() { return Build.VERSION.SDK_INT < 29; }
     public ConnectionOwner findConnectionOwner(int protocol, String src, int srcPort, String dst, int dstPort) throws Exception {
         if (Build.VERSION.SDK_INT < 29) throw new UnsupportedOperationException("Process lookup requires Android 10");
+        if (connectivity == null) throw new java.io.IOException("ConnectivityManager unavailable");
         int uid = connectivity.getConnectionOwnerUid(protocol, new InetSocketAddress(src, srcPort), new InetSocketAddress(dst, dstPort));
         if (uid == Process.INVALID_UID) throw new java.io.IOException("Connection owner unavailable");
         ConnectionOwner result = new ConnectionOwner();
@@ -588,34 +589,37 @@ final class ProxyPlatform implements PlatformInterface {
 
     public NetworkInterfaceIterator getInterfaces() throws Exception {
         List<io.nekohasekai.libbox.NetworkInterface> result = new ArrayList<>();
-        for (Network network : connectivity.getAllNetworks()) {
-            if (!usable(network)) continue;
-            LinkProperties links = connectivity.getLinkProperties(network);
-            NetworkCapabilities caps = connectivity.getNetworkCapabilities(network);
-            if (links == null || links.getInterfaceName() == null || caps == null) continue;
-            java.net.NetworkInterface nativeInterface = java.net.NetworkInterface.getByName(links.getInterfaceName());
-            if (nativeInterface == null) continue;
-            io.nekohasekai.libbox.NetworkInterface item = new io.nekohasekai.libbox.NetworkInterface();
-            item.setName(nativeInterface.getName());
-            item.setIndex(nativeInterface.getIndex());
-            item.setMTU(nativeInterface.getMTU());
-            int flags = OsConstants.IFF_UP | OsConstants.IFF_RUNNING;
-            if (nativeInterface.isLoopback()) flags |= OsConstants.IFF_LOOPBACK;
-            if (nativeInterface.isPointToPoint()) flags |= OsConstants.IFF_POINTOPOINT;
-            if (nativeInterface.supportsMulticast()) flags |= OsConstants.IFF_MULTICAST;
-            item.setFlags(flags);
-            item.setType(caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ? Libbox.InterfaceTypeWIFI
-                    : caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ? Libbox.InterfaceTypeCellular
-                    : caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ? Libbox.InterfaceTypeEthernet : Libbox.InterfaceTypeOther);
-            item.setMetered(!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED));
-            List<String> addresses = new ArrayList<>(), dns = new ArrayList<>(), gateways = new ArrayList<>();
-            for (LinkAddress address : links.getLinkAddresses()) addresses.add(address.toString());
-            for (java.net.InetAddress address : links.getDnsServers()) dns.add(address.getHostAddress());
-            for (RouteInfo route : links.getRoutes()) if (route.isDefaultRoute() && route.getGateway() != null) gateways.add(route.getGateway().getHostAddress());
-            item.setAddresses(strings(addresses));
-            item.setDNSServer(strings(dns));
-            item.setGateway(strings(gateways));
-            result.add(item);
+        Network[] networks = connectivity == null ? null : connectivity.getAllNetworks();
+        if (networks != null) {
+            for (Network network : networks) {
+                if (!usable(network)) continue;
+                LinkProperties links = connectivity.getLinkProperties(network);
+                NetworkCapabilities caps = connectivity.getNetworkCapabilities(network);
+                if (links == null || links.getInterfaceName() == null || caps == null) continue;
+                java.net.NetworkInterface nativeInterface = java.net.NetworkInterface.getByName(links.getInterfaceName());
+                if (nativeInterface == null) continue;
+                io.nekohasekai.libbox.NetworkInterface item = new io.nekohasekai.libbox.NetworkInterface();
+                item.setName(nativeInterface.getName());
+                item.setIndex(nativeInterface.getIndex());
+                item.setMTU(nativeInterface.getMTU());
+                int flags = OsConstants.IFF_UP | OsConstants.IFF_RUNNING;
+                if (nativeInterface.isLoopback()) flags |= OsConstants.IFF_LOOPBACK;
+                if (nativeInterface.isPointToPoint()) flags |= OsConstants.IFF_POINTOPOINT;
+                if (nativeInterface.supportsMulticast()) flags |= OsConstants.IFF_MULTICAST;
+                item.setFlags(flags);
+                item.setType(caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ? Libbox.InterfaceTypeWIFI
+                        : caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ? Libbox.InterfaceTypeCellular
+                        : caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ? Libbox.InterfaceTypeEthernet : Libbox.InterfaceTypeOther);
+                item.setMetered(!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED));
+                List<String> addresses = new ArrayList<>(), dns = new ArrayList<>(), gateways = new ArrayList<>();
+                for (LinkAddress address : links.getLinkAddresses()) addresses.add(address.toString());
+                for (java.net.InetAddress address : links.getDnsServers()) dns.add(address.getHostAddress());
+                for (RouteInfo route : links.getRoutes()) if (route.isDefaultRoute() && route.getGateway() != null) gateways.add(route.getGateway().getHostAddress());
+                item.setAddresses(strings(addresses));
+                item.setDNSServer(strings(dns));
+                item.setGateway(strings(gateways));
+                result.add(item);
+            }
         }
         Iterator<io.nekohasekai.libbox.NetworkInterface> iterator = result.iterator();
         return new NetworkInterfaceIterator() {

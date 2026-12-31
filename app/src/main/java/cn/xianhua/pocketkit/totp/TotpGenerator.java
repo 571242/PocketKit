@@ -340,51 +340,41 @@ public final class TotpGenerator {
         return map;
     }
 
-    /**
-     * Strict RFC 3986 UTF-8 percent-decoding that preserves literal {@code +} characters.
-     */
     static String urlDecode(String value) {
         if (value == null || value.isEmpty()) {
             return "";
         }
         int len = value.length();
-        ByteArrayOutputStream out = new ByteArrayOutputStream(len);
-        for (int i = 0; i < len; i++) {
+        StringBuilder out = new StringBuilder(len);
+        ByteArrayOutputStream bytes = null;
+        int i = 0;
+        while (i < len) {
             char c = value.charAt(i);
-            if (c == '%') {
-                if (i + 2 >= len) {
-                    throw new IllegalArgumentException("Invalid percent-encoding in otpauth URI");
-                }
-                int hi = hexDigit(value.charAt(i + 1));
-                int lo = hexDigit(value.charAt(i + 2));
-                if (hi < 0 || lo < 0) {
-                    throw new IllegalArgumentException("Invalid percent-encoding in otpauth URI");
-                }
-                out.write((hi << 4) | lo);
-                i += 2;
-            } else if (c < 0x80) {
-                out.write(c);
-            } else {
-                int codePoint = value.codePointAt(i);
-                byte[] utf8 = new String(Character.toChars(codePoint)).getBytes(StandardCharsets.UTF_8);
-                out.write(utf8, 0, utf8.length);
-                i += Character.charCount(codePoint) - 1;
+            if (c != '%') {
+                out.append(c);
+                i++;
+                continue;
             }
+            if (bytes == null) {
+                bytes = new ByteArrayOutputStream();
+            } else {
+                bytes.reset();
+            }
+            while (i < len && value.charAt(i) == '%') {
+                if (i + 2 >= len) {
+                    throw new IllegalArgumentException("Incomplete percent-encoding in URI");
+                }
+                int hi = Character.digit(value.charAt(i + 1), 16);
+                int lo = Character.digit(value.charAt(i + 2), 16);
+                if (hi < 0 || lo < 0) {
+                    throw new IllegalArgumentException("Invalid percent-encoding in URI");
+                }
+                bytes.write((hi << 4) | lo);
+                i += 3;
+            }
+            out.append(new String(bytes.toByteArray(), StandardCharsets.UTF_8));
         }
-        return new String(out.toByteArray(), StandardCharsets.UTF_8);
-    }
-
-    private static int hexDigit(char c) {
-        if (c >= '0' && c <= '9') {
-            return c - '0';
-        }
-        if (c >= 'A' && c <= 'F') {
-            return c - 'A' + 10;
-        }
-        if (c >= 'a' && c <= 'f') {
-            return c - 'a' + 10;
-        }
-        return -1;
+        return out.toString();
     }
 
     private static int parsePositiveInt(String raw, int defaultValue, String fieldName) {
