@@ -4,17 +4,14 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
 /** 按用途组织的导航分组、合并工作台映射、显示名与搜索同义词词典（独立于具体实现 Activity）。 */
 public final class ToolCatalog {
-    /** 归档至「设置 -> 实验室 / 归档工具」的 18 个低频离线工具编号。 */
-    public static final Set<String> ARCHIVED = Collections.unmodifiableSet(new LinkedHashSet<>(Arrays.asList(
-            "042", "043", "044", "046", "054", "056", "057", "059", "060", "061", "062",
-            "014", "017", "031", "033", "088", "092", "096")));
+    /** 已退役的归档过滤集合（保留公开常量签名以兼容调用方，当前统一主目录为空集合）。 */
+    public static final Set<String> ARCHIVED = Collections.emptySet();
 
     /** 合并工作台内的子功能标签定义（纯 Java，无 Android 依赖，供宿主机测试与运行时共用）。 */
     public static final class TabSpec {
@@ -294,12 +291,10 @@ public final class ToolCatalog {
 
     public static boolean archived(String id) { return id != null && ARCHIVED.contains(id); }
 
-    public static boolean visible(String id) { return id != null && canonicalId(id).equals(id) && !archived(id); }
+    public static boolean visible(String id) { return id != null && canonicalId(id).equals(id); }
 
     public static boolean visibleInSearch(String id, boolean includeLabs) {
-        if (id == null) return false;
-        if (archived(id)) return includeLabs;
-        return canonicalId(id).equals(id);
+        return id != null && canonicalId(id).equals(id);
     }
 
     /** 返回工具所属合并工作台的全部子标签；若该工具未参与多标签合并则返回空列表。 */
