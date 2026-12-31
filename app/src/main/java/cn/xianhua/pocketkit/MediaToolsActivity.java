@@ -176,9 +176,9 @@ public class MediaToolsActivity extends BaseToolActivity implements Host {
                 return "文本脱敏（电话 / 邮箱 / 卡号，正则定位）与图片打码（对识别到的文字区域涂黑），"
                         + "人脸打码使用人脸检测。";
             case "A08":
-                return "视频压缩（可选分辨率与码率，可只压一段；音轨原样复制不重编码）与按时间裁剪"
-                        + "（整段不重编码，快速无损）。重编码依赖设备自带的 H.264 编码器，"
-                        + "个别机型可能不支持所选分辨率（会明确报错）。";
+                return "视频压缩、无损裁剪、音频静音/替换/BGM 混音（视频流无损复制），以及 WAV/M4A/OGG(API 29+)/MP4/WebM "
+                        + "离线格式转换与多文件批量队列（单文件损坏不中断其余项，支持随时取消）。"
+                        + "重编码依赖设备自带编码器，缺少 HEVC/VP9/Opus 时会自动兼容回退并说明。";
             case "004":
                 return "打开图片后点击取色，显示 HEX / RGB / HSL；也可输入坐标取色。"
                         + "点击位置会按显示矩阵逆变换回原图像素，缩放下不会取错。";
@@ -256,8 +256,9 @@ public class MediaToolsActivity extends BaseToolActivity implements Host {
                         + "背景杂乱或反光时会数错。结果图上会标出每个被计数的物体供核对，"
                         + "并对「粘连」这种典型失败给出提示。";
             case "080":
-                return "从视频无损提取音轨（不重新编码），"
-                        + "输出格式跟随源音轨（AAC/M4A、MP3、Opus、Vorbis）；无音轨会明确告知。";
+                return "容器安全的视频音频提取（支持单选与多选批量处理）：AAC 无损封装为 M4A，Opus/Vorbis "
+                        + "无损封装为 OGG（API 29+）或 WebM；MP3、PCM 等不兼容封装的音轨自动通过 MediaCodec "
+                        + "解码转码为 AAC/M4A 或 16-bit PCM WAV，并如实报告实际输出模式；无音轨会明确告知。";
             default:
                 return "该功能暂不可用。";
         }
