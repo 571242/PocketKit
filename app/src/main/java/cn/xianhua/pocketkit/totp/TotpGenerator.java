@@ -333,11 +333,18 @@ public final class TotpGenerator {
                 continue;
             }
             int eq = pair.indexOf('=');
-            String key = eq >= 0 ? urlDecode(pair.substring(0, eq)) : urlDecode(pair);
-            String value = eq >= 0 ? urlDecode(pair.substring(eq + 1)) : "";
+            String key = eq >= 0 ? decodeQueryComponent(pair.substring(0, eq)) : decodeQueryComponent(pair);
+            String value = eq >= 0 ? decodeQueryComponent(pair.substring(eq + 1)) : "";
             map.put(key.toLowerCase(Locale.ROOT), value);
         }
         return map;
+    }
+
+    private static String decodeQueryComponent(String value) {
+        if (value == null || value.isEmpty()) {
+            return "";
+        }
+        return urlDecode(value.replace('+', ' '));
     }
 
     static String urlDecode(String value) {

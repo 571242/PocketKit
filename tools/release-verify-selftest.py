@@ -94,7 +94,8 @@ with tempfile.TemporaryDirectory(prefix="pk-release-verify-selftest-") as tmp:
 
     # Create a minimal signed APK matching the same keystore
     apk = t / "PocketKit-0.27.0.apk"
-    catalog = [{"id": "034", "name": "OCR", "module": "LocalToolsActivity"}]
+    selftest_ids = ["010", "022", "034", "072", "095", "097", "106", "111", "113"]
+    catalog = [{"id": tid, "name": f"Tool {tid}", "module": "LocalToolsActivity"} for tid in selftest_ids]
     with zipfile.ZipFile(apk, "w") as z:
         z.writestr("assets/selected-tools.json", json.dumps(catalog))
         z.writestr("classes.dex", b"dex\n035\x00Lcn/xianhua/pocketkit/MainActivity;Lcn/xianhua/pocketkit/MlKitBootstrap;Lcn/xianhua/pocketkit/device/DailyNews;")
@@ -123,7 +124,7 @@ with tempfile.TemporaryDirectory(prefix="pk-release-verify-selftest-") as tmp:
     catalog_path = t / "selected-tools.json"
     catalog_path.write_text(json.dumps(catalog), encoding="utf-8")
     coverage_path = t / "coverage.json"
-    coverage_path.write_text(json.dumps({"source": "compiled-reflection", "supportedIds": ["034"]}), encoding="utf-8")
+    coverage_path.write_text(json.dumps({"source": "compiled-reflection", "supportedIds": selftest_ids}), encoding="utf-8")
 
     base_cmd = [
         sys.executable, str(ROOT / "tools" / "release-verify.py"),
