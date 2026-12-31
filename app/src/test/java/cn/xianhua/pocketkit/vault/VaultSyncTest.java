@@ -294,6 +294,40 @@ public class VaultSyncTest {
     }
 
     @Test
+    public void gitHubContentsApiEncodesPathSegmentsWithSpacesAndNonAscii() throws Exception {
+        AtomicReference<String> capturedPath = new AtomicReference<>(null);
+        AtomicReference<String> capturedQuery = new AtomicReference<>(null);
+
+        OkHttpClient mockHttp = new OkHttpClient.Builder()
+                .addInterceptor(chain -> {
+                    Request req = chain.request();
+                    capturedPath.set(req.url().encodedPath());
+                    capturedQuery.set(req.url().encodedQuery());
+                    return response(req, 404, null, new byte[0], JSON);
+                })
+                .build();
+
+        GitHubVaultSyncTransport transport = new GitHubVaultSyncTransport(
+                mockHttp,
+                "https://api.github.test",
+                "alice",
+                "private-vault",
+                "my vault/\u5907\u4efd vault.pkv1",
+                "release/v1 \u5907\u4efd",
+                "ghp_test_token_123",
+                "Sync encrypted vault");
+
+        VaultSyncTransport.RemoteSnapshot snapshot = transport.download();
+        assertFalse(snapshot.exists());
+        assertEquals(
+                "/repos/alice/private-vault/contents/my%20vault/%E5%A4%87%E4%BB%BD%20vault.pkv1",
+                capturedPath.get());
+        assertEquals(
+                "ref=release%2Fv1%20%E5%A4%87%E4%BB%BD",
+                capturedQuery.get());
+    }
+
+    @Test
     public void webDavVaultSyncTransportRejectsCleartextHttpByDefaultAndAllowsExplicitOptIn() throws Exception {
         OkHttpClient mockHttp = new OkHttpClient.Builder()
                 .addInterceptor(chain -> response(chain.request(), 201, null, new byte[0], OCTET_STREAM))
