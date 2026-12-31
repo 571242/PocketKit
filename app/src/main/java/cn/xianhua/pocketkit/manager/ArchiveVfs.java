@@ -12,6 +12,7 @@ import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 import net.lingala.zip4j.ZipFile;
 import net.lingala.zip4j.exception.ZipException;
 import net.lingala.zip4j.io.outputstream.ZipOutputStream;
@@ -66,6 +67,42 @@ public final class ArchiveVfs {
     /** 会话级压缩包密码表（按归档规范路径索引，退出管理器或清缓存时擦除）。 */
     private static final Map<String, char[]> PASSWORDS = new ConcurrentHashMap<>();
 
+    /** 可选持久化 SQLite 目录索引库（由 {@link ManagerStore} 初始化；为 null 时回退直接扫描）。 */
+    private static volatile ArchiveIndexStore INDEX_STORE;
+
+    /** 全量扫描计数（用于回归测试与基准对比）。 */
+    private static final AtomicLong FULL_SCAN_COUNT = new AtomicLong();
+
+    public static void setIndexStore(ArchiveIndexStore store) {
+        INDEX_STORE = store;
+    }
+
+    public static ArchiveIndexStore getIndexStore() {
+        return INDEX_STORE;
+    }
+
+    public static void invalidateIndex(File archiveFile) {
+        ArchiveIndexStore store = INDEX_STORE;
+        if (store != null && archiveFile != null) {
+            store.invalidate(archiveFile);
+        }
+    }
+
+    public static void clearIndexCache() {
+        ArchiveIndexStore store = INDEX_STORE;
+        if (store != null) {
+            store.clearAll();
+        }
+    }
+
+    public static long fullScanCount() {
+        return FULL_SCAN_COUNT.get();
+    }
+
+    public static void resetFullScanCount() {
+        FULL_SCAN_COUNT.set(0L);
+    }
+
     public static void rememberPassword(File archiveFile, char[] password) {
         if (archiveFile == null) return;
         String key = canonicalKey(archiveFile);
@@ -76,6 +113,7 @@ public final class ArchiveVfs {
             char[] old = PASSWORDS.put(key, Arrays.copyOf(password, password.length));
             if (old != null) Arrays.fill(old, '\0');
         }
+        invalidateIndex(archiveFile);
     }
 
     public static char[] rememberedPassword(File archiveFile) {
@@ -89,6 +127,10 @@ public final class ArchiveVfs {
             if (pw != null) Arrays.fill(pw, '\0');
         }
         PASSWORDS.clear();
+        ArchiveIndexStore store = INDEX_STORE;
+        if (store != null) {
+            store.invalidatePasswordProtected();
+        }
     }
 
     private static String canonicalKey(File f) {
@@ -236,15 +278,66 @@ public final class ArchiveVfs {
         return sb.toString();
     }
 
-    /** 列出虚拟目录当前层级的直接子节点（同时兼容 ZIP 家族与 Libarchive 家族）。 */
+    /** 列出虚拟目录当前层级的直接子节点（同时兼容 ZIP 家族与 Libarchive 家族，优先命中持久化 SQLite 索引）。 */
     public static List<ManagerStore.Node> listVirtualDirectory(ManagerStore.Node dir) throws IOException {
-        if (dir.archiveLibarchive) {
-            return listLibarchive(dir);
-        }
-        return listZip(dir);
+        return listVirtualDirectory(dir, INDEX_STORE);
     }
 
-    private static List<ManagerStore.Node> listZip(ManagerStore.Node dir) throws IOException {
+    /** 列出虚拟目录当前层级的直接子节点（允许显式指定索引库；传 {@code null} 时强制直接扫描）。 */
+    public static List<ManagerStore.Node> listVirtualDirectory(
+            ManagerStore.Node dir, ArchiveIndexStore store) throws IOException {
+        if (store != null && dir != null && dir.archive != null) {
+            List<ManagerStore.Node> cached = store.queryNodes(dir, rememberedPassword(dir.archive));
+            if (cached != null) {
+                return cached;
+            }
+        }
+        if (dir.archiveLibarchive) {
+            return listLibarchive(dir, store);
+        }
+        return listZip(dir, store);
+    }
+
+    private static List<ManagerStore.Node> listZip(ManagerStore.Node dir, ArchiveIndexStore store)
+            throws IOException {
+        FULL_SCAN_COUNT.incrementAndGet();
+        if (store != null) {
+            ArchiveIndexStore.IndexBuilder builder = new ArchiveIndexStore.IndexBuilder();
+            int count = 0;
+            try (ZipFile zip = openZip(dir.archive)) {
+                List<FileHeader> headers = zip.getFileHeaders();
+                for (FileHeader header : headers) {
+                    if (++count > 150000) throw new IOException("压缩包条目超过 150000 条安全上限");
+                    String rawName = header.getFileName();
+                    String norm = normalizeEntryPath(rawName);
+                    if (norm == null) continue;
+                    builder.addEntry(
+                            norm,
+                            rawName,
+                            header.isDirectory(),
+                            header.getUncompressedSize(),
+                            header.getCompressedSize(),
+                            header.getLastModifiedTimeEpoch(),
+                            header.isEncrypted());
+                }
+            } catch (PasswordRequiredException e) {
+                throw e;
+            } catch (ZipException e) {
+                if (isPasswordError(e)) {
+                    char[] pw = rememberedPassword(dir.archive);
+                    throw new PasswordRequiredException(dir.archive, pw != null && pw.length > 0);
+                }
+                throw new IOException("读取压缩包目录失败：" + e.getMessage(), e);
+            }
+            // ZIP 句柄已关闭后再写入 SQLite，避免归档 I/O 期间持有数据库写锁
+            store.putArchive(dir.archive, rememberedPassword(dir.archive),
+                    builder.hasEncryptedEntries(), builder.buildAll());
+            return builder.buildNodesFor(dir);
+        }
+        return listZipDirect(dir);
+    }
+
+    private static List<ManagerStore.Node> listZipDirect(ManagerStore.Node dir) throws IOException {
         Map<String, ManagerStore.Node> children = new LinkedHashMap<>();
         Map<String, Set<String>> dirChildCounter = new HashMap<>();
         String prefix = dir.entry == null ? "" : dir.entry;
@@ -289,11 +382,15 @@ public final class ArchiveVfs {
                     n.encrypted = header.isEncrypted();
                     n.mime = ManagerStore.mime(childName);
                     n.modified = header.getLastModifiedTimeEpoch();
+                    if (folder) n.childCount = 0;
                     children.put(childName, n);
                 } else if (folder && !existing.directory) {
                     existing.directory = true;
                     existing.entry = prefix + childName + "/";
+                    existing.rawArchiveEntry = existing.entry;
                     existing.size = -1;
+                    existing.compressedSize = -1;
+                    if (existing.childCount < 0) existing.childCount = 0;
                 }
             }
         } catch (PasswordRequiredException e) {
@@ -314,15 +411,54 @@ public final class ArchiveVfs {
         return new ArrayList<>(children.values());
     }
 
-    private static List<ManagerStore.Node> listLibarchive(ManagerStore.Node dir) throws IOException {
-        Map<String, ManagerStore.Node> children = new LinkedHashMap<>();
-        Map<String, Set<String>> dirChildCounter = new HashMap<>();
-        String prefix = dir.entry == null ? "" : dir.entry;
+    private static List<ManagerStore.Node> listLibarchive(ManagerStore.Node dir, ArchiveIndexStore store)
+            throws IOException {
         char[] pw = rememberedPassword(dir.archive);
         byte[] pwBytes = pw == null ? null : new String(pw).getBytes(StandardCharsets.UTF_8);
         ParcelFileDescriptor pfd = ParcelFileDescriptor.open(dir.archive, ParcelFileDescriptor.MODE_READ_ONLY);
-        int count = 0;
         LibarchiveReader reader = LibarchiveReader.open(pfd, null, pwBytes);
+        return listArchiveStream(dir, reader, store);
+    }
+
+    /**
+     * 消费 {@link ArchiveReader} 顺序流列出目录并可选写入索引（供 {@code listLibarchive} 与纯 JVM 归档测试共用）。
+     */
+    public static List<ManagerStore.Node> listArchiveStream(
+            ManagerStore.Node dir, ArchiveReader reader, ArchiveIndexStore store) throws IOException {
+        FULL_SCAN_COUNT.incrementAndGet();
+        if (store != null) {
+            ArchiveIndexStore.IndexBuilder builder = new ArchiveIndexStore.IndexBuilder();
+            int count = 0;
+            try {
+                ArchiveReader.Entry entry;
+                while ((entry = reader.next()) != null) {
+                    if (++count > 150000) throw new IOException("归档条目超过 150000 条安全上限");
+                    String rawName = entry.pathname();
+                    String norm = normalizeEntryPath(rawName);
+                    reader.skipEntryData();
+                    if (norm == null || entry.isSymlink() || entry.isHardlink()) continue;
+                    builder.addEntry(
+                            norm,
+                            rawName,
+                            entry.isDirectory(),
+                            entry.size(),
+                            -1L,
+                            0L,
+                            entry.isEncrypted());
+                }
+            } finally {
+                reader.close();
+            }
+            // 流关闭后再单事务落盘，避免压缩流 I/O 期间持有数据库写锁
+            store.putArchive(dir.archive, rememberedPassword(dir.archive),
+                    builder.hasEncryptedEntries(), builder.buildAll());
+            return builder.buildNodesFor(dir);
+        }
+
+        Map<String, ManagerStore.Node> children = new LinkedHashMap<>();
+        Map<String, Set<String>> dirChildCounter = new HashMap<>();
+        String prefix = dir.entry == null ? "" : dir.entry;
+        int count = 0;
         try {
             ArchiveReader.Entry entry;
             while ((entry = reader.next()) != null) {
@@ -361,11 +497,14 @@ public final class ArchiveVfs {
                     n.size = folder ? -1 : entry.size();
                     n.encrypted = entry.isEncrypted();
                     n.mime = ManagerStore.mime(childName);
+                    if (folder) n.childCount = 0;
                     children.put(childName, n);
                 } else if (folder && !existing.directory) {
                     existing.directory = true;
                     existing.entry = prefix + childName + "/";
+                    existing.rawArchiveEntry = existing.entry;
                     existing.size = -1;
+                    if (existing.childCount < 0) existing.childCount = 0;
                 }
             }
         } finally {
@@ -578,6 +717,7 @@ public final class ArchiveVfs {
                 throw new IOException("不允许清空整个 ZIP 的全部条目（请直接删除该压缩包文件本身）");
             }
             zip.removeFiles(toRemove);
+            invalidateIndex(zipFile);
             return toRemove.size();
         } catch (ZipException e) {
             throw new IOException("从 ZIP 删除条目失败：" + e.getMessage(), e);
@@ -616,6 +756,7 @@ public final class ArchiveVfs {
                 if (renameMap.isEmpty()) throw new IOException("未找到需要重命名的压缩包目录条目");
                 zip.renameFiles(renameMap);
             }
+            invalidateIndex(node.archive);
         } catch (ZipException e) {
             throw new IOException("重命名 ZIP 条目失败：" + e.getMessage(), e);
         }
@@ -635,6 +776,7 @@ public final class ArchiveVfs {
             params.setFileNameInZip(targetEntry);
             params.setOverrideExistingFilesInZip(false);
             zip.addStream(new ByteArrayInputStream(new byte[0]), params);
+            invalidateIndex(zipDir.archive);
         } catch (ZipException e) {
             throw new IOException("在 ZIP 内新建条目失败：" + e.getMessage(), e);
         }
@@ -648,6 +790,7 @@ public final class ArchiveVfs {
             params.setFileNameInZip(entryPath);
             params.setOverrideExistingFilesInZip(true);
             zip.addStream(new ByteArrayInputStream(updatedBytes), params);
+            invalidateIndex(zipFile);
         } catch (ZipException e) {
             throw new IOException("写回 ZIP 条目失败：" + e.getMessage(), e);
         }
@@ -694,6 +837,8 @@ public final class ArchiveVfs {
             }
         } catch (ZipException e) {
             throw new IOException("添加条目到 ZIP 失败：" + e.getMessage(), e);
+        } finally {
+            invalidateIndex(targetZipDir.archive);
         }
         return addedCount[0];
     }
@@ -794,9 +939,11 @@ public final class ArchiveVfs {
             }
         }
         if ("file".equals(created.uri.getScheme())) {
-            ManagerStore.Node refreshed = store.local(new File(created.uri.getPath()));
+            File localZip = new File(created.uri.getPath());
+            invalidateIndex(localZip);
+            ManagerStore.Node refreshed = store.local(localZip);
             refreshed.parent = targetDir;
-            if (encrypt) rememberPassword(new File(created.uri.getPath()), password);
+            if (encrypt) rememberPassword(localZip, password);
             return refreshed;
         }
         return created;
