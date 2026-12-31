@@ -273,6 +273,16 @@ public final class VaultStore {
         return Pkv1Envelope.inspectHeader(readLocalEnvelope());
     }
 
+    /**
+     * Reads the raw encrypted {@code PKV1} envelope bytes from local storage after validating
+     * the {@code PKV1} header magic and bounds, without decrypting or requiring the master password.
+     */
+    public synchronized byte[] readEncryptedEnvelopeBytes() throws VaultException {
+        byte[] raw = readLocalEnvelope();
+        Pkv1Envelope.inspectHeader(raw);
+        return raw;
+    }
+
     public synchronized void delete() throws VaultException {
         try {
             backend.delete();
