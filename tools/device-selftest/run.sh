@@ -34,7 +34,7 @@ CP="$(join_cp "$GRADLE_CLASSES" "$ANDROID_JAR" "$ICU")"
 fail=0
 
 echo "=== 1/12 编译检查（device 子包 + DeviceToolsActivity + 公共基类 + 依赖 core）==="
-FILES=("$SRC/ToolUi.java" "$SRC/BaseToolActivity.java" "$SRC/DeviceToolsActivity.java"
+FILES=("$SRC/ToolUi.java" "$SRC/BaseToolActivity.java" "$SRC/RemovedToolNotice.java" "$SRC/DeviceToolsActivity.java"
        "$SRC/core/SizeFmt.java" "$SRC/core/ToolException.java" "$SRC/core/PinyinTool.java" "$SRC/core/MiniJson.java")
 while IFS= read -r f; do FILES+=("$f"); done < <(find "$SRC/device" -name '*.java' | sort)
 rm -rf "$OUT/classes"; mkdir -p "$OUT/classes"
