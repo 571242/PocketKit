@@ -46,7 +46,7 @@ public final class ToolCatalog {
         group("文档与 PDF", "020 031 034 A01 A02 A03 R01");
         group("网络与代理", "081 083 084 086 088 089 N01 N03 N04 N05 N06 P01");
         group("文件与存储", "074 075 076 078 079 M01 M02 M03 M04 M05 M06 F01 F02 F03");
-        group("安全与隐私", "A04 D03 N02");
+        group("安全与隐私", "A04 D03 N02 T01");
         group("开发与文本", "035 036 038 039 040 042 043 044 046 094 096 104 D02");
         group("设备与系统", "067 068 069 070 073 077 L01 L02 D01 D04 U01 071 C01 C02");
         group("日常效率", "037 050 051 052 053 059 060 063 066 B02 057 062 064 065 087 054 056 061 105 B05");
@@ -165,17 +165,15 @@ public final class ToolCatalog {
         alias("079", "076", "079", "空文件清理");
         alias("F01", "076", "F01", "重复文件查找");
 
-        // 13. 开发者编码工作台 (D02): 合并 036, 039, 043, D03
+        // 13. 开发者编码工作台 (D02): 合并 036, 039, 043
         workbench("D02", Arrays.asList(
                 tab("D02", "编码工作台", "LocalToolsActivity"),
-                tab("D03", "密钥与净化", "LocalToolsActivity"),
                 tab("036", "进制转换", "LocalToolsActivity"),
                 tab("039", "Base64", "LocalToolsActivity"),
                 tab("043", "摩斯电码", "LocalToolsActivity")));
         alias("036", "D02", "036", "进制转换");
         alias("039", "D02", "039", "Base64编码转换");
         alias("043", "D02", "043", "摩斯电码");
-        alias("D03", "D02", "D03", "密钥生成与链接净化");
 
         // 14. 汉语词典 (094): 合并 104
         workbench("094", Arrays.asList(
@@ -361,6 +359,7 @@ public final class ToolCatalog {
             case "D03": return "密钥生成与链接净化";
             case "D04": return "屏幕与硬件测试";
             case "C01": return "自动化连点";
+            case "T01": return "TOTP 验证器";
             default: return fallback;
         }
     }
@@ -378,6 +377,7 @@ public final class ToolCatalog {
             case "N06": return "wol wake wake-on-lan magic packet 魔术包 唤醒 局域网唤醒 远程开机 mac cidr subnet 子网 子网掩码 网段 广播地址 子网拆分 ipv4 ipv6";
             case "D02": return "开发者 编码 时间戳 timestamp unix 时区 JWT 验签 JSON 格式化 美化 压缩 URL 解码 正则 regex 哈希 hash md5 sha256 sha512 crc32 hmac";
             case "D03": return "密码 密钥 生成器 password SecureRandom 熵 UUID v4 v7 hex token 链接净化 去追踪 utm spm vd_source 分享链接 隐私";
+            case "T01": return "TOTP 2FA OTP MFA 验证器 动态口令 令牌 两步验证 双重认证 身份验证器 authenticator pkv1 vault 保险库";
             case "M01": return "MT 管理器 双窗 双窗口 文件管理 压缩包 免解压 APK AXML 代码编辑 语法高亮 Hex 十六进制 Diff 对比 权限 chmod SFTP SMB WebDAV Termux";
             case "M02": return "MT 压缩包 ZIP 7z RAR TAR APK 虚拟浏览 免解压 提取 增删改 加密密码";
             case "M03": return "APK 提取 导出 签名 证书 V1 V2 V3 AXML AndroidManifest 应用备份";

@@ -52,6 +52,8 @@ public final class ToolCatalogTest {
                 if (ToolCatalog.isAlias(id)) {
                     String canonical = ToolCatalog.canonicalId(id);
                     require(!canonical.equals(id), "hidden alias must redirect to canonical id: " + id);
+                    require(activeCategory.equals(ToolCatalog.category(canonical, "UNMAPPED")),
+                            "cross-category alias forbidden: " + id + " (" + activeCategory + ") -> " + canonical + " (" + ToolCatalog.category(canonical, "UNMAPPED") + ")");
                     require(!ToolCatalog.keywords(canonical).trim().isEmpty(),
                             "canonical target missing keywords for hidden alias " + id + " -> " + canonical);
                 } else {
@@ -84,12 +86,12 @@ public final class ToolCatalogTest {
             require(ToolCatalog.visibleInSearch(archivedId, true), "archived tool must be searchable when Labs in Search is enabled: " + archivedId);
             require(!ToolCatalog.visibleInSearch(archivedId, false), "archived tool must not be searchable when Labs in Search is disabled: " + archivedId);
         }
-        require(found.size() == 115, "catalog did not load expected 115 tools, got " + found.size());
-        require(aliases == 55, "expected 3 legacy aliases + 52 consolidated tools = 55 aliases, got " + aliases);
+        require(found.size() == 116, "catalog did not load expected 116 tools, got " + found.size());
+        require(aliases == 54, "expected 3 legacy aliases + 51 consolidated tools = 54 aliases, got " + aliases);
         require(archived == 16, "expected 16 archived offline novelties in selected-tools.json, got " + archived);
-        require(hidden == aliases + standaloneArchived && hidden == 66,
-                "expected 55 aliases + 11 standalone archived = 66 hidden, got " + hidden);
-        require(found.size() - hidden == 49, "expected 49 visible tools after consolidation and Labs demotion");
+        require(hidden == aliases + standaloneArchived && hidden == 65,
+                "expected 54 aliases + 11 standalone archived = 65 hidden, got " + hidden);
+        require(found.size() - hidden == 51, "expected 51 visible tools after consolidation, D03 restoration, and T01 registration");
         require(ToolCatalog.canonicalId("048").equals("V01") && ToolCatalog.canonicalId("V02").equals("V01"), "legacy voice pins");
         require(ToolCatalog.canonicalId("V03").equals("V01") && ToolCatalog.canonicalId("080").equals("V01") && ToolCatalog.canonicalId("A08").equals("V01"), "AV workbench aliases");
         require(ToolCatalog.canonicalId("015").equals("I03"), "legacy watermark pin redirects to unified stamp studio");
@@ -133,9 +135,17 @@ public final class ToolCatalogTest {
         require(ToolCatalog.category("C01", "").equals("设备与系统"), "autoclicker demoted to device & system");
         require(ToolCatalog.category("A08", "").equals("影音工作台"), "video purpose");
         require(ToolCatalog.category("034", "").equals("文档与 PDF"), "OCR purpose");
-        require(ToolCatalog.category("A04", "").equals("安全与隐私"), "privacy redaction in security category");
-        require(ToolCatalog.category("D03", "").equals("安全与隐私"), "secret generator in security category");
-        require(ToolCatalog.category("N02", "").equals("安全与隐私"), "private browser in security category");
+        require(ToolCatalog.category("A04", "").equals("安全与隐私") && ToolCatalog.visible("A04"), "privacy redaction in security category");
+        require(ToolCatalog.category("D03", "").equals("安全与隐私") && ToolCatalog.visible("D03") && !ToolCatalog.isAlias("D03"),
+                "secret generator restored as standalone tool in security category");
+        require(ToolCatalog.category("N02", "").equals("安全与隐私") && ToolCatalog.visible("N02"), "private browser in security category");
+        require(found.contains("T01") && ToolCatalog.category("T01", "").equals("安全与隐私") && ToolCatalog.visible("T01"),
+                "TOTP authenticator registered in security category");
+        require(ToolCatalog.keywords("T01").toLowerCase(java.util.Locale.ROOT).contains("totp")
+                && ToolCatalog.keywords("T01").contains("验证器"), "TOTP authenticator searchable");
+        for (ToolCatalog.TabSpec d02Tab : ToolCatalog.tabsFor("D02")) {
+            require(!"D03".equals(d02Tab.id), "D03 must not be nested inside D02 workbench");
+        }
         require(found.contains("D01") && ToolCatalog.category("D01", "").equals("设备与系统"), "camera rangefinder entry");
         require(found.contains("D04") && ToolCatalog.category("D04", "").equals("设备与系统"), "screen and input test entry");
         require(ToolCatalog.keywords("D04").contains("坏点") && ToolCatalog.keywords("D04").contains("gamepad"), "screen and input test searchable");
@@ -145,6 +155,9 @@ public final class ToolCatalogTest {
         String manifest = new String(Files.readAllBytes(root.resolve("app/src/main/AndroidManifest.xml")), java.nio.charset.StandardCharsets.UTF_8);
         require(manifest.contains("android:name=\".PatchEditorActivity\""), "picture text repair activity registered");
         require(manifest.contains("android:name=\".ScreenTestActivity\""), "screen test activity registered");
+        require(manifest.contains("android:name=\".totp.TotpActivity\"")
+                && manifest.contains("android:name=\".totp.TotpActivity\" android:label=\"拾用·TOTP 验证器\" android:exported=\"false\""),
+                "TOTP activity registered with android:exported=false");
         require(ToolCatalog.keywords("V01").contains("文字转语音") && ToolCatalog.keywords("V01").contains("视频提取音频"), "merged AV search aliases");
         String main = new String(Files.readAllBytes(root.resolve("app/src/main/java/cn/xianhua/pocketkit/MainActivity.java")), java.nio.charset.StandardCharsets.UTF_8);
         require(main.contains("ToolCatalog.canonicalId(id)") && main.contains("putStringSet(\"pinned\""), "pin migration/persistence");

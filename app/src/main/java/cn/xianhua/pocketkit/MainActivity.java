@@ -588,8 +588,8 @@ public final class MainActivity extends BaseToolActivity {
         resultCount.setText("安全与隐私 · 共 " + securityTools.size() + " 个工具");
         addFullWidthHubCard(new HubSpec(
                 "安全与隐私", "安全与隐私", "本地加密保险库与验证器", "PKV1 安全域",
-                "离线 Argon2id + AES-256-GCM 保险库与 TOTP 正在收口接入，所有隐私工具集中于此",
-                () -> Toast.makeText(this, "PKV1 加密保险库与 TOTP 入口已预留于安全与隐私中心", Toast.LENGTH_SHORT).show()
+                "点击打开 PKV1 安全中心：立即使用 TOTP 动态口令验证器，并查看密码保险库接入状态",
+                this::openSecurityHub
         ));
 
         section("安全与隐私工具", "离线本地处理，不上传敏感数据");
@@ -898,6 +898,13 @@ public final class MainActivity extends BaseToolActivity {
             @Override public void onOpenArchivedTool(ToolRegistry.Entry entry) { open(entry); }
             @Override public void onShowInSearchChanged(boolean enabled) { renderNow(); }
         }).show();
+    }
+
+    private void openSecurityHub() {
+        if (isFinishing() || isDestroyed()) return;
+        new SecurityHubSheet(this, ink, muted, surface, accent,
+                SecurityHubSheet.defaultVaultLauncher(),
+                () -> openId("T01")).show();
     }
 
     private void showRemovedToolNotice(RemovedToolNotice.Entry notice) {

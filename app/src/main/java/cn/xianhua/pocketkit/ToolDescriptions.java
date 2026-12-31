@@ -34,8 +34,9 @@ public final class ToolDescriptions {
         COPY.put("N04", "端口扫描、局域网雷达、域名、IP、测速、短链与网页源码");
         COPY.put("N05", "持久登录态极简浏览器，内置脚本支持后台挂机与视频助手");
         COPY.put("N06", "Wake-on-LAN 局域网唤醒、设备档案与 IPv4/IPv6 CIDR 子网计算拆分");
-        COPY.put("D02", "编码转换、JWT/JSON/正则/哈希、密钥与链接净化、进制/Base64/摩斯");
+        COPY.put("D02", "编码转换、JWT/JSON/正则/哈希、进制转换、Base64 与摩斯电码");
         COPY.put("D03", "加密随机口令与信息熵评估、UUID v7 生成、分享链接去追踪净化");
+        COPY.put("T01", "离线 PKV1 加密存储的 2FA 两步验证动态口令生成器，支持剪贴板自动清除");
         COPY.put("104", "查询词语的近义词和反义词");
         COPY.put("105", "查询地区邮政编码");
         COPY.put("002", "颜色码转换、配色方案、图片取色器与渐变背景制作");

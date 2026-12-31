@@ -129,7 +129,7 @@ public final class TotpActivity extends Activity {
     };
 
     public static boolean supports(String id) {
-        return true;
+        return "T01".equals(id);
     }
 
     public static String limitation(String id) {

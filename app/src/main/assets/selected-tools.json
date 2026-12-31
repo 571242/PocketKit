@@ -839,5 +839,14 @@
     "enhancements": [
       "Wake-on-LAN 设备档案管理、102 字节 UDP 魔术包发送、Wi-Fi 定向广播推导、唤醒后在线检测与历史记录，以及 IPv4/IPv6 CIDR 子网计算与网段拆分"
     ]
+  },
+  {
+    "id": "T01",
+    "name": "TOTP 验证器",
+    "category": "安全与隐私",
+    "module": "totp.TotpActivity",
+    "enhancements": [
+      "离线 PKV1 Argon2id + AES-256-GCM 加密存储 2FA 密钥、防截屏保护与剪贴板 30 秒自动清除"
+    ]
   }
 ]
