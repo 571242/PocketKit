@@ -839,5 +839,14 @@
     "enhancements": [
       "Wake-on-LAN 设备档案管理、102 字节 UDP 魔术包发送、Wi-Fi 定向广播推导、唤醒后在线检测与历史记录，以及 IPv4/IPv6 CIDR 子网计算与网段拆分"
     ]
+  },
+  {
+    "id": "D06",
+    "name": "AI 对话助手",
+    "category": "开发与文本",
+    "module": "llm.LlmChatActivity",
+    "enhancements": [
+      "自定义 OpenAI 兼容 API 接口与模型配置、系统提示词、多轮对话上下文与回复一键复制"
+    ]
   }
 ]

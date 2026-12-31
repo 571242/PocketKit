@@ -84,12 +84,12 @@ public final class ToolCatalogTest {
             require(ToolCatalog.visibleInSearch(archivedId, true), "archived tool must be searchable when Labs in Search is enabled: " + archivedId);
             require(!ToolCatalog.visibleInSearch(archivedId, false), "archived tool must not be searchable when Labs in Search is disabled: " + archivedId);
         }
-        require(found.size() == 115, "catalog did not load expected 115 tools, got " + found.size());
+        require(found.size() == 116, "catalog did not load expected 116 tools, got " + found.size());
         require(aliases == 55, "expected 3 legacy aliases + 52 consolidated tools = 55 aliases, got " + aliases);
         require(archived == 16, "expected 16 archived offline novelties in selected-tools.json, got " + archived);
         require(hidden == aliases + standaloneArchived && hidden == 66,
                 "expected 55 aliases + 11 standalone archived = 66 hidden, got " + hidden);
-        require(found.size() - hidden == 49, "expected 49 visible tools after consolidation and Labs demotion");
+        require(found.size() - hidden == 50, "expected 50 visible tools after consolidation and Labs demotion");
         require(ToolCatalog.canonicalId("048").equals("V01") && ToolCatalog.canonicalId("V02").equals("V01"), "legacy voice pins");
         require(ToolCatalog.canonicalId("V03").equals("V01") && ToolCatalog.canonicalId("080").equals("V01") && ToolCatalog.canonicalId("A08").equals("V01"), "AV workbench aliases");
         require(ToolCatalog.canonicalId("015").equals("I03"), "legacy watermark pin redirects to unified stamp studio");
@@ -139,12 +139,16 @@ public final class ToolCatalogTest {
         require(found.contains("D01") && ToolCatalog.category("D01", "").equals("设备与系统"), "camera rangefinder entry");
         require(found.contains("D04") && ToolCatalog.category("D04", "").equals("设备与系统"), "screen and input test entry");
         require(ToolCatalog.keywords("D04").contains("坏点") && ToolCatalog.keywords("D04").contains("gamepad"), "screen and input test searchable");
+        require(found.contains("D06") && ToolCatalog.visible("D06") && ToolCatalog.category("D06", "").equals("开发与文本"), "LLM chat tool entry");
+        require(ToolCatalog.keywords("D06").contains("大模型") && ToolCatalog.keywords("D06").contains("llm") && ToolCatalog.keywords("D06").contains("chat"), "LLM chat tool bilingual searchable");
+        require(ToolDescriptions.has("D06"), "LLM chat tool D06 has explicit description");
         require(found.contains("I02") && ToolCatalog.category("I02", "").equals("图片处理"), "picture text repair entry");
         require(ToolCatalog.keywords("I02").contains("去字"), "picture text repair searchable");
         require(ToolDescriptions.has("N05") && ToolDescriptions.has("U01"), "flagship tools N05 and U01 have explicit descriptions");
         String manifest = new String(Files.readAllBytes(root.resolve("app/src/main/AndroidManifest.xml")), java.nio.charset.StandardCharsets.UTF_8);
         require(manifest.contains("android:name=\".PatchEditorActivity\""), "picture text repair activity registered");
         require(manifest.contains("android:name=\".ScreenTestActivity\""), "screen test activity registered");
+        require(manifest.contains("android:name=\".llm.LlmChatActivity\""), "LLM chat activity registered");
         require(ToolCatalog.keywords("V01").contains("文字转语音") && ToolCatalog.keywords("V01").contains("视频提取音频"), "merged AV search aliases");
         String main = new String(Files.readAllBytes(root.resolve("app/src/main/java/cn/xianhua/pocketkit/MainActivity.java")), java.nio.charset.StandardCharsets.UTF_8);
         require(main.contains("ToolCatalog.canonicalId(id)") && main.contains("putStringSet(\"pinned\""), "pin migration/persistence");

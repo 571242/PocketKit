@@ -36,6 +36,7 @@ public final class ToolDescriptions {
         COPY.put("N06", "Wake-on-LAN 局域网唤醒、设备档案与 IPv4/IPv6 CIDR 子网计算拆分");
         COPY.put("D02", "编码转换、JWT/JSON/正则/哈希、密钥与链接净化、进制/Base64/摩斯");
         COPY.put("D03", "加密随机口令与信息熵评估、UUID v7 生成、分享链接去追踪净化");
+        COPY.put("D06", "自定义 OpenAI 兼容 API 接口与模型，支持系统提示词与多轮 AI 对话");
         COPY.put("104", "查询词语的近义词和反义词");
         COPY.put("105", "查询地区邮政编码");
         COPY.put("002", "颜色码转换、配色方案、图片取色器与渐变背景制作");
