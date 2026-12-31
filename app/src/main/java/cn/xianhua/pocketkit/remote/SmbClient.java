@@ -10,6 +10,7 @@ import com.hierynomus.mssmb2.SMB2ShareAccess;
 import com.hierynomus.mssmb2.SMBApiException;
 import com.hierynomus.protocol.commons.EnumWithValue.EnumUtils;
 import com.hierynomus.smbj.SMBClient;
+import com.hierynomus.smbj.SmbConfig;
 import com.hierynomus.smbj.auth.AuthenticationContext;
 import com.hierynomus.smbj.connection.Connection;
 import com.hierynomus.smbj.session.Session;
@@ -23,6 +24,7 @@ import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 
 /**
  * SMB2/3 through smbj.
@@ -32,6 +34,10 @@ import java.util.Set;
  * host.
  */
 public final class SmbClient implements RemoteClient {
+
+    static final long RPC_TIMEOUT_MS = 15_000L;
+    static final long SO_TIMEOUT_MS = 20_000L;
+    static final long CLOSE_TIMEOUT_MS = 2_000L;
 
     private final RemoteSession session;
     private SMBClient client;
@@ -51,7 +57,7 @@ public final class SmbClient implements RemoteClient {
         String shareName = session.share == null ? "" : session.share.trim();
         if (shareName.isEmpty()) throw new IOException("没有填写共享名（例如 shared、Users）");
         try {
-            client = new SMBClient();
+            client = new SMBClient(createConfig());
             // Honour the port the user typed: servers behind port forwarding often do not listen
             // on 445, and silently falling back to the default would connect to the wrong place.
             connection = session.port > 0
@@ -85,7 +91,18 @@ public final class SmbClient implements RemoteClient {
         if (status == NtStatus.STATUS_ACCESS_DENIED) return "SMB 拒绝访问：账号没有该共享的权限";
         if (status == NtStatus.STATUS_BAD_NETWORK_NAME) return "SMB 共享不存在：" + session.share;
         if (status == NtStatus.STATUS_OBJECT_NAME_NOT_FOUND) return "SMB 路径不存在";
+        if (status == NtStatus.STATUS_OBJECT_NAME_COLLISION) return "SMB 目标已存在";
         return "SMB 错误：" + (e.getMessage() == null ? status.name() : e.getMessage());
+    }
+
+    static SmbConfig createConfig() {
+        return SmbConfig.builder()
+                .withTimeout(RPC_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                .withReadTimeout(RPC_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                .withWriteTimeout(RPC_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                .withTransactTimeout(RPC_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                .withSoTimeout(SO_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                .build();
     }
 
     @Override public String label() { return "SMB"; }
@@ -239,7 +256,7 @@ public final class SmbClient implements RemoteClient {
                     SMB2CreateDisposition.FILE_OPEN,
                     options);
             try {
-                handle.rename(destination, true);
+                handle.rename(destination, false);
             } finally {
                 handle.close();
             }
@@ -255,37 +272,64 @@ public final class SmbClient implements RemoteClient {
 
     @Override public void close() {
         closed = true;
-        if (share != null) {
-            try {
-                share.close();
-            } catch (Exception ignored) {
-                // Already closed.
-            }
-            share = null;
+        final DiskShare s = share;
+        final Session sess = smbSession;
+        final Connection conn = connection;
+        final SMBClient cli = client;
+        share = null;
+        smbSession = null;
+        connection = null;
+        client = null;
+        if (s == null && sess == null && conn == null && cli == null) return;
+        boolean connected = conn != null && conn.isConnected();
+        if (!connected) {
+            forceClose(conn, cli);
+            return;
         }
-        if (smbSession != null) {
-            try {
-                smbSession.close();
-            } catch (Exception ignored) {
-                // Already closed.
+        Thread closer = new Thread(() -> {
+            if (s != null) {
+                try {
+                    s.close();
+                } catch (Exception ignored) {
+                    // Already closed.
+                }
             }
-            smbSession = null;
+            if (sess != null) {
+                try {
+                    sess.close();
+                } catch (Exception ignored) {
+                    // Already closed.
+                }
+            }
+            forceClose(conn, cli);
+        }, "smb-close");
+        closer.setDaemon(true);
+        closer.start();
+        try {
+            closer.join(CLOSE_TIMEOUT_MS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         }
-        if (connection != null) {
-            try {
-                connection.close();
-            } catch (Exception ignored) {
-                // Already closed.
-            }
-            connection = null;
+        if (closer.isAlive()) {
+            // Half-open link: sever the transport socket immediately instead of stalling close().
+            forceClose(conn, cli);
         }
-        if (client != null) {
+    }
+
+    private static void forceClose(Connection conn, SMBClient cli) {
+        if (conn != null) {
             try {
-                client.close();
+                conn.close(true);
             } catch (Exception ignored) {
                 // Already closed.
             }
-            client = null;
+        }
+        if (cli != null) {
+            try {
+                cli.close();
+            } catch (Exception ignored) {
+                // Already closed.
+            }
         }
     }
 
