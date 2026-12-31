@@ -1700,7 +1700,7 @@ public final class ManagerActivity extends BaseToolActivity {
         startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
                 .addCategory(Intent.CATEGORY_OPENABLE)
                 .setType("*/*")
-                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION), FILE);
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), FILE);
     }
 
     @Override
@@ -1715,7 +1715,7 @@ public final class ManagerActivity extends BaseToolActivity {
             return;
         }
         Uri uri = data.getData();
-        if (request == TREE || request == FILE) {
+        if (request == TREE) {
             try {
                 if ((data.getFlags() & Intent.FLAG_GRANT_WRITE_URI_PERMISSION) != 0) {
                     getContentResolver().takePersistableUriPermission(uri,
@@ -1724,7 +1724,13 @@ public final class ManagerActivity extends BaseToolActivity {
                     getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
                 }
             } catch (SecurityException ignored) {
-                status.setText("此来源只提供临时授权");
+                int persistedCount = 0;
+                try {
+                    persistedCount = getContentResolver().getPersistedUriPermissions().size();
+                } catch (RuntimeException ignoredCount) {
+                    // Fall back to default message if persisted grants cannot be queried.
+                }
+                status.setText(SafQuotaHint.securityExceptionMessage(persistedCount, Build.VERSION.SDK_INT));
             }
         }
         if (request == TREE) {

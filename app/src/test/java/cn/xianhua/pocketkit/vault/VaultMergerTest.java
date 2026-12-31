@@ -110,4 +110,39 @@ public class VaultMergerTest {
         assertEquals(mergedAB, mergedBA);
         assertTrue(mergedAB.getEntries().get(0).isDeleted());
     }
+
+    @Test
+    public void unlockMigratedVaultMergesCleanlyWithUnmigratedPeer() throws Exception {
+        VaultEntry legacyEntry = VaultEntry.newCredential("GitHub")
+                .id("shared-legacy-totp")
+                .username("alice@example.com")
+                .category("totp")
+                .customField("totp_secret", "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ")
+                .customField("totp_issuer", "GitHub")
+                .customField("totp_digits", "6")
+                .customField("totp_period", "30")
+                .customField("totp_algorithm", "SHA1")
+                .createdAtEpochMs(1_000L)
+                .updatedAtEpochMs(1_000L)
+                .revision(1L)
+                .build();
+
+        VaultDocument unmigratedPeer = VaultDocument.create(
+                "vault-sync-1", 1L, 1_000L, 1_000L, Arrays.asList(legacyEntry));
+        VaultDocument migratedDevice = unmigratedPeer.normalizeLegacyTotpEntries(2_000L);
+
+        VaultDocument mergedAB = VaultMerger.merge(migratedDevice, unmigratedPeer);
+        VaultDocument mergedBA = VaultMerger.merge(unmigratedPeer, migratedDevice);
+
+        assertEquals(mergedAB, mergedBA);
+        assertEquals(1, mergedAB.getEntries().size());
+        VaultEntry winner = mergedAB.getEntries().get(0);
+        assertEquals("shared-legacy-totp", winner.getId());
+        assertEquals(VaultEntry.Type.TOTP, winner.getType());
+        assertEquals(1_000L, winner.getCreatedAtEpochMs());
+        assertTrue(winner.hasTotp());
+        assertEquals(1, mergedAB.listAuthenticatorItems().size());
+        assertEquals("287082", mergedAB.listAuthenticatorItems().get(0).generateCode(59L));
+        assertEquals(mergedAB, VaultMerger.merge(mergedAB, mergedAB));
+    }
 }

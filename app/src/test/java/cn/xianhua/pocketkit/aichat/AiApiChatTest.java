@@ -89,6 +89,83 @@ public final class AiApiChatTest {
     }
 
     @Test
+    public void testApiProfileDelegatesBareHostAndRejectsEmbeddedCredentials() {
+        assertEquals("https://api.openai.com/v1", ApiProfile.normalizeBaseUrl("https://api.openai.com"));
+        assertEquals("https://api.openai.com/v1", ApiProfile.normalizeBaseUrl("https://api.openai.com/"));
+        assertEquals("https://proxy.example.com/openai/v1",
+                ApiProfile.normalizeBaseUrl("https://proxy.example.com/openai"));
+        assertEquals("https://api.openai.com/v1",
+                ApiProfile.normalizeBaseUrl("https://api.openai.com/models/"));
+        assertEquals("http://127.0.0.1:11434/v1",
+                ApiProfile.normalizeBaseUrl("http://127.0.0.1:11434"));
+
+        ApiProfile bareHost = new ApiProfile(
+                "p-bare", "OpenAI Bare", "https://api.openai.com", "sk-test-1234567890",
+                "gpt-4o-mini", null);
+        assertEquals("https://api.openai.com/v1", bareHost.baseUrl);
+        assertEquals("https://api.openai.com/v1/models", bareHost.modelsEndpoint());
+        assertEquals("https://api.openai.com/v1/chat/completions", bareHost.chatCompletionsEndpoint());
+        assertEquals("", bareHost.validationError());
+
+        ApiProfile embeddedCreds = new ApiProfile(
+                "p-creds", "Creds", "https://user:pass@api.openai.com/v1", "", "gpt-4o-mini", null);
+        String credsError = embeddedCreds.validationError();
+        assertFalse("Embedded credentials must fail validation", credsError.isEmpty());
+        assertTrue("Error should guide user to API Key field", credsError.contains("API Key"));
+
+        OpenAiCompatClient client = new OpenAiCompatClient();
+        OpenAiCompatClient.ConnectivityResult rejected = client.testConnectivity(embeddedCreds);
+        assertFalse("Client must reject profile with embedded credentials", rejected.ok);
+        assertEquals(0, rejected.httpCode);
+        assertEquals(credsError, rejected.error);
+    }
+
+    @Test
+    public void testLegacyStoredBareHostProfileNormalizesOnLoad() throws Exception {
+        KeyGenerator gen = KeyGenerator.getInstance("AES");
+        gen.init(256);
+        SecretKey key = gen.generateKey();
+
+        MemoryKvStore kv = new MemoryKvStore();
+        String sealedKey = ApiProfileStore.aesGcmSeal(key, "sk-legacy-key-123456");
+        JSONArray legacy = new JSONArray().put(new JSONObject()
+                .put("id", "legacy-1")
+                .put("name", "Legacy Bare")
+                .put("baseUrl", "https://api.openai.com")
+                .put("apiKey", sealedKey)
+                .put("defaultModel", "gpt-4o-mini")
+                .put("models", new JSONArray().put("gpt-4o-mini")));
+        kv.putStringCommit("profiles_v1", legacy.toString());
+
+        ApiProfileStore store = new ApiProfileStore(kv, new ApiProfileStore.SecretSealer() {
+            @Override public String seal(String plaintext) { return ApiProfileStore.aesGcmSeal(key, plaintext); }
+            @Override public String open(String sealed) { return ApiProfileStore.aesGcmOpen(key, sealed); }
+        });
+
+        List<ApiProfile> loaded = store.loadProfiles();
+        assertEquals(1, loaded.size());
+        assertEquals("https://api.openai.com/v1", loaded.get(0).baseUrl);
+        assertEquals("sk-legacy-key-123456", loaded.get(0).apiKey);
+        assertEquals("", loaded.get(0).validationError());
+    }
+
+    @Test
+    public void testD05UiCopyDisclosesDeviceLocalAndroidKeyStoreStorage() {
+        String limit = LocalToolsActivity.limitation("D05");
+        assertTrue("Limitations must mention AndroidKeyStore", limit.contains("AndroidKeyStore"));
+        assertTrue("Limitations must mention PKV1 non-sync status", limit.contains("PKV1"));
+
+        ApiProfile profile = new ApiProfile(
+                "p1", "OpenAI", "https://api.openai.com", "sk-secret1234567890",
+                "gpt-4o-mini", Collections.singletonList("gpt-4o-mini"));
+        String summary = AiApiChatTool.formatProfileSummary(profile);
+        assertTrue("Summary must show normalized /v1 endpoint", summary.contains("https://api.openai.com/v1"));
+        assertTrue("Summary must mention AndroidKeyStore", summary.contains("AndroidKeyStore"));
+        assertTrue("Summary must mention PKV1", summary.contains("PKV1"));
+        assertFalse("Summary must never leak plaintext API key", summary.contains("sk-secret1234567890"));
+    }
+
+    @Test
     public void testProfileStoreAesGcmRoundTripAndFailClosed() throws Exception {
         KeyGenerator gen = KeyGenerator.getInstance("AES");
         gen.init(256);

@@ -62,8 +62,22 @@ public final class VaultSyncEngine {
         if (masterPassword == null || masterPassword.length == 0) {
             throw new VaultException(VaultException.ErrorCode.INVALID_FORMAT, "Master password must not be empty");
         }
-
         VaultDocument localDoc = localStore.exists() ? localStore.unlock(masterPassword) : null;
+        return syncWithLocalDocument(localStore, localDoc, transport, masterPassword);
+    }
+
+    static SyncResult syncWithLocalDocument(
+            VaultStore localStore,
+            VaultDocument initialLocalDoc,
+            VaultSyncTransport transport,
+            char[] masterPassword) throws VaultException {
+        Objects.requireNonNull(localStore, "localStore");
+        Objects.requireNonNull(transport, "transport");
+        if (masterPassword == null || masterPassword.length == 0) {
+            throw new VaultException(VaultException.ErrorCode.INVALID_FORMAT, "Master password must not be empty");
+        }
+
+        VaultDocument localDoc = initialLocalDoc;
 
         for (int attempt = 0; attempt <= MAX_CONFLICT_RETRIES; attempt++) {
             VaultSyncTransport.RemoteSnapshot remoteSnapshot = transport.download();

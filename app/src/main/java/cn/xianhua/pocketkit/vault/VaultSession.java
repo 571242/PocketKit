@@ -1,5 +1,8 @@
 package cn.xianhua.pocketkit.vault;
 
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
@@ -15,6 +18,12 @@ import java.util.function.LongSupplier;
  * <p>Holds an owned copy of the master password {@code char[]} (master password only; no
  * recovery keys or secondary key-wrapping layers) and zeroizes it immediately when
  * {@link #lock()} or {@link #close()} is called or the auto-lock timeout elapses.
+ *
+ * <p>All mutations ({@link #mutate(DocumentMutator)}, {@link #save(VaultDocument)},
+ * {@link #upsertEntry(VaultEntry)}, {@link #deleteEntry(String, long)},
+ * {@link #sync(VaultSyncTransport)}, backup imports, and Secure-Note staging/extraction)
+ * serialize on this session and broadcast updated {@link VaultDocument} snapshots to registered
+ * {@link DocumentListener}s.
  */
 public final class VaultSession implements AutoCloseable {
 
@@ -30,10 +39,21 @@ public final class VaultSession implements AutoCloseable {
         }
     }
 
+    /** Listener notified whenever the authoritative {@link VaultDocument} changes. */
+    public interface DocumentListener {
+        void onDocumentUpdated(VaultDocument document);
+    }
+
+    /** Atomic transformation applied to the authoritative {@link VaultDocument} under the session lock. */
+    public interface DocumentMutator {
+        VaultDocument apply(VaultDocument current) throws VaultException;
+    }
+
     private final VaultStore store;
     private final long autoLockTimeoutMs;
     private final LongSupplier clockMs;
     private final List<Runnable> lockListeners = new CopyOnWriteArrayList<>();
+    private final List<DocumentListener> documentListeners = new ArrayList<>();
 
     private char[] masterPassword;
     private VaultDocument currentDocument;
@@ -82,6 +102,30 @@ public final class VaultSession implements AutoCloseable {
         validatePasswordForFactory(masterPassword);
         VaultDocument unlocked = store.unlock(masterPassword);
         return new VaultSession(store, masterPassword, unlocked);
+    }
+
+    public VaultStore getStore() {
+        return store;
+    }
+
+    /**
+     * Registers a listener notified whenever this session's authoritative {@link VaultDocument}
+     * is updated.
+     */
+    public synchronized void addDocumentListener(DocumentListener listener) {
+        Objects.requireNonNull(listener, "listener");
+        if (isUnlocked() && !documentListeners.contains(listener)) {
+            documentListeners.add(listener);
+        }
+    }
+
+    /**
+     * Unregisters a previously added document listener.
+     */
+    public synchronized void removeDocumentListener(DocumentListener listener) {
+        if (listener != null) {
+            documentListeners.remove(listener);
+        }
     }
 
     /**
@@ -185,110 +229,244 @@ public final class VaultSession implements AutoCloseable {
         return currentDocument;
     }
 
-    public synchronized VaultDocument save(VaultDocument updated) throws VaultException {
-        requireUnlockedLocked();
-        VaultDocument saved = store.save(updated, masterPassword);
-        this.currentDocument = saved;
-        this.lastActivityEpochMs = clockMs.getAsLong();
-        return saved;
+    /**
+     * Executes an atomic read-modify-write against the authoritative {@link VaultDocument}.
+     * If {@code mutator} returns {@code null} or the exact same {@link VaultDocument} reference,
+     * no write is performed.
+     */
+    public VaultDocument mutate(DocumentMutator mutator) throws VaultException {
+        Objects.requireNonNull(mutator, "mutator");
+        VaultDocument updatedDoc;
+        List<DocumentListener> listenersToNotify;
+        synchronized (this) {
+            requireUnlockedLocked();
+            VaultDocument next = mutator.apply(currentDocument);
+            if (next == null || next == currentDocument) {
+                return currentDocument;
+            }
+            updatedDoc = store.save(next, masterPassword);
+            this.currentDocument = updatedDoc;
+            this.lastActivityEpochMs = clockMs.getAsLong();
+            listenersToNotify = new ArrayList<>(documentListeners);
+        }
+        notifyDocumentListeners(listenersToNotify, updatedDoc);
+        return updatedDoc;
     }
 
-    public synchronized VaultDocument upsertEntry(VaultEntry entry) throws VaultException {
-        requireUnlockedLocked();
-        return save(currentDocument.withUpsertedEntry(entry));
+    public VaultDocument save(VaultDocument updated) throws VaultException {
+        Objects.requireNonNull(updated, "updated");
+        VaultDocument savedDoc;
+        List<DocumentListener> listenersToNotify;
+        synchronized (this) {
+            requireUnlockedLocked();
+            savedDoc = store.save(updated, masterPassword);
+            this.currentDocument = savedDoc;
+            this.lastActivityEpochMs = clockMs.getAsLong();
+            listenersToNotify = new ArrayList<>(documentListeners);
+        }
+        notifyDocumentListeners(listenersToNotify, savedDoc);
+        return savedDoc;
     }
 
-    public synchronized VaultDocument deleteEntry(String entryId, long deletedAtEpochMs) throws VaultException {
-        requireUnlockedLocked();
-        return save(currentDocument.withDeletedEntry(entryId, deletedAtEpochMs));
+    public VaultDocument upsertEntry(VaultEntry entry) throws VaultException {
+        Objects.requireNonNull(entry, "entry");
+        return mutate(current -> current.withUpsertedEntry(entry));
     }
 
-    public synchronized VaultSyncEngine.SyncResult sync(VaultSyncTransport transport) throws VaultException {
-        requireUnlockedLocked();
-        VaultSyncEngine.SyncResult result = VaultSyncEngine.sync(store, transport, masterPassword);
-        this.currentDocument = result.getDocument();
-        this.lastActivityEpochMs = clockMs.getAsLong();
+    public VaultDocument deleteEntry(String entryId, long deletedAtEpochMs) throws VaultException {
+        Objects.requireNonNull(entryId, "entryId");
+        return mutate(current -> current.withDeletedEntry(entryId, deletedAtEpochMs));
+    }
+
+    public VaultSyncEngine.SyncResult sync(VaultSyncTransport transport) throws VaultException {
+        Objects.requireNonNull(transport, "transport");
+        VaultSyncEngine.SyncResult result;
+        VaultDocument updatedDoc;
+        List<DocumentListener> listenersToNotify;
+        synchronized (this) {
+            requireUnlockedLocked();
+            result = VaultSyncEngine.syncWithLocalDocument(store, currentDocument, transport, masterPassword);
+            updatedDoc = result.getDocument();
+            this.currentDocument = updatedDoc;
+            this.lastActivityEpochMs = clockMs.getAsLong();
+            listenersToNotify = new ArrayList<>(documentListeners);
+        }
+        notifyDocumentListeners(listenersToNotify, updatedDoc);
         return result;
+    }
+
+    /**
+     * Validates, decrypts, and replaces the local vault with an encrypted {@code PKV1} backup
+     * using this session's master password, updating the authoritative in-memory document.
+     */
+    public VaultDocument importBackupBytes(byte[] backupBytes) throws VaultException {
+        VaultDocument imported;
+        List<DocumentListener> listenersToNotify;
+        synchronized (this) {
+            requireUnlockedLocked();
+            imported = store.importBackupBytes(backupBytes, masterPassword);
+            this.currentDocument = imported;
+            this.lastActivityEpochMs = clockMs.getAsLong();
+            listenersToNotify = new ArrayList<>(documentListeners);
+        }
+        notifyDocumentListeners(listenersToNotify, imported);
+        return imported;
+    }
+
+    public VaultDocument importBackup(InputStream in) throws VaultException {
+        Objects.requireNonNull(in, "in");
+        VaultDocument imported;
+        List<DocumentListener> listenersToNotify;
+        synchronized (this) {
+            requireUnlockedLocked();
+            imported = store.importBackup(in, masterPassword);
+            this.currentDocument = imported;
+            this.lastActivityEpochMs = clockMs.getAsLong();
+            listenersToNotify = new ArrayList<>(documentListeners);
+        }
+        notifyDocumentListeners(listenersToNotify, imported);
+        return imported;
+    }
+
+    /**
+     * Validates, decrypts, and deterministically merges an encrypted {@code PKV1} backup into
+     * this session's authoritative document, persisting atomically and notifying listeners.
+     */
+    public VaultDocument importAndMergeBackupBytes(byte[] backupBytes) throws VaultException {
+        VaultDocument merged;
+        List<DocumentListener> listenersToNotify;
+        synchronized (this) {
+            requireUnlockedLocked();
+            Pkv1Envelope.inspectHeader(backupBytes);
+            byte[] plaintext = null;
+            try {
+                plaintext = Pkv1Envelope.decrypt(backupBytes, masterPassword);
+                VaultDocument imported = VaultDocument.fromJsonBytes(plaintext);
+                VaultDocument target = VaultMerger.merge(currentDocument, imported);
+                store.persistAndReturnEnvelope(target, masterPassword);
+                merged = target;
+            } finally {
+                VaultKeyDerivation.wipe(plaintext);
+            }
+            this.currentDocument = merged;
+            this.lastActivityEpochMs = clockMs.getAsLong();
+            listenersToNotify = new ArrayList<>(documentListeners);
+        }
+        notifyDocumentListeners(listenersToNotify, merged);
+        return merged;
+    }
+
+    public VaultDocument importAndMergeBackup(InputStream in) throws VaultException {
+        Objects.requireNonNull(in, "in");
+        VaultDocument merged;
+        List<DocumentListener> listenersToNotify;
+        synchronized (this) {
+            requireUnlockedLocked();
+            merged = store.importAndMergeBackup(in, masterPassword);
+            this.currentDocument = merged;
+            this.lastActivityEpochMs = clockMs.getAsLong();
+            listenersToNotify = new ArrayList<>(documentListeners);
+        }
+        notifyDocumentListeners(listenersToNotify, merged);
+        return merged;
+    }
+
+    public synchronized byte[] exportBackupBytes() throws VaultException {
+        requireUnlockedLocked();
+        return store.exportBackupBytes(masterPassword);
+    }
+
+    public synchronized void exportBackup(OutputStream out) throws VaultException {
+        Objects.requireNonNull(out, "out");
+        requireUnlockedLocked();
+        store.exportBackup(masterPassword, out);
+    }
+
+    /**
+     * Rotates the vault master password while keeping this session unlocked and updating the
+     * held password buffer (zeroizing the previous buffer immediately).
+     */
+    public VaultDocument changeMasterPassword(char[] newPassword) throws VaultException {
+        validatePasswordForFactory(newPassword);
+        VaultDocument updatedDoc;
+        List<DocumentListener> listenersToNotify;
+        synchronized (this) {
+            requireUnlockedLocked();
+            updatedDoc = store.changeMasterPassword(masterPassword, newPassword);
+            char[] nextCopy = Arrays.copyOf(newPassword, newPassword.length);
+            VaultKeyDerivation.wipe(masterPassword);
+            this.masterPassword = nextCopy;
+            this.currentDocument = updatedDoc;
+            this.lastActivityEpochMs = clockMs.getAsLong();
+            listenersToNotify = new ArrayList<>(documentListeners);
+        }
+        notifyDocumentListeners(listenersToNotify, updatedDoc);
+        return updatedDoc;
     }
 
     /**
      * Persists a confirmed Secure Note into the encrypted vault.
      */
-    public synchronized VaultDocument stageSecureNote(
+    public VaultDocument stageSecureNote(
             String title,
             String category,
             String decodedText,
             String sourceFormat) throws VaultException {
-        requireUnlockedLocked();
-        VaultEntry note = VaultDocumentImporter.buildSecureNoteEntry(title, category, decodedText, sourceFormat);
-        VaultDocument updated = currentDocument.withAddedEntry(note);
-        VaultDocument saved = store.save(updated, masterPassword);
-        this.currentDocument = saved;
-        this.lastActivityEpochMs = clockMs.getAsLong();
-        return saved;
+        return mutate(current -> {
+            VaultEntry note = VaultDocumentImporter.buildSecureNoteEntry(title, category, decodedText, sourceFormat);
+            return current.withAddedEntry(note);
+        });
     }
 
     /**
      * Atomically writes a user-confirmed structured credential entry and optionally marks or
      * removes the extracted lines in the source Secure Note in a single encrypted PKV1 save.
      */
-    public synchronized VaultDocument confirmExtractCredential(
+    public VaultDocument confirmExtractCredential(
             String sourceNoteId,
             Set<Integer> selectedLineIndices,
             VaultEntry confirmedCredential,
             SecureNoteLineEditor.PostExtractAction postAction) throws VaultException {
-        requireUnlockedLocked();
-        Objects.requireNonNull(confirmedCredential, "confirmedCredential");
-        if (confirmedCredential.getType() != VaultEntry.Type.CREDENTIAL) {
-            throw new IllegalArgumentException("Extracted entry must be of type CREDENTIAL");
-        }
+        return mutate(current -> {
+            Objects.requireNonNull(confirmedCredential, "confirmedCredential");
+            if (confirmedCredential.getType() != VaultEntry.Type.CREDENTIAL) {
+                throw new IllegalArgumentException("Extracted entry must be of type CREDENTIAL");
+            }
 
-        VaultDocument nextDoc = currentDocument.withAddedEntry(confirmedCredential);
+            VaultDocument nextDoc = current.withAddedEntry(confirmedCredential);
 
-        if (sourceNoteId != null
-                && !sourceNoteId.isEmpty()
-                && postAction != null
-                && postAction != SecureNoteLineEditor.PostExtractAction.KEEP_UNCHANGED
-                && selectedLineIndices != null
-                && !selectedLineIndices.isEmpty()) {
-            VaultEntry sourceNote = nextDoc.findEntryById(sourceNoteId);
-            if (sourceNote != null && sourceNote.getType() == VaultEntry.Type.SECURE_NOTE) {
-                String updatedNotes = SecureNoteLineEditor.applyPostExtractAction(
-                        sourceNote.getNotes(), selectedLineIndices, postAction);
-                if (!updatedNotes.equals(sourceNote.getNotes())) {
-                    VaultEntry updatedSource = sourceNote.toBuilder()
-                            .notes(updatedNotes)
-                            .updatedAtEpochMs(clockMs.getAsLong())
-                            .revision(sourceNote.getRevision() + 1L)
-                            .build();
-                    nextDoc = nextDoc.withUpdatedEntry(updatedSource);
+            if (sourceNoteId != null
+                    && !sourceNoteId.isEmpty()
+                    && postAction != null
+                    && postAction != SecureNoteLineEditor.PostExtractAction.KEEP_UNCHANGED
+                    && selectedLineIndices != null
+                    && !selectedLineIndices.isEmpty()) {
+                VaultEntry sourceNote = nextDoc.findEntryById(sourceNoteId);
+                if (sourceNote != null && sourceNote.getType() == VaultEntry.Type.SECURE_NOTE) {
+                    String updatedNotes = SecureNoteLineEditor.applyPostExtractAction(
+                            sourceNote.getNotes(), selectedLineIndices, postAction);
+                    if (!updatedNotes.equals(sourceNote.getNotes())) {
+                        VaultEntry updatedSource = sourceNote.toBuilder()
+                                .notes(updatedNotes)
+                                .updatedAtEpochMs(clockMs.getAsLong())
+                                .revision(sourceNote.getRevision() + 1L)
+                                .build();
+                        nextDoc = nextDoc.withUpdatedEntry(updatedSource);
+                    }
                 }
             }
-        }
 
-        VaultDocument saved = store.save(nextDoc, masterPassword);
-        this.currentDocument = saved;
-        this.lastActivityEpochMs = clockMs.getAsLong();
-        return saved;
+            return nextDoc;
+        });
     }
 
-    public synchronized VaultDocument saveEntry(VaultEntry entry) throws VaultException {
-        requireUnlockedLocked();
+    public VaultDocument saveEntry(VaultEntry entry) throws VaultException {
         Objects.requireNonNull(entry, "entry");
-        VaultDocument nextDoc = currentDocument.withUpdatedEntry(entry);
-        VaultDocument saved = store.save(nextDoc, masterPassword);
-        this.currentDocument = saved;
-        this.lastActivityEpochMs = clockMs.getAsLong();
-        return saved;
+        return mutate(current -> current.withUpdatedEntry(entry));
     }
 
-    public synchronized VaultDocument deleteEntry(String entryId) throws VaultException {
-        requireUnlockedLocked();
-        VaultDocument nextDoc = currentDocument.withRemovedEntry(entryId);
-        VaultDocument saved = store.save(nextDoc, masterPassword);
-        this.currentDocument = saved;
-        this.lastActivityEpochMs = clockMs.getAsLong();
-        return saved;
+    public VaultDocument deleteEntry(String entryId) throws VaultException {
+        return mutate(current -> current.withRemovedEntry(entryId));
     }
 
     /**
@@ -302,9 +480,40 @@ public final class VaultSession implements AutoCloseable {
             wipePasswordLocked();
             currentDocument = null;
             lastActivityEpochMs = 0L;
+            documentListeners.clear();
         }
         if (wasUnlocked) {
             notifyLocked();
+        }
+    }
+
+    /**
+     * Constant-time verification of {@code candidate} against this unlocked session's password.
+     */
+    synchronized boolean matchesPassword(char[] candidate) {
+        if (!isUnlocked() || masterPassword == null || candidate == null) {
+            return false;
+        }
+        int diff = masterPassword.length ^ candidate.length;
+        int maxLen = Math.max(masterPassword.length, candidate.length);
+        for (int i = 0; i < maxLen; i++) {
+            char a = i < masterPassword.length ? masterPassword[i] : 0;
+            char b = i < candidate.length ? candidate[i] : 0;
+            diff |= (a ^ b);
+        }
+        return diff == 0;
+    }
+
+    private static void notifyDocumentListeners(List<DocumentListener> listeners, VaultDocument doc) {
+        if (listeners == null || listeners.isEmpty() || doc == null) {
+            return;
+        }
+        for (DocumentListener listener : listeners) {
+            try {
+                listener.onDocumentUpdated(doc);
+            } catch (RuntimeException ignored) {
+                // Never allow a faulty listener to break persistence or other subscribers.
+            }
         }
     }
 
@@ -335,6 +544,7 @@ public final class VaultSession implements AutoCloseable {
             wipePasswordLocked();
             currentDocument = null;
             lastActivityEpochMs = 0L;
+            documentListeners.clear();
             notifyLocked();
             return true;
         }
