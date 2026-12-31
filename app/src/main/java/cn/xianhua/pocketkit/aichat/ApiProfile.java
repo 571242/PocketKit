@@ -1,11 +1,10 @@
 package cn.xianhua.pocketkit.aichat;
 
-import java.net.URI;
+import cn.xianhua.pocketkit.llm.OpenAiUrlNormalizer;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Objects;
 
 /**
@@ -65,28 +64,29 @@ public final class ApiProfile {
         return new ApiProfile(id, name, baseUrl, apiKey, nextDefault, updatedModels);
     }
 
-    /** Normalizes a user-supplied OpenAI-compatible base URL. */
+    /**
+     * Normalizes a user-supplied OpenAI-compatible base URL via {@link OpenAiUrlNormalizer}.
+     *
+     * <p>Bare hosts automatically receive {@code /v1}. Invalid URLs (such as unsupported schemes
+     * or URLs with embedded credentials) are returned trimmed without throwing so callers can
+     * construct an {@link ApiProfile} and surface a localized message via {@link #validationError()}.
+     */
     public static String normalizeBaseUrl(String raw) {
         if (raw == null) {
             return "";
         }
         String trimmed = raw.trim();
-        while (trimmed.endsWith("/")) {
-            trimmed = trimmed.substring(0, trimmed.length() - 1);
+        if (trimmed.isEmpty()) {
+            return "";
         }
-        String lower = trimmed.toLowerCase(Locale.ROOT);
-        if (lower.endsWith("/chat/completions")) {
-            trimmed = trimmed.substring(0, trimmed.length() - "/chat/completions".length());
-        } else if (lower.endsWith("/models")) {
-            trimmed = trimmed.substring(0, trimmed.length() - "/models".length());
+        try {
+            return OpenAiUrlNormalizer.normalizeBaseUrl(trimmed);
+        } catch (IllegalArgumentException ignored) {
+            return trimmed;
         }
-        while (trimmed.endsWith("/")) {
-            trimmed = trimmed.substring(0, trimmed.length() - 1);
-        }
-        return trimmed;
     }
 
-    /** Validates that the profile has a valid http/https base URL and non-empty name. */
+    /** Validates that the profile has a valid http/https base URL (without embedded credentials) and non-empty name. */
     public String validationError() {
         if (name.isEmpty()) {
             return "请填写配置名称。";
@@ -95,16 +95,19 @@ public final class ApiProfile {
             return "请填写 API Base URL（例如 https://api.openai.com/v1）。";
         }
         try {
-            URI uri = URI.create(baseUrl);
-            String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
-            if (!"https".equals(scheme) && !"http".equals(scheme)) {
+            OpenAiUrlNormalizer.normalizeBaseUrl(baseUrl);
+        } catch (IllegalArgumentException e) {
+            String msg = e.getMessage() == null ? "" : e.getMessage();
+            if (msg.contains("embedded credentials")) {
+                return "Base URL 不可包含内嵌凭据（user:pass@），请将密钥填写到 API Key 字段。";
+            }
+            if (msg.contains("scheme")) {
                 return "Base URL 仅支持 http:// 或 https:// 协议。";
             }
-            if (uri.getHost() == null || uri.getHost().trim().isEmpty()) {
+            if (msg.contains("valid host")) {
                 return "Base URL 缺少有效主机名。";
             }
-        } catch (IllegalArgumentException e) {
-            return "Base URL 格式无效：" + e.getMessage();
+            return "Base URL 格式无效：" + (msg.isEmpty() ? "请检查地址格式" : msg);
         }
         return "";
     }
