@@ -70,6 +70,8 @@ public class VaultStoreTest {
 
         byte[] rawAfterSave = Files.readAllBytes(store.getVaultFile().toPath());
         Pkv1Header header2 = Pkv1Envelope.inspectHeader(rawAfterSave);
+        assertFalse("Consecutive save must use a fresh 32-byte random salt",
+                Arrays.equals(header1.getSalt(), header2.getSalt()));
         assertFalse("Consecutive save must use a fresh 12-byte nonce",
                 Arrays.equals(header1.getNonce(), header2.getNonce()));
         assertFalse("Consecutive save must produce distinct ciphertext",

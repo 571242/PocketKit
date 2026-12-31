@@ -1,6 +1,9 @@
 package cn.xianhua.pocketkit.proxy;
 
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -145,27 +148,50 @@ public final class NetworkHandoffCoordinator {
     public long selectBestCandidate() {
         Candidate best = null;
         for (Candidate candidate : candidates.values()) {
-            if (best == null || isBetter(candidate, best)) {
+            if (best == null || compareCandidates(candidate, best) < 0) {
                 best = candidate;
             }
         }
         return best == null ? NO_NETWORK : best.netHandle;
     }
 
-    private boolean isBetter(Candidate candidate, Candidate currentBest) {
-        if (candidate.validated != currentBest.validated) {
-            return candidate.validated;
+    /**
+     * Returns all tracked physical network handles ordered deterministically by the same priority
+     * rules as {@link #selectBestCandidate()} (validated &gt; unmetered &gt; sticky active &gt;
+     * insertion order).
+     */
+    public List<Long> rankCandidates() {
+        if (candidates.isEmpty()) {
+            return Collections.emptyList();
         }
-        if (candidate.metered != currentBest.metered) {
-            return !candidate.metered;
+        List<Candidate> ordered = new ArrayList<>(candidates.values());
+        ordered.sort(this::compareCandidates);
+        List<Long> handles = new ArrayList<>(ordered.size());
+        for (Candidate candidate : ordered) {
+            handles.add(candidate.netHandle);
         }
-        boolean candidateIsActive = hasReportedDefault
+        return Collections.unmodifiableList(handles);
+    }
+
+    private int compareCandidates(Candidate a, Candidate b) {
+        if (a.validated != b.validated) {
+            return a.validated ? -1 : 1;
+        }
+        if (a.metered != b.metered) {
+            return a.metered ? 1 : -1;
+        }
+        boolean aIsActive = isStickyActive(a);
+        boolean bIsActive = isStickyActive(b);
+        if (aIsActive != bIsActive) {
+            return aIsActive ? -1 : 1;
+        }
+        return 0;
+    }
+
+    private boolean isStickyActive(Candidate candidate) {
+        return hasReportedDefault
                 && committedNetHandle != NO_NETWORK
                 && candidate.netHandle == committedNetHandle;
-        boolean bestIsActive = hasReportedDefault
-                && committedNetHandle != NO_NETWORK
-                && currentBest.netHandle == committedNetHandle;
-        return candidateIsActive && !bestIsActive;
     }
 
     /**
