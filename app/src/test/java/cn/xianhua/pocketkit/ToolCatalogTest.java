@@ -30,8 +30,10 @@ public final class ToolCatalogTest {
             if (!ToolCatalog.visible(id)) hidden++;
         }
         require(found.size() > 80, "catalog did not load");
-        require(hidden == 2, "only merged voice aliases should be hidden");
+        require(hidden == 3, "only merged voice and watermark aliases should be hidden");
         require(ToolCatalog.canonicalId("048").equals("V01") && ToolCatalog.canonicalId("V02").equals("V01"), "legacy voice pins");
+        require(ToolCatalog.canonicalId("015").equals("I03"), "legacy watermark pin redirects to unified stamp studio");
+        require(ToolCatalog.keywords("I03").contains("水印") && ToolCatalog.keywords("I03").contains("加密"), "unified stamp/watermark/PDF security searchable");
         require(ToolCatalog.canonicalId("034").equals("034"), "normal pin preserved");
         require(ToolCatalog.category("071", "").equals("自动化"), "ticket helper purpose");
         require(ToolCatalog.category("A08", "").equals("影音变声"), "video purpose");

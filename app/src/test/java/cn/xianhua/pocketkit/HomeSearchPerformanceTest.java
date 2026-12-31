@@ -63,7 +63,7 @@ public final class HomeSearchPerformanceTest {
         for (ToolRegistry.Entry e : entries) {
             if (ToolCatalog.visible(e.id)) visible.add(e);
         }
-        require(visible.size() == 118, "Expected 118 visible tools, got " + visible.size());
+        require(visible.size() == 117, "Expected 117 visible tools, got " + visible.size());
 
         verifySearchEquivalence(visible);
         benchmarkSearch(visible);

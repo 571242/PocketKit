@@ -71,6 +71,8 @@ public final class StampComposeView extends View {
     private int currentPageIndex;
     private PlacedStamp selected;
     private SelectionListener listener;
+    private PdfSecurityCore.WatermarkSpec watermarkSpec;
+    private boolean watermarkVisibleOnPage = true;
 
     private boolean draggingMove;
     private boolean draggingHandle;
@@ -177,6 +179,12 @@ public final class StampComposeView extends View {
 
     public void invalidateOverlay() { invalidate(); }
 
+    public void setWatermark(PdfSecurityCore.WatermarkSpec spec, boolean visibleOnCurrentPage) {
+        this.watermarkSpec = spec;
+        this.watermarkVisibleOnPage = visibleOnCurrentPage;
+        invalidate();
+    }
+
     private void notifySelection() {
         if (listener != null) listener.onSelectionChanged(selected);
     }
@@ -233,6 +241,15 @@ public final class StampComposeView extends View {
         }
         stampPaint.setXfermode(null);
         stampPaint.setAlpha(255);
+
+        if (watermarkSpec != null && watermarkSpec.isActive() && watermarkVisibleOnPage) {
+            canvas.save();
+            canvas.clipRect(pageRect);
+            canvas.translate(pageRect.left, pageRect.top);
+            WatermarkRenderer.drawWatermark(canvas, pageRect.width(), pageRect.height(), watermarkSpec);
+            canvas.restore();
+        }
+
         canvas.restoreToCount(layer);
 
         if (selected != null && selected.pageIndex == currentPageIndex) {

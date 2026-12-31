@@ -15,6 +15,7 @@ mkdir -p "$OUT"
 "$JAVAC" -encoding UTF-8 -d "$(win_path "$OUT")" \
   "$SRC/StampCutout.java" \
   "$SRC/StampPdfMath.java" \
+  "$SRC/PdfSecurityCore.java" \
   "$SCRIPT_DIR/StampSelfTest.java"
 
 "$JAVA" -Dfile.encoding=UTF-8 -cp "$(win_path "$OUT")" StampSelfTest

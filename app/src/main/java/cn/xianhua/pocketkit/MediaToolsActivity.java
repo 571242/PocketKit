@@ -104,7 +104,6 @@ public class MediaToolsActivity extends BaseToolActivity implements Host {
             case "025":
                 return new cn.xianhua.pocketkit.media.ImageLayoutTool(this, id);
             case "014":
-            case "015":
                 return new cn.xianhua.pocketkit.media.ImageConvertTool(this, id);
             case "020":
                 return new cn.xianhua.pocketkit.media.QrTool(this);
@@ -129,7 +128,7 @@ public class MediaToolsActivity extends BaseToolActivity implements Host {
     // ------------------------------------------------------------ id contract
 
     private static final String[] IMPLEMENTED = {
-            "004", "005", "007", "008", "010", "011", "012", "013", "014", "015", "018", "019",
+            "004", "005", "007", "008", "010", "011", "012", "013", "014", "018", "019",
             "020", "022", "023", "024", "025", "026", "027", "029", "030", "031", "032", "033", "034",
             "080", "A01", "A02", "A03", "A04", "A08"};
 
@@ -206,9 +205,6 @@ public class MediaToolsActivity extends BaseToolActivity implements Host {
             case "014":
                 return "图片 → Base64（可选 data URI 前缀，结果存 TXT 以免界面卡顿）、Base64 → 图片"
                         + "（支持 data URI、URL-safe 字母表，写入前先校验确实是图片）。";
-            case "015":
-                return "文字水印，可调位置（四角 / 正中）、不透明度、颜色、字号（按图片宽度比例）、"
-                        + "整图斜向平铺；白字自动加黑描边以免在浅色照片上看不见。水印烤进像素，不能分离。";
             case "018":
                 return "切 3×3 九格，可选「先居中裁成正方形再切」，导出 9 个 PNG。";
             case "019":
