@@ -63,7 +63,7 @@ public final class HomeSearchPerformanceTest {
         for (ToolRegistry.Entry e : entries) {
             if (ToolCatalog.visible(e.id)) visible.add(e);
         }
-        require(visible.size() == 68, "Expected 68 visible tools in unified catalog after 53-entry consolidation, got " + visible.size());
+        require(visible.size() == 69, "Expected 69 visible tools in unified catalog, got " + visible.size());
 
         verifySearchEquivalence(visible);
         benchmarkSearch(visible);
@@ -132,6 +132,10 @@ public final class HomeSearchPerformanceTest {
         for (String n06Query : new String[]{"wol", "wake", "cidr", "subnet", "唤醒", "子网"}) {
             List<String> hits = filterIndexed(entries, n06Query);
             require(hits.contains("N06"), "Expected N06 to match query '" + n06Query + "', got " + hits);
+        }
+        for (String d03Query : new String[]{"密钥", "uuid", "净化"}) {
+            List<String> hits = filterIndexed(entries, d03Query);
+            require(hits.contains("D03"), "Expected D03 to match query '" + d03Query + "', got " + hits);
         }
         for (String d05Query : new String[]{"openai", "llm", "sse", "对话", "api"}) {
             List<String> hits = filterIndexed(entries, d05Query);

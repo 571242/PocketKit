@@ -51,7 +51,12 @@ public final class ToolCatalogTest {
                     "multi-hop canonical alias detected: " + id + " -> " + canonical + " -> " + ToolCatalog.canonicalId(canonical));
             require(!ToolCatalog.isAlias(canonical), "canonical target must not itself be an alias: " + id + " -> " + canonical);
 
-            if (ToolCatalog.isAlias(id)) aliases++;
+            if (ToolCatalog.isAlias(id)) {
+                aliases++;
+                require(activeCategory.equals(ToolCatalog.category(canonical, "")),
+                        "cross-category alias detected: " + id + " (" + activeCategory + ") -> "
+                                + canonical + " (" + ToolCatalog.category(canonical, "") + ")");
+            }
             if (ToolCatalog.archived(id)) archived++;
 
             boolean inSearchDefault = ToolCatalog.visibleInSearch(id, false);
@@ -112,18 +117,29 @@ public final class ToolCatalogTest {
             require(!ToolCatalog.isAlias(archivedId), "archived id must not collide with alias: " + archivedId);
         }
         require(found.size() == 124, "catalog did not load expected 124 tools, got " + found.size());
-        require(aliases == 56, "expected 3 legacy aliases + 53 consolidated tools = 56 aliases, got " + aliases);
+        require(aliases == 55, "expected 3 legacy aliases + 52 consolidated tools = 55 aliases, got " + aliases);
         require(archived == 0, "expected 0 archived tools in unified catalog, got " + archived);
-        require(hidden == aliases && hidden == 56,
-                "expected only 56 aliases hidden in unified catalog, got " + hidden);
-        require(found.size() - hidden == 68, "expected 68 visible tools in unified catalog after 53-entry consolidation, got " + (found.size() - hidden));
-        require(searchCanonicalFalse.size() == 68 && searchCanonicalTrue.size() == 68,
-                "expected 68 unique searchable tools regardless of Labs toggle");
+        require(hidden == aliases && hidden == 55,
+                "expected only 55 aliases hidden in unified catalog, got " + hidden);
+        require(found.size() - hidden == 69, "expected 69 visible tools in unified catalog, got " + (found.size() - hidden));
+        require(searchCanonicalFalse.size() == 69 && searchCanonicalTrue.size() == 69,
+                "expected 69 unique searchable tools regardless of Labs toggle");
         require(ToolCatalog.canonicalId("072").equals("067"), "ruler tool 072 belongs to sensor workbench 067");
         require(ToolCatalog.visibleInSearch("010", false) && ToolCatalog.visibleInSearch("010", true),
                 "restored visible tool 010 must be searchable");
         require(!ToolCatalog.visibleInSearch("048", true) && !ToolCatalog.visibleInSearch("072", true),
                 "merged aliases must remain hidden in search");
+        require(ToolCatalog.visible("D03") && !ToolCatalog.isAlias("D03") && ToolCatalog.canonicalId("D03").equals("D03"),
+                "D03 must be standalone and visible in 安全与隐私");
+        require(ToolCatalog.visibleInSearch("D03", false) && ToolCatalog.visibleInSearch("D03", true),
+                "D03 must be searchable");
+        require(ToolCatalog.tabsFor("D03").isEmpty(), "D03 must not be bound to D02 workbench tabs");
+        for (ToolCatalog.TabSpec tab : ToolCatalog.tabsFor("D02")) {
+            require(!"D03".equals(tab.id), "D02 workbench must not include D03 tab");
+        }
+        require(ToolCatalog.tabsFor("D02").size() == 4, "D02 workbench must retain its 4 tabs (D02, 036, 039, 043)");
+        require(ToolCatalog.visible("A04") && ToolCatalog.visible("D03") && ToolCatalog.visible("N02"),
+                "all 3 安全与隐私 tools (A04, D03, N02) must be visible");
         require(found.contains("D05") && ToolCatalog.category("D05", "").equals("开发与文本"), "AI chat and API tester entry");
         require(ToolCatalog.keywords("D05").contains("openai") && ToolCatalog.keywords("D05").contains("sse"), "AI chat and API tester searchable");
         String[][] legacyWorkbenchNames = {
@@ -167,6 +183,7 @@ public final class ToolCatalogTest {
         require(ToolCatalog.canonicalId("104").equals("094") && ToolCatalog.canonicalId("L02").equals("L01"), "dict and mock location aliases");
         require(ToolCatalog.canonicalId("071").equals("C01") && ToolCatalog.canonicalId("081").equals("N01"), "automation and LAN transfer aliases");
         require(ToolCatalog.canonicalId("073").equals("D04") && ToolCatalog.canonicalId("077").equals("D04"), "hardware test aliases");
+        require(ToolCatalog.canonicalId("072").equals("067") && ToolCatalog.resolveLaunchToolId("072").equals("072"), "ruler workbench alias");
         require(ToolCatalog.resolveLaunchToolId("A02").equals("A02") && ToolCatalog.resolveLaunchToolId("074").equals("074")
                 && ToolCatalog.resolveLaunchToolId("023").equals("011") && ToolCatalog.resolveLaunchToolId("015").equals("I03"), "legacy deep-link resolution");
         require(ToolCatalog.tabKeyFor("048").equals("V01") && ToolCatalog.tabKeyFor("023").equals("011")
@@ -186,6 +203,7 @@ public final class ToolCatalogTest {
         require(ToolCatalog.keywords("076").contains("安装包清理") && ToolCatalog.keywords("076").contains("重复文件"), "merged child titles searchable on 076");
         require(ToolCatalog.keywords("064").contains("番茄时钟"), "merged child title searchable on 064");
         require(ToolCatalog.keywords("094").contains("近反义词"), "merged child title searchable on 094");
+        require(ToolCatalog.keywords("067").contains("尺子"), "merged ruler title searchable on 067");
         require(ToolCatalog.CATEGORIES.size() == 9, "expected 9 balanced categories");
         require(ToolCatalog.category("071", "").equals("设备与系统"), "ticket helper purpose");
         require(ToolCatalog.category("C01", "").equals("设备与系统"), "autoclicker demoted to device & system");
