@@ -70,6 +70,7 @@ public final class ManagerActivity extends BaseToolActivity {
         }
         // VIEW 仅来自「定位文件位置」别名入口，标题诚实反映定位语义
         getIntent().putExtra("title", locating?"定位文件位置":"管理器");
+        if (locating) getIntent().putExtra(WorkbenchTabBar.EXTRA_HIDE_TABS, true);
         if (!getIntent().hasExtra("tool_id")) getIntent().putExtra("tool_id", "M01");
 
         super.onCreate(state);
