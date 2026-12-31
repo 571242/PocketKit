@@ -12,10 +12,9 @@ case "${OSTYPE:-}" in
   msys*|cygwin*|win32*) IS_WINDOWS=1 ;;
 esac
 
-if [ "$IS_WINDOWS" = "1" ]; then
-  export MSYS2_ARG_CONV_EXCL='*'
-  export MSYS2_ENV_CONV_EXCL='*'
-fi
+# Do NOT export MSYS2_ARG_CONV_EXCL='*' globally: several host runners pass
+# POSIX paths directly to javac.exe/java.exe/python.exe, which rely on MSYS2
+# automatic conversion (while join_cp/win_path outputs stay untouched).
 
 win_path() {
   if [ "$IS_WINDOWS" = "1" ] && command -v cygpath >/dev/null 2>&1; then
