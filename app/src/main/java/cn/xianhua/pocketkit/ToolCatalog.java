@@ -16,7 +16,7 @@ public final class ToolCatalog {
         group("图片编辑", "002 003 004 005 007 008 010 011 012 013 014 015 018 019 022 023 024 025 026 027 029 030 032 033 I01 I02 I03 I04");
         group("文档扫描", "020 031 034 A01 A02 A03 A04 R01");
         group("影音变声", "048 080 A08 V01 V02 V03");
-        group("文字处理", "035 036 038 039 040 042 043 044 046 094 096 104 D02 D03");
+        group("文字处理", "035 036 038 039 040 042 043 044 046 094 096 104 D02 D03 D05");
         group("计算换算", "037 050 051 052 053 059 060 063 066 B02");
         group("时间效率", "057 062 064 065 087");
         group("生活查询", "054 056 061 095 097 105 106 111 113 B05");
@@ -62,6 +62,7 @@ public final class ToolCatalog {
             case "D02": return "开发者编码工作台";
             case "D03": return "密钥生成与链接净化";
             case "D04": return "屏幕与输入测试";
+            case "D05": return "离线密码保险库";
             default: return fallback;
         }
     }
@@ -73,6 +74,7 @@ public final class ToolCatalog {
             case "N06": return "wol wake wake-on-lan magic packet 魔术包 唤醒 局域网唤醒 远程开机 mac cidr subnet 子网 子网掩码 网段 广播地址 子网拆分 ipv4 ipv6";
             case "D02": return "开发者 编码 时间戳 timestamp unix 时区 JWT 验签 JSON 格式化 美化 压缩 URL 解码 正则 regex 哈希 hash md5 sha256 sha512 crc32 hmac";
             case "D03": return "密码 密钥 生成器 password SecureRandom 熵 UUID v4 v7 hex token 链接净化 去追踪 utm spm vd_source 分享链接 隐私";
+            case "D05": return "密码 保险库 密码库 密码管理 账号 凭据 安全笔记 加密 备份 同步 零知识 password vault credential manager secret note pkv1 argon2 aes webdav github";
             case "M01": return "MT 管理器 双窗 双窗口 文件管理 压缩包 免解压 APK AXML 代码编辑 语法高亮 Hex 十六进制 Diff 对比 权限 chmod SFTP SMB WebDAV Termux";
             case "M02": return "MT 压缩包 ZIP 7z RAR TAR APK 虚拟浏览 免解压 提取 增删改 加密密码";
             case "M03": return "APK 提取 导出 签名 证书 V1 V2 V3 AXML AndroidManifest 应用备份";

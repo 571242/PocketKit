@@ -57,13 +57,13 @@ public final class HomeSearchPerformanceTest {
     public static void main(String[] args) throws Exception {
         Path root = args.length == 0 ? TestPaths.repoRoot() : Path.of(args[0]);
         List<ToolRegistry.Entry> entries = loadEntries(root);
-        require(entries.size() == 123, "Expected 123 catalog tools, got " + entries.size());
+        require(entries.size() == 124, "Expected 124 catalog tools, got " + entries.size());
 
         List<ToolRegistry.Entry> visible = new ArrayList<>();
         for (ToolRegistry.Entry e : entries) {
             if (ToolCatalog.visible(e.id)) visible.add(e);
         }
-        require(visible.size() == 120, "Expected 120 visible tools, got " + visible.size());
+        require(visible.size() == 121, "Expected 121 visible tools, got " + visible.size());
 
         verifySearchEquivalence(visible);
         benchmarkSearch(visible);
@@ -130,6 +130,10 @@ public final class HomeSearchPerformanceTest {
         for (String n06Query : new String[]{"wol", "wake", "cidr", "subnet", "唤醒", "子网"}) {
             List<String> hits = filterIndexed(entries, n06Query);
             require(hits.contains("N06"), "Expected N06 to match query '" + n06Query + "', got " + hits);
+        }
+        for (String d05Query : new String[]{"vault", "password", "pkv1", "保险库", "安全笔记"}) {
+            List<String> hits = filterIndexed(entries, d05Query);
+            require(hits.contains("D05"), "Expected D05 to match query '" + d05Query + "', got " + hits);
         }
         // Also verify every tool's own ID, name, and category match via searchText.
         for (ToolRegistry.Entry e : entries) {

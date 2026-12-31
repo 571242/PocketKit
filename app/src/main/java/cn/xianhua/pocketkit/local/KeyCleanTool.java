@@ -12,8 +12,8 @@ import android.widget.TextView;
 import android.widget.Toast;
 import cn.xianhua.pocketkit.LocalToolsActivity;
 import cn.xianhua.pocketkit.ToolUi;
+import cn.xianhua.pocketkit.vault.PasswordGenerator;
 import java.net.URI;
-import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
@@ -35,13 +35,6 @@ import java.util.regex.Pattern;
  * </ol>
  */
 public final class KeyCleanTool implements LocalTool {
-
-    private static final SecureRandom RNG = new SecureRandom();
-    private static final String UPPER = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
-    private static final String LOWER = "abcdefghijklmnopqrstuvwxyz";
-    private static final String DIGITS = "0123456789";
-    private static final String SYMBOLS = "!@#$%^&*()-_=+[]{}?";
-    private static final String AMBIGUOUS = "0O1lI|`'\"";
 
     private static final Pattern URL_PATTERN = Pattern.compile("https?://[^\\s\\u3000\"'<>）)】》]+");
 
@@ -130,27 +123,25 @@ public final class KeyCleanTool implements LocalTool {
         CheckBox cbNoAmbiguous = addCheck(host, checks, "排除易混淆字符 (0/O/1/l/I)", true);
 
         host.uiButton("生成 5 组高强度随机密码（含信息熵评估）", () -> {
-            int len = parseInt(lenField.getText().toString(), 16);
-            if (len < 8 || len > 64) {
+            int len = parseInt(lenField.getText().toString(), PasswordGenerator.DEFAULT_LENGTH);
+            if (len < PasswordGenerator.MIN_LENGTH || len > PasswordGenerator.MAX_LENGTH) {
                 host.uiFail(new IllegalArgumentException("长度需在 8 到 64 之间"));
                 return;
             }
-            String pool = buildCharset(cbUpper.isChecked(), cbLower.isChecked(), cbDigits.isChecked(),
+            String pool = PasswordGenerator.buildCharset(cbUpper.isChecked(), cbLower.isChecked(), cbDigits.isChecked(),
                     cbSymbols.isChecked(), cbNoAmbiguous.isChecked());
             if (pool.isEmpty()) {
                 host.uiFail(new IllegalArgumentException("请至少勾选一种字符集"));
                 return;
             }
-            double entropy = len * (Math.log(pool.length()) / Math.log(2.0));
-            String level = entropy >= 100 ? "极强（抗离线暴力破解）"
-                    : entropy >= 75 ? "强"
-                    : entropy >= 55 ? "中等" : "偏弱（建议增加长度或字符种类）";
+            double entropy = PasswordGenerator.calculateEntropyBits(len, pool.length());
+            String level = PasswordGenerator.strengthLabel(entropy);
             StringBuilder sb = new StringBuilder();
             sb.append(String.format(Locale.US, "字符池：%d 种 · 长度：%d · 信息熵：%.1f bits（%s）\n\n",
                     pool.length(), len, entropy, level));
             String first = "";
             for (int i = 1; i <= 5; i++) {
-                String pwd = generatePassword(len, pool, cbUpper.isChecked(), cbLower.isChecked(),
+                String pwd = PasswordGenerator.generateFromPool(len, pool, cbUpper.isChecked(), cbLower.isChecked(),
                         cbDigits.isChecked(), cbSymbols.isChecked(), cbNoAmbiguous.isChecked());
                 if (i == 1) first = pwd;
                 sb.append(i).append(". ").append(pwd).append('\n');
@@ -168,8 +159,8 @@ public final class KeyCleanTool implements LocalTool {
             String uuidV7 = generateUuidV7();
             byte[] k16 = new byte[16];
             byte[] k32 = new byte[32];
-            RNG.nextBytes(k16);
-            RNG.nextBytes(k32);
+            PasswordGenerator.nextBytes(k16);
+            PasswordGenerator.nextBytes(k32);
             String hex128 = toHex(k16);
             String hex256 = toHex(k32);
             String b64Token = Base64.getUrlEncoder().withoutPadding().encodeToString(k32);
@@ -269,53 +260,13 @@ public final class KeyCleanTool implements LocalTool {
         return url.substring(0, end);
     }
 
-    // ---------------- 密码与 UUID v7 生成 ----------------
-
-    private static String buildCharset(boolean u, boolean l, boolean d, boolean s, boolean noAmb) {
-        StringBuilder raw = new StringBuilder();
-        if (u) raw.append(UPPER);
-        if (l) raw.append(LOWER);
-        if (d) raw.append(DIGITS);
-        if (s) raw.append(SYMBOLS);
-        if (!noAmb) return raw.toString();
-        StringBuilder filtered = new StringBuilder();
-        for (int i = 0; i < raw.length(); i++) {
-            char c = raw.charAt(i);
-            if (AMBIGUOUS.indexOf(c) < 0) filtered.append(c);
-        }
-        return filtered.toString();
-    }
-
-    private static String generatePassword(int len, String pool, boolean u, boolean l, boolean d, boolean s, boolean noAmb) {
-        List<Character> chars = new ArrayList<>(len);
-        addOneRequired(chars, u ? UPPER : "", noAmb);
-        addOneRequired(chars, l ? LOWER : "", noAmb);
-        addOneRequired(chars, d ? DIGITS : "", noAmb);
-        addOneRequired(chars, s ? SYMBOLS : "", noAmb);
-        while (chars.size() < len) {
-            chars.add(pool.charAt(RNG.nextInt(pool.length())));
-        }
-        Collections.shuffle(chars, RNG);
-        StringBuilder sb = new StringBuilder(len);
-        for (char c : chars) sb.append(c);
-        return sb.toString();
-    }
-
-    private static void addOneRequired(List<Character> out, String group, boolean noAmb) {
-        if (group.isEmpty()) return;
-        StringBuilder valid = new StringBuilder();
-        for (int i = 0; i < group.length(); i++) {
-            char c = group.charAt(i);
-            if (!noAmb || AMBIGUOUS.indexOf(c) < 0) valid.append(c);
-        }
-        if (valid.length() > 0) out.add(valid.charAt(RNG.nextInt(valid.length())));
-    }
+    // ---------------- UUID v7 生成（密码生成已抽离至 PasswordGenerator） ----------------
 
     /** RFC 9562 标准 UUID v7：高 48 位为 Unix 毫秒时间戳 + version 7 + variant 10 + 74 位加密随机。 */
     public static String generateUuidV7() {
         long ms = System.currentTimeMillis();
         byte[] rand = new byte[10];
-        RNG.nextBytes(rand);
+        PasswordGenerator.nextBytes(rand);
         long msb = (ms << 16)
                 | (0x7000L)
                 | (((rand[0] & 0x0FL) << 8) | (rand[1] & 0xFFL));

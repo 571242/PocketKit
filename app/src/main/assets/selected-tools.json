@@ -895,5 +895,14 @@
     "enhancements": [
       "Wake-on-LAN 设备档案管理、102 字节 UDP 魔术包发送、Wi-Fi 定向广播推导、唤醒后在线检测与历史记录，以及 IPv4/IPv6 CIDR 子网计算与网段拆分"
     ]
+  },
+  {
+    "id": "D05",
+    "name": "离线密码保险库",
+    "category": "文字处理",
+    "module": "VaultActivity",
+    "enhancements": [
+      "零知识 PKV1 加密存储（Argon2id + AES-256-GCM）、账号密码与安全笔记分类检索、内置高强度密码生成、加密备份导入导出、WebDAV/GitHub 密文同步与人工审阅辅助导入"
+    ]
   }
 ]

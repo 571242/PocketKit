@@ -33,6 +33,7 @@ public final class ToolDescriptions {
         COPY.put("N06", "Wake-on-LAN 局域网唤醒、设备档案与 IPv4/IPv6 CIDR 子网计算拆分");
         COPY.put("D02", "时间戳、JWT 离线验签、JSON/URL 拆解、正则高亮与全量文本哈希");
         COPY.put("D03", "加密随机口令与信息熵评估、UUID v7 生成、分享链接去追踪净化");
+        COPY.put("D05", "Argon2id + AES-256-GCM 零知识离线密码与安全笔记保险库，支持分类检索、加密备份与密文同步");
         COPY.put("104", "查询词语的近义词和反义词");
         COPY.put("105", "查询地区邮政编码");
         COPY.put("106", "查询历史上的当天事件");
