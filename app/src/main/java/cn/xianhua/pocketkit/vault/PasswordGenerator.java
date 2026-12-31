@@ -8,7 +8,7 @@ import java.util.List;
 /**
  * Shared {@link SecureRandom}-backed password generator and entropy estimator.
  *
- * <p>Used by both {@code D03} ({@code KeyCleanTool}) and {@code D05} ({@code VaultActivity})
+ * <p>Used by both {@code D03} ({@code KeyCleanTool}) and {@code D06} ({@code VaultActivity})
  * so password generation and strength feedback stay consistent across PocketKit.
  */
 public final class PasswordGenerator {

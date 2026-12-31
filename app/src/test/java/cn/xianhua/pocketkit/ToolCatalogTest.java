@@ -113,14 +113,16 @@ public final class ToolCatalogTest {
             require(found.contains(archivedId), "archived id absent from selected-tools.json: " + archivedId);
             require(!ToolCatalog.isAlias(archivedId), "archived id must not collide with alias: " + archivedId);
         }
-        require(found.size() == 116, "catalog did not load expected 116 tools, got " + found.size());
+        require(found.size() == 117, "catalog did not load expected 117 tools, got " + found.size());
         require(aliases == 55, "expected 3 legacy aliases + 52 consolidated tools = 55 aliases, got " + aliases);
         require(archived == 0, "expected 0 archived tools in unified catalog, got " + archived);
         require(hidden == aliases && hidden == 55,
                 "expected only 55 aliases hidden in unified catalog, got " + hidden);
-        require(found.size() - hidden == 61, "expected 61 visible tools in unified catalog, got " + (found.size() - hidden));
-        require(searchCanonicalFalse.size() == 61 && searchCanonicalTrue.size() == 61,
-                "expected 61 unique searchable tools regardless of Labs toggle");
+        require(found.size() - hidden == 62, "expected 62 visible tools in unified catalog, got " + (found.size() - hidden));
+        require(searchCanonicalFalse.size() == 62 && searchCanonicalTrue.size() == 62,
+                "expected 62 unique searchable tools regardless of Labs toggle");
+        require(found.contains("D05") && ToolCatalog.category("D05", "").equals("开发与文本"), "AI chat and API tester entry");
+        require(ToolCatalog.keywords("D05").contains("openai") && ToolCatalog.keywords("D05").contains("sse"), "AI chat and API tester searchable");
         String[][] legacyWorkbenchNames = {
                 {"图片拼接", "013"},
                 {"计时器", "064"},
@@ -192,8 +194,8 @@ public final class ToolCatalogTest {
         require(found.contains("D01") && ToolCatalog.category("D01", "").equals("设备与系统"), "camera rangefinder entry");
         require(found.contains("D04") && ToolCatalog.category("D04", "").equals("设备与系统"), "screen and input test entry");
         require(ToolCatalog.keywords("D04").contains("坏点") && ToolCatalog.keywords("D04").contains("gamepad"), "screen and input test searchable");
-        require(found.contains("D05") && ToolCatalog.category("D05", "").equals("安全与隐私"), "password vault entry");
-        require(ToolCatalog.keywords("D05").contains("保险库") && ToolCatalog.keywords("D05").contains("vault"), "password vault searchable");
+        require(found.contains("D06") && ToolCatalog.category("D06", "").equals("安全与隐私"), "password vault entry");
+        require(ToolCatalog.keywords("D06").contains("保险库") && ToolCatalog.keywords("D06").contains("vault"), "password vault searchable");
         require(found.contains("I02") && ToolCatalog.category("I02", "").equals("图片处理"), "picture text repair entry");
         require(ToolCatalog.keywords("I02").contains("去字"), "picture text repair searchable");
         require(ToolDescriptions.has("N05") && ToolDescriptions.has("U01"), "flagship tools N05 and U01 have explicit descriptions");

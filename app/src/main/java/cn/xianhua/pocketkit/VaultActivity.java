@@ -54,7 +54,7 @@ import cn.xianhua.pocketkit.vault.VaultStore;
 import cn.xianhua.pocketkit.vault.VaultSyncClient;
 
 /**
- * Standalone zero-knowledge offline password &amp; secure-note vault Activity ({@code D05}).
+ * Standalone zero-knowledge offline password &amp; secure-note vault Activity ({@code D06}).
  *
  * <p>Built with pure Java 17 native Android Views (zero XML layouts), protected by
  * {@link WindowManager.LayoutParams#FLAG_SECURE}, backed by the versioned {@code PKV1}
@@ -64,11 +64,11 @@ import cn.xianhua.pocketkit.vault.VaultSyncClient;
 public final class VaultActivity extends Activity {
 
     public static boolean supports(String id) {
-        return "D05".equals(id);
+        return "D06".equals(id);
     }
 
     public static String limitation(String id) {
-        return "D05".equals(id)
+        return "D06".equals(id)
                 ? "完全离线零知识加密（Argon2id + AES-256-GCM）；仅凭主密码解锁，无恢复码机制；云同步仅传输 PKV1 密文，不存储明文口令或令牌。"
                 : "";
     }
