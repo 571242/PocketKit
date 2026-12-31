@@ -1,5 +1,6 @@
 package cn.xianhua.pocketkit.vault;
 
+import java.io.UnsupportedEncodingException;
 import java.net.URI;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
@@ -147,6 +148,10 @@ public final class TotpUriParser {
         }
         // Preserve literal '+' as space in query values or literal in paths safely.
         String safe = value.replace("+", "%2B");
-        return URLDecoder.decode(safe, StandardCharsets.UTF_8);
+        try {
+            return URLDecoder.decode(safe, StandardCharsets.UTF_8.name());
+        } catch (UnsupportedEncodingException ex) {
+            throw new IllegalStateException("UTF-8 unavailable", ex);
+        }
     }
 }

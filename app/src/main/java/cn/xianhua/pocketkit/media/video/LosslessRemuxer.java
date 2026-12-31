@@ -10,9 +10,9 @@ import android.os.Build;
 
 import java.io.File;
 import java.io.IOException;
-import java.nio.ByteBuffer;
 
 import cn.xianhua.pocketkit.media.Cancel;
+import cn.xianhua.pocketkit.media.SampleBuffer;
 import cn.xianhua.pocketkit.media.SampleFlags;
 
 /**
@@ -56,6 +56,7 @@ public final class LosslessRemuxer {
             int videoTrack = -1;
             int sourceRotation = 0;
             long mediaDurationUs = 0L;
+            int initialBufferCapacity = SampleBuffer.VIDEO_MIN_CAPACITY;
 
             muxer = new MediaMuxer(outFile.getAbsolutePath(), MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
             for (int i = 0; i < trackCount; i++) {
@@ -72,6 +73,9 @@ public final class LosslessRemuxer {
                     targetTrack[i] = -1;
                     continue;
                 }
+                initialBufferCapacity = Math.max(
+                        initialBufferCapacity,
+                        SampleBuffer.initialCapacityForFormat(format, SampleBuffer.VIDEO_MIN_CAPACITY));
                 if (format.containsKey(MediaFormat.KEY_DURATION)) {
                     mediaDurationUs = Math.max(mediaDurationUs, format.getLong(MediaFormat.KEY_DURATION));
                 }
@@ -123,7 +127,7 @@ public final class LosslessRemuxer {
             muxer.start();
             muxerStarted = true;
 
-            ByteBuffer buffer = ByteBuffer.allocate(1024 * 1024);
+            SampleBuffer sampleBuffer = new SampleBuffer(initialBufferCapacity);
             MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
             long writtenBytes = 0L;
             long writtenSamples = 0L;
@@ -177,8 +181,7 @@ public final class LosslessRemuxer {
                     continue;
                 }
 
-                buffer.clear();
-                int sampleSize = extractor.readSampleData(buffer, 0);
+                int sampleSize = sampleBuffer.readSample(extractor);
                 if (sampleSize < 0) {
                     break;
                 }
@@ -186,7 +189,7 @@ public final class LosslessRemuxer {
                 info.size = sampleSize;
                 info.presentationTimeUs = rebasedPtsUs;
                 info.flags = SampleFlags.forMuxer(extractor.getSampleFlags());
-                muxer.writeSampleData(dstTrack, buffer, info);
+                muxer.writeSampleData(dstTrack, sampleBuffer.buffer(), info);
                 writtenBytes += sampleSize;
                 writtenSamples++;
 
@@ -269,7 +272,7 @@ public final class LosslessRemuxer {
             muxer.start();
             muxerStarted = true;
 
-            ByteBuffer buffer = ByteBuffer.allocate(512 * 1024);
+            SampleBuffer sampleBuffer = SampleBuffer.forAudio(audioFormat);
             MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
             long written = 0L;
             long count = 0L;
@@ -277,8 +280,7 @@ public final class LosslessRemuxer {
 
             while (true) {
                 c.check();
-                buffer.clear();
-                int size = extractor.readSampleData(buffer, 0);
+                int size = sampleBuffer.readSample(extractor);
                 if (size < 0) {
                     break;
                 }
@@ -294,7 +296,7 @@ public final class LosslessRemuxer {
                 info.size = size;
                 info.presentationTimeUs = ptsUs;
                 info.flags = SampleFlags.forMuxer(extractor.getSampleFlags());
-                muxer.writeSampleData(dstTrack, buffer, info);
+                muxer.writeSampleData(dstTrack, sampleBuffer.buffer(), info);
                 written += size;
                 count++;
                 if ((count & 0x1F) == 0) {
