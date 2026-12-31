@@ -2,17 +2,29 @@ package cn.xianhua.pocketkit.proxy;
 
 import android.net.*;
 import android.os.Build;
+import android.os.CancellationSignal;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Process;
+import android.system.ErrnoException;
 import android.system.OsConstants;
 import io.nekohasekai.libbox.*;
+import java.io.IOException;
+import java.net.Inet4Address;
+import java.net.Inet6Address;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.UnknownHostException;
 import java.util.*;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 /** Android network integration; every core socket must escape its own TUN. */
 final class ProxyPlatform implements PlatformInterface {
     private static final long NETWORK_DEBOUNCE_MS = 250L;
+    private static final int DNS_RCODE_SERVFAIL = 2;
+    private static final int DNS_RCODE_NXDOMAIN = 3;
 
     private final PocketVpnService service;
     private final ConnectivityManager connectivity;
@@ -20,10 +32,26 @@ final class ProxyPlatform implements PlatformInterface {
     private final Runnable debouncedRefresh = this::refreshDefault;
     private final NetworkHandoffCoordinator coordinator = new NetworkHandoffCoordinator();
     private final Map<Long, Network> trackedNetworks = new LinkedHashMap<>();
+    private final ThreadPoolExecutor dnsExecutor = createDnsExecutor();
+    private final LocalDNSTransport localDnsTransport = new PlatformLocalDnsTransport();
     private volatile InterfaceUpdateListener listener;
     private ConnectivityManager.NetworkCallback callback;
     private volatile Network underlying;
     private volatile long dnsCacheClearedAtMs;
+
+    private static ThreadPoolExecutor createDnsExecutor() {
+        ThreadPoolExecutor executor = new ThreadPoolExecutor(
+                4, 4, 15L, TimeUnit.SECONDS,
+                new LinkedBlockingQueue<>(),
+                r -> {
+                    Thread t = new Thread(r, "PocketKit-LocalDNS");
+                    t.setDaemon(true);
+                    return t;
+                },
+                new ThreadPoolExecutor.CallerRunsPolicy());
+        executor.allowCoreThreadTimeOut(true);
+        return executor;
+    }
 
     ProxyPlatform(PocketVpnService service) {
         this.service = service;
@@ -289,7 +317,105 @@ final class ProxyPlatform implements PlatformInterface {
     }
     public boolean underNetworkExtension() { return false; }
     public boolean includeAllNetworks() { return false; }
-    public LocalDNSTransport localDNSTransport() { return null; }
+    public LocalDNSTransport localDNSTransport() { return localDnsTransport; }
+
+    /**
+     * 获取当前可用于本地 DNS 查询的物理网络（绝不回退到默认/TUN 网络，避免解析回环）。
+     */
+    private Network resolvePhysicalNetwork() {
+        Network current = underlying;
+        if (current != null) return current;
+        if (connectivity == null) return null;
+        Network active = connectivity.getActiveNetwork();
+        return usable(active) ? active : null;
+    }
+
+    /**
+     * Android 平台本地 DNS 传输层实现：绑定底层物理 Network 绕过 TUN，
+     * API 29+ 走 {@link DnsResolver#rawQuery}，API 26–28 走 {@link Network#getAllByName}。
+     */
+    private final class PlatformLocalDnsTransport implements LocalDNSTransport {
+        @Override
+        public boolean raw() {
+            return Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q;
+        }
+
+        @Override
+        public void exchange(ExchangeContext ctx, byte[] message) throws Exception {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                throw new UnsupportedOperationException("Raw local DNS exchange requires Android 10+");
+            }
+            if (message == null || message.length == 0) {
+                throw new IOException("Empty DNS query message");
+            }
+            Network network = resolvePhysicalNetwork();
+            if (network == null) {
+                throw new IOException("No underlying physical network available for local DNS");
+            }
+            CancellationSignal signal = new CancellationSignal();
+            ctx.onCancel(signal::cancel);
+            DnsResolver.getInstance().rawQuery(
+                    network,
+                    message,
+                    DnsResolver.FLAG_NO_RETRY,
+                    dnsExecutor,
+                    signal,
+                    new DnsResolver.Callback<byte[]>() {
+                        @Override
+                        public void onAnswer(byte[] answer, int rcode) {
+                            if (answer != null && answer.length > 0) {
+                                ctx.rawSuccess(answer);
+                            } else {
+                                ctx.errorCode(rcode != 0 ? rcode : DNS_RCODE_SERVFAIL);
+                            }
+                        }
+
+                        @Override
+                        public void onError(DnsResolver.DnsException error) {
+                            Throwable cause = error != null ? error.getCause() : null;
+                            if (cause instanceof ErrnoException) {
+                                ctx.errnoCode(((ErrnoException) cause).errno);
+                            } else {
+                                ctx.errorCode(DNS_RCODE_SERVFAIL);
+                            }
+                        }
+                    });
+        }
+
+        @Override
+        public void lookup(ExchangeContext ctx, String networkType, String domain) throws Exception {
+            if (domain == null || domain.isEmpty()) {
+                throw new UnknownHostException("Empty domain");
+            }
+            Network network = resolvePhysicalNetwork();
+            if (network == null) {
+                throw new UnknownHostException("No underlying physical network available for local DNS");
+            }
+            try {
+                InetAddress[] resolved = network.getAllByName(domain);
+                StringBuilder out = new StringBuilder();
+                if (resolved != null) {
+                    for (InetAddress address : resolved) {
+                        if (address == null) continue;
+                        if ("ip4".equals(networkType) && !(address instanceof Inet4Address)) continue;
+                        if ("ip6".equals(networkType) && !(address instanceof Inet6Address)) continue;
+                        String host = address.getHostAddress();
+                        if (host == null || host.isEmpty()) continue;
+                        if (out.length() > 0) out.append('\n');
+                        out.append(host);
+                    }
+                }
+                ctx.success(out.toString());
+            } catch (UnknownHostException e) {
+                Throwable cause = e.getCause();
+                if (cause instanceof ErrnoException) {
+                    ctx.errnoCode(((ErrnoException) cause).errno);
+                } else {
+                    ctx.errorCode(DNS_RCODE_NXDOMAIN);
+                }
+            }
+        }
+    }
     /**
      * 平台层 DNS 缓存清理回调：libbox 在清缓存或重置网络时回调至此。
      * 仅记录清理时间戳，绝不清空 lastNetHandle / lastIfName / lastIfIndex，

@@ -33,11 +33,15 @@ public final class ProxyConfig {
     public static final String AUTO_SELECT_TAG = "auto";
     public static final String AUTO_SELECT_NAME = "自动选优";
 
-    /** 不适合返回 Fake-IP 的局域网、时间同步、连通性探测与微信/腾讯核心后缀，统一走直连真实解析。 */
-    private static final List<Object> FAKEIP_BYPASS_SUFFIXES = Collections.unmodifiableList(Arrays.asList(
-            ".lan", ".local", ".ntp.org",
+    /** 局域网与 Captive Portal 探测域名：必须经底层物理网络的本地解析器解析，不能发往公共 DNS。 */
+    private static final List<Object> LOCAL_DNS_SUFFIXES = Collections.unmodifiableList(Arrays.asList(
+            ".lan", ".local",
+            "msftconnecttest.com", "msftncsi.com", "captive.apple.com"));
+
+    /** 不适合返回 Fake-IP 的时间同步与微信/腾讯核心后缀，统一走直连真实解析。 */
+    private static final List<Object> DIRECT_DNS_BYPASS_SUFFIXES = Collections.unmodifiableList(Arrays.asList(
+            ".ntp.org",
             "time.apple.com", "time.windows.com", "time.cloudflare.com",
-            "msftconnecttest.com", "msftncsi.com", "captive.apple.com",
             "weixin.qq.com", "wechat.com", "qpic.cn", "servicewechat.com"));
 
     /** TUN 排除的局域网/保留段（特意保留 172.16.0.0/12 不排除，避免误绕过 172.19.0.1/30 与 172.19.0.2 TUN DNS）。 */
@@ -447,6 +451,8 @@ public final class ProxyConfig {
             fakeip.put("inet4_range", "198.18.0.0/15");
             servers.add(fakeip);
         }
+        // 平台本地解析器（走底层物理网络），用于局域网主机名与 Captive Portal 探测
+        servers.add(map("type", "local", "tag", "local-dns"));
 
         boolean attachSplitRules = !directOnly && !globalOnly;
         boolean binaryRules = attachSplitRules && rules != null && rules.hasBinaryRuleSets();
@@ -559,10 +565,14 @@ public final class ProxyConfig {
         dns.put("final", directOnly ? "direct-dns" : "proxy-dns");
         // Some node exits return AAAA records but cannot complete IPv6 TLS; preference is not a filter.
         dns.put("strategy", directOnly ? "prefer_ipv4" : "ipv4_only");
+        dns.put("optimistic", true);
         if (!directOnly) {
             List<Object> dnsRules = new ArrayList<>();
-            // 局域网/NTP/连通性检测始终走直连真实解析，避免误伤系统联网探测
-            dnsRules.add(map("domain_suffix", new ArrayList<>(FAKEIP_BYPASS_SUFFIXES),
+            // 局域网与 Captive Portal 探测走底层物理网络的本地解析器，避免公共 DNS 无法解析内网名
+            dnsRules.add(map("domain_suffix", new ArrayList<>(LOCAL_DNS_SUFFIXES),
+                    "action", "route", "server", "local-dns"));
+            // 时间同步与微信/腾讯核心后缀走直连真实解析，避免 Fake-IP 影响系统授时与直连服务
+            dnsRules.add(map("domain_suffix", new ArrayList<>(DIRECT_DNS_BYPASS_SUFFIXES),
                     "action", "route", "server", "direct-dns"));
             if (filterEnabled) {
                 // 必须在 fakeip-dns 和 clash_mode Direct/Global 之前拦截，避免广告域名被 Fake-IP 秒回或漏拦
@@ -574,39 +584,42 @@ public final class ProxyConfig {
             if (binaryRules) {
                 Map<String, String> paths = rules.ruleSetPaths();
                 if (paths.containsKey(ProxyRules.TAG_GEOSITE_PRIVATE)) {
-                    dnsRules.add(map("rule_set", list(ProxyRules.TAG_GEOSITE_PRIVATE), "action", "route", "server", "direct-dns"));
+                    dnsRules.add(map("rule_set", list(ProxyRules.TAG_GEOSITE_PRIVATE), "action", "route", "server", "local-dns"));
                 }
                 if (unifiedSelector) {
-                    dnsRules.add(map("clash_mode", "Global", "query_type", list("A", "AAAA"),
-                            "action", "route", "server", "fakeip-dns"));
+                    addUnifiedGlobalDnsRules(dnsRules);
                 }
                 if (paths.containsKey(ProxyRules.TAG_GEOSITE_CN)) {
                     dnsRules.add(map("rule_set", list(ProxyRules.TAG_GEOSITE_CN), "action", "route", "server", "direct-dns"));
                 }
             } else if (legacyRules) {
                 if (unifiedSelector) {
-                    dnsRules.add(map("clash_mode", "Global", "query_type", list("A", "AAAA"),
-                            "action", "route", "server", "fakeip-dns"));
+                    addUnifiedGlobalDnsRules(dnsRules);
                 }
                 addDnsRule(dnsRules, rules.proxyDomain, Collections.emptyList(), "proxy-dns");
                 addDnsRule(dnsRules, rules.directDomain, Collections.emptyList(), "direct-dns");
                 dnsRules.addAll(dnsSuffixRules);
             } else if (!globalOnly) {
                 if (unifiedSelector) {
-                    dnsRules.add(map("clash_mode", "Global", "query_type", list("A", "AAAA"),
-                            "action", "route", "server", "fakeip-dns"));
+                    addUnifiedGlobalDnsRules(dnsRules);
                 }
                 dnsRules.add(map("domain_suffix", list(".cn"), "action", "route", "server", "direct-dns"));
             }
+            // 代理与未知域名的 HTTPS/SVCB 查询直接返回空 NOERROR，消除跨国 DoH 往返与 h3/QUIC 回退卡顿
+            dnsRules.add(map("query_type", list("HTTPS", "SVCB"), "action", "predefined", "rcode", "NOERROR"));
             // 所有海外/未知域名的 A/AAAA 查询直接由本地 Fake-IP 0ms 秒回，省去整轮跨国 DNS RTT；非 A/AAAA 回退 proxy-dns
             dnsRules.add(map("query_type", list("A", "AAAA"), "action", "route", "server", "fakeip-dns"));
             dns.put("rules", dnsRules);
-        } else if (filterEnabled) {
-            // 纯直连模式下仍支持本地 DNS 防追踪与广告拦截
+        } else {
             List<Object> dnsRules = new ArrayList<>();
-            dnsRules.add(map("domain_suffix", new ArrayList<>(FAKEIP_BYPASS_SUFFIXES),
-                    "action", "route", "server", "direct-dns"));
-            dnsRules.add(buildFilterRejectRule(filter));
+            dnsRules.add(map("domain_suffix", new ArrayList<>(LOCAL_DNS_SUFFIXES),
+                    "action", "route", "server", "local-dns"));
+            if (filterEnabled) {
+                // 纯直连模式下仍支持本地 DNS 防追踪与广告拦截
+                dnsRules.add(map("domain_suffix", new ArrayList<>(DIRECT_DNS_BYPASS_SUFFIXES),
+                        "action", "route", "server", "direct-dns"));
+                dnsRules.add(buildFilterRejectRule(filter));
+            }
             dns.put("rules", dnsRules);
         }
 
@@ -618,6 +631,7 @@ public final class ProxyConfig {
         Map<String, Object> cacheFile = new LinkedHashMap<>();
         cacheFile.put("enabled", true);
         cacheFile.put("path", "cache.db");
+        cacheFile.put("store_dns", true);
         if (!directOnly) {
             cacheFile.put("store_fakeip", true);
         }
@@ -746,6 +760,18 @@ public final class ProxyConfig {
         rule.put("action", "reject");
         rule.put("no_drop", true);
         return rule;
+    }
+
+    /**
+     * 统一热切换模式下 Global 模式的完整 DNS 兜底链：
+     * A/AAAA 走 Fake-IP，HTTPS/SVCB 直接返回空 NOERROR，其余记录类型（TXT/SRV/MX 等）在进入国内规则前全部收口到 proxy-dns。
+     */
+    private static void addUnifiedGlobalDnsRules(List<Object> dnsRules) {
+        dnsRules.add(map("clash_mode", "Global", "query_type", list("A", "AAAA"),
+                "action", "route", "server", "fakeip-dns"));
+        dnsRules.add(map("clash_mode", "Global", "query_type", list("HTTPS", "SVCB"),
+                "action", "predefined", "rcode", "NOERROR"));
+        dnsRules.add(map("clash_mode", "Global", "action", "route", "server", "proxy-dns"));
     }
 
     private static Map<String, Object> dnsServer(String tag, String type, String address, String detour) {
