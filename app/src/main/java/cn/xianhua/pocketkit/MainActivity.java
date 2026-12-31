@@ -118,7 +118,7 @@ public final class MainActivity extends BaseToolActivity {
         if (!"cn.xianhua.pocketkit.OPEN_TOOL".equals(intent.getAction())) return;
         String id = intent.getStringExtra("tool_id");
         intent.setAction(Intent.ACTION_MAIN); intent.removeExtra("tool_id");
-        if (id != null) openId(ToolCatalog.canonicalId(id));
+        if (id != null) openId(id);
     }
 
     private void createHome(Bundle state) {
@@ -328,7 +328,7 @@ public final class MainActivity extends BaseToolActivity {
             if (common) {
                 section("从这里开始", "用过的工具会自动出现在这里");
                 List<ToolRegistry.Entry> recommended = new ArrayList<>();
-                for (String id : new String[]{"034", "011", "051", "064"}) for (ToolRegistry.Entry e : tools) if (id.equals(e.id) && e.ready) recommended.add(e);
+                for (String id : new String[]{"A03", "011", "051", "064"}) for (ToolRegistry.Entry e : tools) if (id.equals(e.id) && e.ready) recommended.add(e);
                 addGrid(recommended);
                 desiredResults.add(acquireAction("查看全部工具", () -> { scope = "全部"; renderNow(); }));
             } else {
@@ -557,12 +557,23 @@ public final class MainActivity extends BaseToolActivity {
         if (keyboard != null) keyboard.hideSoftInputFromWindow(search.getWindowToken(), 0);
     }
     private void openId(String id) {
-        for (ToolRegistry.Entry e : tools) {
-            if (id.equals(e.id)) { open(e); return; }
-        }
+        String canonical = ToolCatalog.canonicalId(id);
+        String launchId = ToolCatalog.resolveLaunchToolId(id);
+        ToolRegistry.Entry target = findEntry(launchId);
+        if (target == null) target = findEntry(canonical);
+        if (target != null) { open(target, canonical); return; }
         Toast.makeText(this, "工具暂不可用，请重新打开应用后重试", Toast.LENGTH_SHORT).show();
     }
+    private ToolRegistry.Entry findEntry(String id) {
+        for (ToolRegistry.Entry e : tools) {
+            if (id.equals(e.id)) return e;
+        }
+        return null;
+    }
     private void open(ToolRegistry.Entry e) {
+        open(e, ToolCatalog.canonicalId(e.id));
+    }
+    private void open(ToolRegistry.Entry e, String canonicalId) {
         if (!e.ensureReady()) {
             String message = e.limitation == null || e.limitation.trim().isEmpty() ? "该功能尚未接通，暂不可用。" : e.limitation;
             Toast.makeText(this, message, Toast.LENGTH_LONG).show();
@@ -570,8 +581,13 @@ public final class MainActivity extends BaseToolActivity {
             return;
         }
         try {
-            hideKeyboard(); startActivity(new Intent(this, e.activityClass()).putExtra("tool_id", e.id).putExtra("title", e.name));
-            recent.remove(e.id); recent.add(0, e.id); if (recent.size() > 20) recent.remove(recent.size() - 1);
+            hideKeyboard();
+            String displayTitle = ToolCatalog.name(canonicalId, e.name);
+            startActivity(new Intent(this, e.activityClass())
+                    .putExtra("tool_id", e.id)
+                    .putExtra("title", displayTitle)
+                    .putExtra(WorkbenchTabBar.EXTRA_ANCHOR, canonicalId));
+            recent.remove(canonicalId); recent.add(0, canonicalId); if (recent.size() > 20) recent.remove(recent.size() - 1);
             prefs.edit().putString("recent", String.join(",", recent)).apply();
         } catch (Exception ex) { fail(ex); }
     }

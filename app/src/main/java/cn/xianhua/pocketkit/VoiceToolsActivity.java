@@ -113,7 +113,7 @@ public class VoiceToolsActivity extends BaseToolActivity {
 
     @Override
     protected void onCreate(Bundle state) {
-        getIntent().putExtra("title", "声音工作台");
+        if (!getIntent().hasExtra("title")) getIntent().putExtra("title", "影音工作台");
         super.onCreate(state);
         if (!supports(toolId)) {
             note("这个工具暂时不可用。");

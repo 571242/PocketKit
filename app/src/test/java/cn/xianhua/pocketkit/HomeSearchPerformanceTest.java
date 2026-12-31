@@ -63,7 +63,7 @@ public final class HomeSearchPerformanceTest {
         for (ToolRegistry.Entry e : entries) {
             if (ToolCatalog.visible(e.id)) visible.add(e);
         }
-        require(visible.size() == 120, "Expected 120 visible tools, got " + visible.size());
+        require(visible.size() == 67, "Expected 67 visible tools after 53-entry consolidation, got " + visible.size());
 
         verifySearchEquivalence(visible);
         benchmarkSearch(visible);
@@ -130,6 +130,27 @@ public final class HomeSearchPerformanceTest {
         for (String n06Query : new String[]{"wol", "wake", "cidr", "subnet", "唤醒", "子网"}) {
             List<String> hits = filterIndexed(entries, n06Query);
             require(hits.contains("N06"), "Expected N06 to match query '" + n06Query + "', got " + hits);
+        }
+        String[][] mergedQueries = {
+                {"九格切图", "013"},
+                {"大文件", "076"},
+                {"重复文件", "076"},
+                {"番茄时钟", "064"},
+                {"近反义词", "094"},
+                {"图片转pdf", "A01"},
+                {"ocr", "A03"},
+                {"视频提取音频", "V01"},
+                {"模拟足迹", "L01"},
+                {"水平仪", "067"},
+                {"汇率", "051"},
+                {"base64", "D02"},
+                {"抢票", "C01"},
+                {"设备信息", "D04"},
+                {"ftp", "N01"}
+        };
+        for (String[] pair : mergedQueries) {
+            List<String> hits = filterIndexed(entries, pair[0]);
+            require(hits.contains(pair[1]), "Expected " + pair[1] + " to match merged query '" + pair[0] + "', got " + hits);
         }
         // Also verify every tool's own ID, name, and category match via searchText.
         for (ToolRegistry.Entry e : entries) {
