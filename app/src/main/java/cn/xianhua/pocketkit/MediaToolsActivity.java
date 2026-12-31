@@ -176,9 +176,11 @@ public class MediaToolsActivity extends BaseToolActivity implements Host {
                 return "文本脱敏（电话 / 邮箱 / 卡号，正则定位）与图片打码（对识别到的文字区域涂黑），"
                         + "人脸打码使用人脸检测。";
             case "A08":
-                return "视频压缩、无损裁剪、音频静音/替换/BGM 混音（视频流无损复制），以及 WAV/M4A/OGG(API 29+)/MP4/WebM "
-                        + "离线格式转换与多文件批量队列（单文件损坏不中断其余项，支持随时取消）。"
-                        + "重编码依赖设备自带编码器，缺少 HEVC/VP9/Opus 时会自动兼容回退并说明。";
+                return "纯本机 MediaCodec + OpenGL ES 2.0 离线视频编辑：支持快速无损裁剪/改方向、"
+                        + "帧精确裁剪、多段分割拼接、多视频合并、画面裁切、旋转翻转、0.5x~2.0x 音画同步变速、"
+                        + "SRT/WebVTT 字幕烧录、H.264/AAC 压缩、音频静音/替换/BGM 混音（视频流无损复制），"
+                        + "以及 WAV/M4A/OGG(API 29+)/MP4/WebM 离线格式转换与多文件批量队列（单文件损坏不中断其余项，"
+                        + "支持实时进度与随时取消；缺少 HEVC/VP9/Opus 编码器时自动兼容回退并说明）。";
             case "004":
                 return "打开图片后点击取色，显示 HEX / RGB / HSL；也可输入坐标取色。"
                         + "点击位置会按显示矩阵逆变换回原图像素，缩放下不会取错。";
