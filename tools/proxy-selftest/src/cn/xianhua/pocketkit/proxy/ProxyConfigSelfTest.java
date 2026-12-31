@@ -27,6 +27,8 @@ public final class ProxyConfigSelfTest {
         uriVlessReality();
         uriTrojanSsVmess();
         uriHysteria2();
+        hysteria2AuthBandwidthAndPortHopping();
+        nativeOutboundSanitization();
         base64UriList();
         subscriptionCompatibilityEnhancements();
         runtimeConfigModes();
@@ -194,6 +196,128 @@ public final class ProxyConfigSelfTest {
         check("salamander".equals(out.getJSONObject("obfs").getString("type")), "hy2 obfs type");
         check(out.getJSONObject("tls").getBoolean("insecure"), "hy2 insecure");
         check(out.getJSONObject("tls").getBoolean("enabled"), "hy2 always tls");
+    }
+
+    /** 验证 Hysteria2 完整 user:pass 凭据、Gbps/Mbps/Kbps 带宽换算与 mport/ports 端口跳跃。 */
+    private static void hysteria2AuthBandwidthAndPortHopping() throws Exception {
+        // 1. URI: user:pass 凭据与含多个冒号的密码不被截断；up/down 单位换算；mport 范围与单端口转换
+        String uriUserPass = "hy2://alice:s3cr3t:extra@hy.example.com:443"
+                + "?sni=hy.example.com&up=1%20Gbps&down=500%20Kbps&mport=20000-50000,443,60000:60010,50000-20000,0-10,70000#hy-hop";
+        List<ProxyConfig.Entry> entries = ProxyConfig.parse(uriUserPass);
+        check(entries.size() == 1 && entries.get(0).usable(), "hy2 user:pass uri usable: " + entries.get(0).rejectReason);
+        ProxyConfig.Entry entry = entries.get(0);
+        check(entry.port == 443, "hy2 Entry.port kept for UI display when server_ports emitted");
+        JSONObject out = new JSONObject(entry.outboundJson);
+        check("alice:s3cr3t:extra".equals(out.getString("password")),
+                "hy2 full user:pass with colons preserved, got " + out.optString("password"));
+        check(1000 == out.getInt("up_mbps"), "hy2 1 Gbps -> 1000 Mbps, got " + out.optInt("up_mbps"));
+        check(1 == out.getInt("down_mbps"), "hy2 500 Kbps clamped to 1 Mbps, got " + out.optInt("down_mbps"));
+        check(!out.has("server_port"), "hy2 server_port omitted when server_ports emitted");
+        JSONArray serverPorts = out.getJSONArray("server_ports");
+        check(serverPorts.length() == 3, "hy2 server_ports filters invalid/inverted/out-of-range, got " + serverPorts);
+        check("20000:50000".equals(serverPorts.getString(0)), "hy2 hyphen range converted to colon range");
+        check("443:443".equals(serverPorts.getString(1)), "hy2 single port converted to start:end");
+        check("60000:60010".equals(serverPorts.getString(2)), "hy2 colon range preserved");
+
+        // 2. URI: ?auth=user:pass 兜底、ports 参数、decimal Gbps、2000 Kbps、0/非法带宽忽略、全非法 mport 回退 server_port
+        String uriAuthFallback = "hysteria2://hy2.example.com:8443?auth=bob%3Apw123&upmbps=1.5%20Gbps&downmbps=2000%20Kbps&ports=30000-31000#hy-auth";
+        List<ProxyConfig.Entry> authEntries = ProxyConfig.parse(uriAuthFallback);
+        check(authEntries.size() == 1 && authEntries.get(0).usable(), "hy2 auth query usable");
+        JSONObject authOut = new JSONObject(authEntries.get(0).outboundJson);
+        check("bob:pw123".equals(authOut.getString("password")), "hy2 query auth preserved");
+        check(1500 == authOut.getInt("up_mbps"), "hy2 1.5 Gbps -> 1500 Mbps");
+        check(2 == authOut.getInt("down_mbps"), "hy2 2000 Kbps -> 2 Mbps");
+        check(!authOut.has("server_port"), "hy2 ports query omits server_port");
+        check("30000:31000".equals(authOut.getJSONArray("server_ports").getString(0)), "hy2 ports query mapped");
+
+        String uriInvalidHop = "hy2://pw@hy3.example.com:443?up=0&down=invalid&mport=50000-20000,70000#hy-fallback";
+        List<ProxyConfig.Entry> fallbackEntries = ProxyConfig.parse(uriInvalidHop);
+        check(fallbackEntries.size() == 1 && fallbackEntries.get(0).usable(), "hy2 invalid mport falls back");
+        JSONObject fallbackOut = new JSONObject(fallbackEntries.get(0).outboundJson);
+        check(!fallbackOut.has("server_ports") && 443 == fallbackOut.getInt("server_port"),
+                "hy2 falls back to server_port when all mport tokens invalid");
+        check(!fallbackOut.has("up_mbps") && !fallbackOut.has("down_mbps"),
+                "hy2 zero/non-numeric bandwidth omitted");
+
+        // 3. Clash YAML: Gbps/Mbps/Kbps/plain 带宽单位与 ports 端口跳跃
+        String clashYaml = String.join("\n",
+                "proxies:",
+                "  - name: hy2-clash-gbps",
+                "    type: hysteria2",
+                "    server: c.example.com",
+                "    port: 443",
+                "    password: \"user:clashpass\"",
+                "    up: \"1 Gbps\"",
+                "    down: \"250 Mbps\"",
+                "    ports: \"20000-40000, 443\"",
+                "  - name: hy2-clash-kbps",
+                "    type: hy2",
+                "    server: c2.example.com",
+                "    port: 8443",
+                "    auth: \"plainpw\"",
+                "    up: \"500 Kbps\"",
+                "    down: 100",
+                "");
+        List<ProxyConfig.Entry> clashEntries = ProxyConfig.parse(clashYaml);
+        check(clashEntries.size() == 2 && clashEntries.get(0).usable() && clashEntries.get(1).usable(),
+                "clash hy2 entries usable");
+        ProxyConfig.Entry c0 = clashEntries.get(0);
+        check(c0.port == 443, "clash hy2 Entry.port preserved");
+        JSONObject c0Out = new JSONObject(c0.outboundJson);
+        check("user:clashpass".equals(c0Out.getString("password")), "clash hy2 user:pass preserved");
+        check(1000 == c0Out.getInt("up_mbps"), "clash hy2 1 Gbps -> 1000 Mbps");
+        check(250 == c0Out.getInt("down_mbps"), "clash hy2 250 Mbps -> 250 Mbps");
+        check(!c0Out.has("server_port"), "clash hy2 omits server_port when ports present");
+        JSONArray c0Ports = c0Out.getJSONArray("server_ports");
+        check(c0Ports.length() == 2 && "20000:40000".equals(c0Ports.getString(0))
+                && "443:443".equals(c0Ports.getString(1)), "clash hy2 ports converted to server_ports");
+
+        JSONObject c1Out = new JSONObject(clashEntries.get(1).outboundJson);
+        check("hysteria2".equals(c1Out.getString("type")), "clash hy2 alias normalized");
+        check(1 == c1Out.getInt("up_mbps"), "clash hy2 500 Kbps clamped to 1 Mbps");
+        check(100 == c1Out.getInt("down_mbps"), "clash hy2 plain 100 -> 100 Mbps");
+        check(8443 == c1Out.getInt("server_port") && !c1Out.has("server_ports"),
+                "clash hy2 without ports keeps server_port");
+    }
+
+    /** 验证原生 sing-box 出站导入规范化 type/server_port 并剥离 domain_strategy / domain_resolver。 */
+    private static void nativeOutboundSanitization() throws Exception {
+        String nativeJson = "{\"outbounds\":["
+                + "{\"tag\":\"hy2-native\",\"type\":\"hy2\",\"server\":\"h.example.com\",\"server_port\":\"8443\","
+                + "\"password\":\"user:pass\",\"domain_strategy\":\"prefer_ipv4\",\"domain_resolver\":\"dns-remote\","
+                + "\"tls\":{\"enabled\":true,\"server_name\":\"h.example.com\"}},"
+                + "{\"tag\":\"vless-native\",\"type\":\"VLESS\",\"server\":\"v.example.com\",\"server_port\":\"443\","
+                + "\"uuid\":\"11111111-2222-3333-4444-555555555555\",\"flow\":\"xtls-rprx-vision\","
+                + "\"domain_strategy\":\"ipv4_only\",\"domain_resolver\":\"local\","
+                + "\"multiplex\":{\"enabled\":true}},"
+                + "{\"tag\":\"detour-node\",\"type\":\"trojan\",\"server\":\"d.example.com\",\"server_port\":443,"
+                + "\"password\":\"pw\",\"detour\":\"relay\"}"
+                + "]}";
+        List<ProxyConfig.Entry> entries = ProxyConfig.parse(nativeJson);
+        check(entries.size() == 3, "native sanitize: three entries, got " + entries.size());
+
+        check(entries.get(0).usable(), "native hy2 usable: " + entries.get(0).rejectReason);
+        JSONObject hy = new JSONObject(entries.get(0).outboundJson);
+        check("hysteria2".equals(hy.getString("type")), "native hy2 type normalized to hysteria2");
+        check(hy.get("server_port") instanceof Integer && 8443 == hy.getInt("server_port"),
+                "native string server_port normalized to integer");
+        check(!hy.has("tag"), "native tag stripped");
+        check(!hy.has("domain_strategy"), "native domain_strategy stripped");
+        check(!hy.has("domain_resolver"), "native domain_resolver stripped");
+        check("user:pass".equals(hy.getString("password")), "native password kept");
+
+        check(entries.get(1).usable(), "native vless usable: " + entries.get(1).rejectReason);
+        JSONObject vl = new JSONObject(entries.get(1).outboundJson);
+        check("vless".equals(vl.getString("type")), "native VLESS type normalized to lowercase");
+        check(vl.get("server_port") instanceof Integer && 443 == vl.getInt("server_port"),
+                "native vless string server_port normalized to integer");
+        check(!vl.has("domain_strategy") && !vl.has("domain_resolver"),
+                "native vless strips domain_strategy and domain_resolver");
+        check(!vl.has("multiplex"), "native vision vless still strips multiplex");
+        check("xudp".equals(vl.getString("packet_encoding")), "native vless still defaults packet_encoding=xudp");
+
+        check(!entries.get(2).usable() && entries.get(2).rejectReason.contains("detour"),
+                "native detour still rejected: " + entries.get(2).rejectReason);
     }
 
     private static void base64UriList() throws Exception {
