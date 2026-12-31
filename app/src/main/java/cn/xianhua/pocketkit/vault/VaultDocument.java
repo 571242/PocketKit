@@ -83,6 +83,49 @@ public final class VaultDocument {
         return withEntries(next);
     }
 
+    public VaultEntry findEntryById(String entryId) {
+        if (entryId == null || entryId.isEmpty()) {
+            return null;
+        }
+        for (VaultEntry entry : entries) {
+            if (entryId.equals(entry.getId())) {
+                return entry;
+            }
+        }
+        return null;
+    }
+
+    public VaultDocument withUpdatedEntry(VaultEntry updated) {
+        Objects.requireNonNull(updated, "updated");
+        List<VaultEntry> next = new ArrayList<>(entries.size());
+        boolean replaced = false;
+        for (VaultEntry existing : entries) {
+            if (existing.getId().equals(updated.getId())) {
+                next.add(updated);
+                replaced = true;
+            } else {
+                next.add(existing);
+            }
+        }
+        if (!replaced) {
+            next.add(updated);
+        }
+        return withEntries(next);
+    }
+
+    public VaultDocument withRemovedEntry(String entryId) {
+        if (entryId == null || entryId.isEmpty()) {
+            return this;
+        }
+        List<VaultEntry> next = new ArrayList<>(entries.size());
+        for (VaultEntry existing : entries) {
+            if (!entryId.equals(existing.getId())) {
+                next.add(existing);
+            }
+        }
+        return withEntries(next);
+    }
+
     public VaultDocument withRevision(long nextRevision, long updatedAtEpochMs) {
         return new VaultDocument(
                 schemaVersion,
