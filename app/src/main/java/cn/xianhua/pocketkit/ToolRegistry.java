@@ -7,13 +7,17 @@ import java.lang.reflect.Method;
 import java.util.*;
 import org.json.*;
 
-/** 工具目录注册表：解析内置工具清单并按需反射探测各模块实现就绪状态，提供进程内缓存避免启动期与重复反射开销。 */
+/** 工具目录注册表：解析内置工具清单并叠加已安装独立 `.apk` 插件，按需反射探测各模块实现就绪状态。 */
 public final class ToolRegistry {
+    private static final String PACK_BRIDGE_CLASS = "cn.xianhua.pocketkit.pack.PackRegistryBridge";
     private static volatile List<Entry> cached;
 
     public static final class Entry {
         public final String id, rawName, name, category, module, searchText;
         public final List<String> enhancements = new ArrayList<>();
+        public final boolean isPlugin;
+        public final String packId;
+        public final String pluginDescription;
         public boolean ready = true;
         public String limitation = "";
         private volatile boolean verified;
@@ -25,10 +29,37 @@ public final class ToolRegistry {
             name = ToolCatalog.name(id, rawName);
             category = ToolCatalog.category(id, json.getString("category"));
             module = "048".equals(id) ? "AiVoiceToolsActivity" : json.getString("module");
+            isPlugin = false;
+            packId = null;
+            pluginDescription = "";
             JSONArray extras = json.optJSONArray("enhancements");
             if (extras != null) for (int i = 0; i < extras.length(); i++) enhancements.add(extras.getString(i));
             String titleTokens = rawName.equals(name) ? name : (name + " " + rawName);
             searchText = (titleTokens + " " + id + " " + category + " " + ToolDescriptions.get(this) + " " + ToolCatalog.keywords(id)).toLowerCase(Locale.ROOT);
+        }
+
+        private Entry(String id, String name, String category, String description,
+                      String keywords, List<String> enhancements, String packId) {
+            this.id = id;
+            this.rawName = name;
+            this.name = name;
+            this.category = ToolCatalog.CATEGORIES.contains(category) ? category : "日常效率";
+            this.module = "PackHostActivity";
+            this.isPlugin = true;
+            this.packId = packId;
+            this.pluginDescription = description == null ? "" : description;
+            if (enhancements != null) this.enhancements.addAll(enhancements);
+            this.ready = true;
+            this.limitation = "";
+            this.verified = true;
+            String kw = keywords == null ? "" : keywords;
+            this.searchText = (this.name + " " + this.id + " " + this.category + " " + this.pluginDescription + " " + kw).toLowerCase(Locale.ROOT);
+        }
+
+        /** 由已安装的独立 `.apk` 插件清单条目构造动态注册表项。 */
+        public static Entry fromPlugin(String id, String name, String category, String description,
+                                       String keywords, List<String> enhancements, String packId) {
+            return new Entry(id, name, category, description, keywords, enhancements, packId);
         }
 
         public Class<?> activityClass() throws ClassNotFoundException {
@@ -77,21 +108,103 @@ public final class ToolRegistry {
         if (current != null) return current;
         synchronized (ToolRegistry.class) {
             if (cached != null) return cached;
-            StringBuilder text = new StringBuilder();
-            try (BufferedReader reader = new BufferedReader(new InputStreamReader(context.getAssets().open("selected-tools.json"), StandardCharsets.UTF_8))) {
-                String line;
-                while ((line = reader.readLine()) != null) text.append(line).append('\n');
-            }
-            JSONArray array = new JSONArray(text.toString());
-            List<Entry> result = new ArrayList<>(array.length());
-            Set<String> ids = new HashSet<>();
-            for (int i = 0; i < array.length(); i++) {
-                Entry e = new Entry(array.getJSONObject(i));
-                if (!ids.add(e.id)) throw new IOException("目录编号重复：" + e.id);
-                result.add(e);
-            }
-            cached = Collections.unmodifiableList(result);
+            cached = buildMergedCatalog(context);
             return cached;
+        }
+    }
+
+    /** 清除进程内目录缓存与插件运行时缓存，重新合并内置工具与已安装 `.apk` 插件列表。 */
+    public static List<Entry> reload(Context context) throws IOException, JSONException {
+        synchronized (ToolRegistry.class) {
+            cached = null;
+            invokeBridgeClearCache();
+            cached = buildMergedCatalog(context);
+            return cached;
+        }
+    }
+
+    /**
+     * 纯 Java 合并逻辑：将静态内置条目与动态插件条目合并为不可变列表。
+     * 安全约束：插件不能覆盖已存在的静态内置工具编号；退役或新增工具编号可由插件补充提供。
+     */
+    public static List<Entry> mergeEntries(List<Entry> staticEntries, List<Entry> pluginEntries) {
+        List<Entry> merged = new ArrayList<>(staticEntries.size() + (pluginEntries == null ? 0 : pluginEntries.size()));
+        Set<String> ids = new HashSet<>();
+        for (Entry e : staticEntries) {
+            if (e != null && ids.add(e.id)) {
+                merged.add(e);
+            }
+        }
+        Set<String> pluginIds = new HashSet<>();
+        if (pluginEntries != null) {
+            for (Entry e : pluginEntries) {
+                if (e != null && ids.add(e.id)) {
+                    merged.add(e);
+                    pluginIds.add(e.id);
+                }
+            }
+        }
+        invokeBridgeCatalogUpdated(pluginIds);
+        return Collections.unmodifiableList(merged);
+    }
+
+    private static List<Entry> buildMergedCatalog(Context context) throws IOException, JSONException {
+        StringBuilder text = new StringBuilder();
+        try (BufferedReader reader = new BufferedReader(new InputStreamReader(context.getAssets().open("selected-tools.json"), StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = reader.readLine()) != null) text.append(line).append('\n');
+        }
+        JSONArray array = new JSONArray(text.toString());
+        List<Entry> staticEntries = new ArrayList<>(array.length());
+        Set<String> ids = new HashSet<>();
+        for (int i = 0; i < array.length(); i++) {
+            Entry e = new Entry(array.getJSONObject(i));
+            if (!ids.add(e.id)) throw new IOException("目录编号重复：" + e.id);
+            staticEntries.add(e);
+        }
+
+        List<Entry> pluginEntries = invokeBridgeLoadPlugins(context);
+        return mergeEntries(staticEntries, pluginEntries);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<Entry> invokeBridgeLoadPlugins(Context context) {
+        try {
+            Class<?> bridge = Class.forName(PACK_BRIDGE_CLASS);
+            Method method = bridge.getMethod("loadInstalledEntries", Context.class);
+            Object result = method.invoke(null, context);
+            if (result instanceof List) {
+                return (List<Entry>) result;
+            }
+        } catch (ClassNotFoundException ignored) {
+            // 独立宿主机目录测试未包含插件运行时类，仅加载静态目录。
+        } catch (Throwable ex) {
+            android.util.Log.e("PocketKit", "Loading installed plugin overlay failed; continuing with built-in tools", ex);
+        }
+        return Collections.emptyList();
+    }
+
+    private static void invokeBridgeCatalogUpdated(Set<String> pluginIds) {
+        try {
+            Class<?> bridge = Class.forName(PACK_BRIDGE_CLASS);
+            Method method = bridge.getMethod("onCatalogUpdated", Set.class);
+            method.invoke(null, pluginIds);
+        } catch (ClassNotFoundException ignored) {
+            // Standalone host stub test.
+        } catch (Throwable ex) {
+            android.util.Log.e("PocketKit", "Updating registered plugin tool IDs failed", ex);
+        }
+    }
+
+    private static void invokeBridgeClearCache() {
+        try {
+            Class<?> bridge = Class.forName(PACK_BRIDGE_CLASS);
+            Method method = bridge.getMethod("clearRuntimeCache");
+            method.invoke(null);
+        } catch (ClassNotFoundException ignored) {
+            // Standalone host stub test.
+        } catch (Throwable ex) {
+            android.util.Log.e("PocketKit", "Clearing plugin runtime cache failed", ex);
         }
     }
 }

@@ -158,6 +158,7 @@
         <activity android:name=".ScreenTestActivity" android:label="拾用·屏幕与输入测试" android:exported="false"
             android:configChanges="orientation|screenSize|keyboardHidden|uiMode" />
         <activity android:name=".AutomationToolsActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".PackHostActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".proxy.ProxyActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
         <service android:name=".proxy.PocketVpnService"
             android:icon="@mipmap/ic_pocketkit"

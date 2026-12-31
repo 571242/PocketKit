@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="sample_pack_title">示例资源插件</string>
+    <string name="sample_pack_badge_text">APK 插件资源已加载</string>
+    <string name="sample_pack_greeting">来自独立 .apk 插件的编译 XML 布局与字符串资源运行正常。</string>
+</resources>

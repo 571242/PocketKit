@@ -1,0 +1,28 @@
+plugins { id 'com.android.application' }
+
+android {
+    namespace 'cn.xianhua.pocketkit.pack.sample'
+    compileSdk 36
+    defaultConfig {
+        applicationId 'cn.xianhua.pocketkit.pack.sample'
+        minSdk 26
+        targetSdk 36
+        versionCode 1
+        versionName '1.0.0'
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    // Use a dedicated AAPT2 package ID outside 0x7f so compiled plugin resource IDs
+    // never collide with the base PocketKit APK's 0x7f resource table.
+    androidResources {
+        additionalParameters += ['--package-id', '0x80']
+    }
+}
+
+dependencies {
+    // compileOnly ensures the plugin APK resolves SPI types from the host class loader
+    // rather than bundling duplicate PackTool / PackHostBridge classes.
+    compileOnly project(':pack-api')
+}

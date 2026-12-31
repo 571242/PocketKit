@@ -402,7 +402,7 @@ public final class MainActivity extends BaseToolActivity {
         Map<String, List<ToolRegistry.Entry>> byCategory = new LinkedHashMap<>();
         for (String cat : ToolCatalog.CATEGORIES) byCategory.put(cat, new ArrayList<>());
         for (ToolRegistry.Entry e : tools) {
-            if (!e.ready || !ToolCatalog.visible(e.id)) continue;
+            if (!e.ready || (!e.isPlugin && !ToolCatalog.visible(e.id))) continue;
             visibleTools.add(e);
             List<ToolRegistry.Entry> bucket = byCategory.get(e.category);
             if (bucket != null) bucket.add(e);
@@ -444,7 +444,7 @@ public final class MainActivity extends BaseToolActivity {
         List<ToolRegistry.Entry> filtered = new ArrayList<>();
         for (ToolRegistry.Entry e : tools) {
             if (!e.ready) continue;
-            if (!ToolCatalog.visibleInSearch(e.id, includeLabsInSearch)) continue;
+            if (!e.isPlugin && !ToolCatalog.visibleInSearch(e.id, includeLabsInSearch)) continue;
             if (e.searchText.contains(query)) filtered.add(e);
         }
         filtered.sort(Comparator.comparingInt((ToolRegistry.Entry e) -> ToolCatalog.order(e.category))
@@ -936,6 +936,11 @@ public final class MainActivity extends BaseToolActivity {
 
     private void openId(String id) {
         if (id == null || id.isEmpty()) return;
+        ToolRegistry.Entry directPlugin = findEntry(id);
+        if (directPlugin != null && directPlugin.isPlugin && directPlugin.ensureReady()) {
+            open(directPlugin, id);
+            return;
+        }
         RemovedToolNotice.Entry retired = RemovedToolNotice.get(id);
         if (retired != null) {
             showRemovedToolNotice(retired);

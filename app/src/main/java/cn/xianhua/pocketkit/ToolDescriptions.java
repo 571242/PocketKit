@@ -129,6 +129,9 @@ public final class ToolDescriptions {
     }
     private ToolDescriptions() {}
     public static String get(ToolRegistry.Entry entry) {
+        if (entry.isPlugin && entry.pluginDescription != null && !entry.pluginDescription.trim().isEmpty()) {
+            return entry.pluginDescription;
+        }
         String value = COPY.get(entry.id);
         return value == null ? entry.name : value;
     }

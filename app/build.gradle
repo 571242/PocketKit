@@ -37,6 +37,7 @@ android {
 }
 
 dependencies {
+    implementation project(':pack-api')
     coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.5'
     implementation files('libs/libbox-1.14.3.aar', 'libs/snakeyaml-2.0.jar', 'libs/uvccamera-1.0.0.aar')
     // Remote file protocols. Bundled as jars because they are not on Google's Maven mirror:
@@ -80,8 +81,13 @@ dependencies {
 // Record resolved app artifacts so the release can preserve their notices.
 tasks.register('resolveToolDependencies') {
     doLast {
-        def rows = configurations.debugRuntimeClasspath.resolvedConfiguration.resolvedArtifacts.collect {
-            "${it.moduleVersion.id}\t${it.file.absolutePath}"
+        def artifacts = configurations.debugRuntimeClasspath.incoming.artifactView {
+            attributes {
+                attribute(Attribute.of('artifactType', String), 'android-classes-jar')
+            }
+        }.artifacts
+        def rows = artifacts.collect {
+            "${it.id.componentIdentifier.displayName}\t${it.file.absolutePath}"
         }
         file("${rootDir}/.scratch/runtime-artifacts.tsv").setText(rows.join('\n'), 'UTF-8')
         println("Resolved ${rows.size()} runtime artifacts")

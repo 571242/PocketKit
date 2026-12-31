@@ -14,3 +14,5 @@ dependencyResolutionManagement {
 }
 rootProject.name = 'PocketKit'
 include ':app'
+include ':pack-api'
+include ':sample-pack'

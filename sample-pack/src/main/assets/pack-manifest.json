@@ -1,0 +1,17 @@
+{
+  "packId": "cn.xianhua.pocketkit.pack.sample",
+  "packVersion": 1,
+  "packVersionName": "1.0.0",
+  "packApiVersion": 1,
+  "minBaseVersionCode": 60,
+  "tools": [
+    {
+      "id": "P901",
+      "name": "示例资源插件",
+      "category": "开发与文本",
+      "description": "验证独立签名 APK 插件代码加载与 Android XML 资源桥接",
+      "entryClass": "cn.xianhua.pocketkit.pack.sample.SamplePackTool",
+      "keywords": "插件 示例 xml 资源 pack sample"
+    }
+  ]
+}
