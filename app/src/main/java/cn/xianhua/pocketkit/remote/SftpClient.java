@@ -26,6 +26,8 @@ import java.util.Vector;
 public final class SftpClient implements RemoteClient {
 
     private static final int TIMEOUT_MS = 20_000;
+    private static final int SERVER_ALIVE_INTERVAL_MS = 15_000;
+    private static final int SERVER_ALIVE_COUNT_MAX = 2;
 
     private final RemoteSession session;
     private Session ssh;
@@ -51,6 +53,8 @@ public final class SftpClient implements RemoteClient {
             config.put("StrictHostKeyChecking", "yes");
             ssh.setConfig(config);
             ssh.setTimeout(TIMEOUT_MS);
+            ssh.setServerAliveInterval(SERVER_ALIVE_INTERVAL_MS);
+            ssh.setServerAliveCountMax(SERVER_ALIVE_COUNT_MAX);
             ssh.connect(TIMEOUT_MS);
             channel = (ChannelSftp) ssh.openChannel("sftp");
             channel.connect(TIMEOUT_MS);
@@ -80,14 +84,27 @@ public final class SftpClient implements RemoteClient {
     @Override public List<Entry> list(String path) throws IOException {
         List<Entry> out = new ArrayList<>();
         try {
-            Vector<?> items = channel.ls(resolve(path));
+            Vector<?> items = channel.ls(escapeGlob(resolve(path)));
             for (Object item : items) {
                 ChannelSftp.LsEntry entry = (ChannelSftp.LsEntry) item;
                 String name = entry.getFilename();
                 if (".".equals(name) || "..".equals(name)) continue;
                 SftpATTRS attrs = entry.getAttrs();
-                out.add(new Entry(name, join(path, name), attrs.isDir(), attrs.getSize(),
-                        attrs.getMTime() * 1000L));
+                String entryPath = join(path, name);
+                boolean directory = attrs.isDir();
+                long size = attrs.getSize();
+                long modified = attrs.getMTime() * 1000L;
+                if (attrs.isLink()) {
+                    try {
+                        SftpATTRS targetAttrs = channel.stat(escapeGlob(entryPath));
+                        directory = targetAttrs.isDir();
+                        size = targetAttrs.getSize();
+                        modified = targetAttrs.getMTime() * 1000L;
+                    } catch (SftpException ignored) {
+                        // Broken or unreadable symlink: keep link attributes as a non-directory.
+                    }
+                }
+                out.add(new Entry(name, entryPath, directory, size, modified));
             }
         } catch (SftpException e) {
             throw new IOException(failure("列目录", path, e), e);
@@ -100,7 +117,7 @@ public final class SftpClient implements RemoteClient {
 
     @Override public InputStream open(String path) throws IOException {
         try {
-            return channel.get(resolve(path));
+            return channel.get(escapeGlob(resolve(path)));
         } catch (SftpException e) {
             throw new IOException(failure("下载", path, e), e);
         }
@@ -113,7 +130,7 @@ public final class SftpClient implements RemoteClient {
         try (InputStream in = new FileInputStream(source)) {
             OutputStream out;
             try {
-                out = channel.put(resolve(path));
+                out = channel.put(escapeGlob(resolve(path)));
             } catch (SftpException e) {
                 throw new IOException(failure("上传", path, e), e);
             }
@@ -126,8 +143,8 @@ public final class SftpClient implements RemoteClient {
 
     @Override public void delete(String path, boolean directory) throws IOException {
         try {
-            if (directory) channel.rmdir(resolve(path));
-            else channel.rm(resolve(path));
+            if (directory) channel.rmdir(escapeGlob(resolve(path)));
+            else channel.rm(escapeGlob(resolve(path)));
         } catch (SftpException e) {
             throw new IOException(failure("删除", path, e), e);
         }
@@ -135,6 +152,7 @@ public final class SftpClient implements RemoteClient {
 
     @Override public void mkdir(String path) throws IOException {
         try {
+            // ChannelSftp.mkdir sends the literal path without glob expansion or unquoting.
             channel.mkdir(resolve(path));
         } catch (SftpException e) {
             throw new IOException(failure("新建目录", path, e), e);
@@ -143,7 +161,8 @@ public final class SftpClient implements RemoteClient {
 
     @Override public void rename(String path, String newName) throws IOException {
         try {
-            channel.rename(resolve(path), resolve(join(parentOf(path), newName)));
+            channel.rename(escapeGlob(resolve(path)),
+                    escapeGlob(resolve(join(parentOf(path), newName))));
         } catch (SftpException e) {
             throw new IOException(failure("重命名", path, e), e);
         }
@@ -177,6 +196,20 @@ public final class SftpClient implements RemoteClient {
     private String resolve(String path) {
         if (path == null || path.isEmpty()) return session.rootPath();
         return path;
+    }
+
+    /** Escapes JSch glob metacharacters ({@code \}, {@code *}, {@code ?}) so paths are literal. */
+    static String escapeGlob(String path) {
+        if (path == null || path.isEmpty()) return path;
+        StringBuilder out = new StringBuilder(path.length() + 8);
+        for (int i = 0; i < path.length(); i++) {
+            char c = path.charAt(i);
+            if (c == '\\' || c == '*' || c == '?') {
+                out.append('\\');
+            }
+            out.append(c);
+        }
+        return out.toString();
     }
 
     private static String failure(String action, String path, SftpException e) {

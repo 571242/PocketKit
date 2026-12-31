@@ -35,6 +35,23 @@ public final class WindowInsetsHelper {
             int imeBottom = includeIme ? insets.getInsets(WindowInsets.Type.ime()).bottom : 0;
             return mergeInsets(bars.left, bars.top, bars.right, bars.bottom, 0, 0, 0, 0, imeBottom);
         }
+        return legacyEdgeInsets(insets);
+    }
+
+    /** 计算忽略可见性后的系统栏与刘海物理边距（用于沉浸式全屏界面避让临时系统栏）。 */
+    public static EdgeInsets edgeInsetsIgnoringVisibility(WindowInsets insets) {
+        if (insets == null) {
+            return new EdgeInsets(0, 0, 0, 0);
+        }
+        if (Build.VERSION.SDK_INT >= 30) {
+            android.graphics.Insets bars = insets.getInsetsIgnoringVisibility(
+                    WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+            return mergeInsets(bars.left, bars.top, bars.right, bars.bottom, 0, 0, 0, 0, 0);
+        }
+        return legacyEdgeInsets(insets);
+    }
+
+    private static EdgeInsets legacyEdgeInsets(WindowInsets insets) {
         int sysLeft = insets.getSystemWindowInsetLeft();
         int sysTop = insets.getSystemWindowInsetTop();
         int sysRight = insets.getSystemWindowInsetRight();

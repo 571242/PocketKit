@@ -35,6 +35,8 @@ public final class WindowInsetsHelperTest {
         String helperSrc = read(root, "app/src/main/java/cn/xianhua/pocketkit/WindowInsetsHelper.java");
         require(helperSrc.contains("WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout()"),
                 "helper must combine systemBars() and displayCutout()");
+        require(helperSrc.contains("getInsetsIgnoringVisibility("),
+                "helper must support getInsetsIgnoringVisibility for immersive activities");
         require(helperSrc.contains("WindowInsets.Type.ime()"), "helper must support optional IME insets");
         require(helperSrc.contains("getDisplayCutout()"), "helper must merge DisplayCutout on API 28-29");
         require(helperSrc.contains("APPEARANCE_LIGHT_STATUS_BARS")
@@ -71,11 +73,21 @@ public final class WindowInsetsHelperTest {
         require(rangefinder.contains("WindowInsetsHelper.applySystemBarAppearance(getWindow().getInsetsController(), false)"),
                 "RangefinderActivity must clear light bar appearance flags");
 
+        String uvcMonitor = read(root, "app/src/main/java/cn/xianhua/pocketkit/UvcMonitorActivity.java");
+        require(uvcMonitor.contains("WindowInsetsHelper.edgeInsetsIgnoringVisibility("),
+                "UvcMonitorActivity must use WindowInsetsHelper.edgeInsetsIgnoringVisibility");
+        require(uvcMonitor.contains("WindowInsetsHelper.applySystemBarAppearance(controller, false)"),
+                "UvcMonitorActivity must clear light bar appearance flags in immersive mode");
+        require(!uvcMonitor.contains("setPaddingRelative("),
+                "UvcMonitorActivity must use physical setPadding for screen-edge insets");
+        require(!uvcMonitor.contains("APPEARANCE_LIGHT_STATUS_BARS"),
+                "UvcMonitorActivity should delegate bar appearance flags to WindowInsetsHelper");
+
         String mtTheme = read(root, "app/src/main/java/cn/xianhua/pocketkit/mtkit/MtTheme.java");
         require(mtTheme.contains("Build.VERSION.SDK_INT < 35"),
                 "MtTheme.createFullscreenDialog must guard bar color setters below API 35");
 
-        System.out.println("WindowInsetsHelperTest PASS: helper math, flags, and 8 consumer contracts verified");
+        System.out.println("WindowInsetsHelperTest PASS: helper math, flags, and 9 consumer contracts verified");
     }
 
     private static String read(Path root, String relative) throws Exception {

@@ -29,6 +29,7 @@ public final class ToolDescriptions {
         COPY.put("M06", "计算与核对文件 MD5、SHA-1、SHA-256、SHA-512 与 CRC32");
         COPY.put("P01", "多订阅代理、HTTP 204 并发测速、实时带宽仪表盘与分流诊断");
         COPY.put("N04", "网卡全景、TCP Ping、并发端口扫描、局域网雷达与 TLS 证书检查");
+        COPY.put("N06", "Wake-on-LAN 局域网唤醒、设备档案与 IPv4/IPv6 CIDR 子网计算拆分");
         COPY.put("D02", "时间戳、JWT 离线验签、JSON/URL 拆解、正则高亮与全量文本哈希");
         COPY.put("D03", "加密随机口令与信息熵评估、UUID v7 生成、分享链接去追踪净化");
         COPY.put("104", "查询词语的近义词和反义词");
