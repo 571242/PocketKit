@@ -3,6 +3,7 @@ package cn.xianhua.pocketkit.vault;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 
@@ -28,26 +29,61 @@ public final class WebDavVaultSyncTransport implements VaultSyncTransport {
     private final OkHttpClient http;
     private final String fileUrl;
     private final String authHeader;
+    private final boolean allowCleartextHttp;
 
     public WebDavVaultSyncTransport(String fileUrl, String username, String password) {
-        this(defaultClient(), fileUrl, username, password);
+        this(defaultClient(), fileUrl, username, password, false);
+    }
+
+    public WebDavVaultSyncTransport(
+            String fileUrl,
+            String username,
+            String password,
+            boolean allowCleartextHttp) {
+        this(defaultClient(), fileUrl, username, password, allowCleartextHttp);
     }
 
     public WebDavVaultSyncTransport(OkHttpClient http, String fileUrl, String username, String password) {
+        this(http, fileUrl, username, password, false);
+    }
+
+    public WebDavVaultSyncTransport(
+            OkHttpClient http,
+            String fileUrl,
+            String username,
+            String password,
+            boolean allowCleartextHttp) {
         this.http = Objects.requireNonNull(http, "http");
-        if (fileUrl == null || fileUrl.trim().isEmpty()) {
-            throw new IllegalArgumentException("WebDAV file URL must not be empty");
-        }
-        String trimmed = fileUrl.trim();
-        if (!trimmed.startsWith("http://") && !trimmed.startsWith("https://")) {
-            throw new IllegalArgumentException("WebDAV file URL must start with http:// or https://");
-        }
-        this.fileUrl = trimmed;
+        this.allowCleartextHttp = allowCleartextHttp;
+        this.fileUrl = validateEndpointUrl(fileUrl, allowCleartextHttp, "WebDAV file URL");
         if (username != null && !username.isEmpty()) {
             this.authHeader = Credentials.basic(username, password == null ? "" : password);
         } else {
             this.authHeader = null;
         }
+    }
+
+    public boolean isCleartextHttpAllowed() {
+        return allowCleartextHttp;
+    }
+
+    private static String validateEndpointUrl(String rawUrl, boolean allowCleartextHttp, String label) {
+        if (rawUrl == null || rawUrl.trim().isEmpty()) {
+            throw new IllegalArgumentException(label + " must not be empty");
+        }
+        String trimmed = rawUrl.trim();
+        String lower = trimmed.toLowerCase(Locale.ROOT);
+        if (lower.startsWith("https://")) {
+            return trimmed;
+        }
+        if (lower.startsWith("http://")) {
+            if (!allowCleartextHttp) {
+                throw new IllegalArgumentException(
+                        "HTTPS is required for WebDAV vault sync; enable cleartext HTTP explicitly only for local LAN testing");
+            }
+            return trimmed;
+        }
+        throw new IllegalArgumentException(label + " must start with https://");
     }
 
     private static OkHttpClient defaultClient() {
@@ -127,11 +163,14 @@ public final class WebDavVaultSyncTransport implements VaultSyncTransport {
      * Treats 201 Created and 405 Method Not Allowed (already exists) as success.
      */
     public void ensureCollection(String collectionUrl) throws VaultException {
-        if (collectionUrl == null || collectionUrl.trim().isEmpty()) {
-            throw new VaultException(VaultException.ErrorCode.INVALID_FORMAT, "Collection URL must not be empty");
+        final String validatedUrl;
+        try {
+            validatedUrl = validateEndpointUrl(collectionUrl, allowCleartextHttp, "Collection URL");
+        } catch (IllegalArgumentException ex) {
+            throw new VaultException(VaultException.ErrorCode.INVALID_FORMAT, ex.getMessage());
         }
         Request.Builder req = new Request.Builder()
-                .url(collectionUrl.trim())
+                .url(validatedUrl)
                 .method("MKCOL", null);
         applyAuth(req);
         try (Response response = http.newCall(req.build()).execute()) {

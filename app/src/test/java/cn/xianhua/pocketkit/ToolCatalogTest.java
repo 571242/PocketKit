@@ -111,19 +111,21 @@ public final class ToolCatalogTest {
             require(found.contains(archivedId), "archived id absent from selected-tools.json: " + archivedId);
             require(!ToolCatalog.isAlias(archivedId), "archived id must not collide with alias: " + archivedId);
         }
-        require(found.size() == 123, "catalog did not load expected 123 tools, got " + found.size());
+        require(found.size() == 124, "catalog did not load expected 124 tools, got " + found.size());
         require(aliases == 56, "expected 3 legacy aliases + 53 consolidated tools = 56 aliases, got " + aliases);
         require(archived == 0, "expected 0 archived tools in unified catalog, got " + archived);
         require(hidden == aliases && hidden == 56,
                 "expected only 56 aliases hidden in unified catalog, got " + hidden);
-        require(found.size() - hidden == 67, "expected 67 visible tools in unified catalog after 53-entry consolidation, got " + (found.size() - hidden));
-        require(searchCanonicalFalse.size() == 67 && searchCanonicalTrue.size() == 67,
-                "expected 67 unique searchable tools regardless of Labs toggle");
+        require(found.size() - hidden == 68, "expected 68 visible tools in unified catalog after 53-entry consolidation, got " + (found.size() - hidden));
+        require(searchCanonicalFalse.size() == 68 && searchCanonicalTrue.size() == 68,
+                "expected 68 unique searchable tools regardless of Labs toggle");
         require(ToolCatalog.canonicalId("072").equals("067"), "ruler tool 072 belongs to sensor workbench 067");
         require(ToolCatalog.visibleInSearch("010", false) && ToolCatalog.visibleInSearch("010", true),
                 "restored visible tool 010 must be searchable");
         require(!ToolCatalog.visibleInSearch("048", true) && !ToolCatalog.visibleInSearch("072", true),
                 "merged aliases must remain hidden in search");
+        require(found.contains("D05") && ToolCatalog.category("D05", "").equals("开发与文本"), "AI chat and API tester entry");
+        require(ToolCatalog.keywords("D05").contains("openai") && ToolCatalog.keywords("D05").contains("sse"), "AI chat and API tester searchable");
         String[][] legacyWorkbenchNames = {
                 {"图片拼接", "013"},
                 {"计时器", "064"},
