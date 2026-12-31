@@ -1,5 +1,8 @@
 package cn.xianhua.pocketkit.vault;
 
+import cn.xianhua.pocketkit.vault.totp.Base32Codec;
+import cn.xianhua.pocketkit.vault.totp.TotpAlgorithm;
+
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -40,6 +43,33 @@ public final class TotpConfig {
 
         public String getJcaName() {
             return jcaName;
+        }
+
+        public TotpAlgorithm toTotpAlgorithm() {
+            switch (this) {
+                case SHA256:
+                    return TotpAlgorithm.SHA256;
+                case SHA512:
+                    return TotpAlgorithm.SHA512;
+                case SHA1:
+                default:
+                    return TotpAlgorithm.SHA1;
+            }
+        }
+
+        public static Algorithm fromTotpAlgorithm(TotpAlgorithm algorithm) {
+            if (algorithm == null) {
+                return SHA1;
+            }
+            switch (algorithm) {
+                case SHA256:
+                    return SHA256;
+                case SHA512:
+                    return SHA512;
+                case SHA1:
+                default:
+                    return SHA1;
+            }
         }
 
         public static Algorithm fromWireValue(String value) throws VaultException {
@@ -103,10 +133,12 @@ public final class TotpConfig {
         // Validate Base32 decoding eagerly so invalid secrets are rejected before persisting.
         byte[] decoded = null;
         try {
-            decoded = TotpGenerator.decodeBase32(normalized);
+            decoded = Base32Codec.decode(normalized);
             if (decoded.length == 0) {
                 throw new VaultException(VaultException.ErrorCode.INVALID_FORMAT, "TOTP secret decodes to zero bytes");
             }
+        } catch (IllegalArgumentException ex) {
+            throw new VaultException(VaultException.ErrorCode.INVALID_FORMAT, ex.getMessage());
         } finally {
             VaultKeyDerivation.wipe(decoded);
         }
