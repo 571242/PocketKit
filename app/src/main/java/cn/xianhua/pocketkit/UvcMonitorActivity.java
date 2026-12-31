@@ -13,6 +13,7 @@ import android.graphics.Matrix;
 import android.graphics.SurfaceTexture;
 import android.hardware.usb.UsbDevice;
 import android.hardware.usb.UsbDeviceConnection;
+import android.media.MediaScannerConnection;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -48,6 +49,7 @@ import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 
 import cn.xianhua.pocketkit.uvc.UacAudioPassthrough;
@@ -132,6 +134,8 @@ public final class UvcMonitorActivity extends Activity {
     private volatile Surface previewSurface;
     private volatile boolean surfaceAvailable;
     private volatile boolean streaming;
+    private volatile boolean activityStarted;
+    private volatile int sessionGen;
     private UsbDevice currentDevice;
     private UsbDevice pendingPermissionDevice;
     private UvcModeNegotiator.VideoMode preferredMode;
@@ -200,12 +204,13 @@ public final class UvcMonitorActivity extends Activity {
         @Override
         public boolean onSurfaceTextureDestroyed(SurfaceTexture surface) {
             surfaceAvailable = false;
-            stopAllStreamsSync();
-            if (previewSurface != null) {
-                previewSurface.release();
-                previewSurface = null;
+            Surface dying = previewSurface;
+            previewSurface = null;
+            boolean stopped = stopAllStreamsSync();
+            if (stopped && dying != null) {
+                dying.release();
             }
-            return true;
+            return stopped;
         }
 
         @Override
@@ -266,6 +271,7 @@ public final class UvcMonitorActivity extends Activity {
     @Override
     protected void onStart() {
         super.onStart();
+        activityStarted = true;
         applyImmersiveMode();
         if (usbHostSupported && usbHelper != null) {
             usbHelper.register();
@@ -276,7 +282,9 @@ public final class UvcMonitorActivity extends Activity {
     @Override
     protected void onStop() {
         super.onStop();
-        mainHandler.removeCallbacks(hideHudTask);
+        activityStarted = false;
+        sessionGen++;
+        mainHandler.removeCallbacksAndMessages(null);
         stopAllStreamsSync();
         if (usbHelper != null) {
             usbHelper.unregister();
@@ -286,8 +294,18 @@ public final class UvcMonitorActivity extends Activity {
     @Override
     protected void onDestroy() {
         super.onDestroy();
+        activityStarted = false;
+        sessionGen++;
         mainHandler.removeCallbacksAndMessages(null);
-        stopAllStreamsSync();
+        if (previewView != null) {
+            previewView.setSurfaceTextureListener(null);
+        }
+        Surface dying = previewSurface;
+        previewSurface = null;
+        boolean stopped = stopAllStreamsSync();
+        if (stopped && dying != null) {
+            dying.release();
+        }
         cameraExecutor.shutdownNow();
         ioExecutor.shutdown();
     }
@@ -662,48 +680,80 @@ public final class UvcMonitorActivity extends Activity {
     }
 
     private void openCameraAsync(UsbDevice device) {
-        if (usbHelper == null || device == null) return;
+        if (usbHelper == null || device == null || !activityStarted) return;
         Surface surface = previewSurface;
         if (surface == null || !surface.isValid()) return;
+        if (cameraExecutor.isShutdown()) return;
 
+        final int gen = ++sessionGen;
         showStatusCard("正在启动 UVC 视频流…", "正在协商 1080p MJPEG（不支持时自动降级 720p / YUYV）", "重连", v -> scanAndConnect(true));
 
-        cameraExecutor.execute(() -> {
-            stopCameraAndUsbLocked();
-            UsbDeviceConnection conn = usbHelper.openConnection(device);
-            if (conn == null) {
-                mainHandler.post(() -> showOpenError("无法打开 USB 设备连接，请重新插拔采集卡。"));
-                return;
-            }
-            int fd = conn.getFileDescriptor();
-            UvcUsbHelper.UsbPath path = UvcUsbHelper.parseUsbPath(device.getDeviceName());
-            try {
-                // Lazy instantiation: native UVCCamera libraries load only here after permission.
-                if (cameraBridge == null) {
-                    cameraBridge = new UvcCameraBridge();
-                }
-                UvcCameraBridge.OpenResult res = cameraBridge.openAndStart(
-                        device.getVendorId(),
-                        device.getProductId(),
-                        fd,
-                        path.busNum,
-                        path.devNum,
-                        path.usbfs,
-                        surface,
-                        preferredMode);
-                activeMode = res.activeMode;
-                supportedSizesJson = res.supportedSizesJson;
-                streaming = true;
-                mainHandler.post(() -> onStreamStarted(device, res.activeMode));
-            } catch (Throwable err) {
+        try {
+            cameraExecutor.execute(() -> {
                 stopCameraAndUsbLocked();
-                String msg = err.getMessage() != null ? err.getMessage() : err.getClass().getSimpleName();
-                mainHandler.post(() -> showOpenError("启动预览失败：" + msg));
-            }
-        });
+                if (gen != sessionGen || !activityStarted || !surface.isValid()) {
+                    return;
+                }
+                UsbDeviceConnection conn = usbHelper.openConnection(device);
+                if (conn == null) {
+                    mainHandler.post(() -> {
+                        if (gen == sessionGen && activityStarted && !isFinishing() && !isDestroyed()) {
+                            showOpenError("无法打开 USB 设备连接，请重新插拔采集卡。");
+                        }
+                    });
+                    return;
+                }
+                if (gen != sessionGen || !activityStarted || !surface.isValid()) {
+                    usbHelper.closeConnection();
+                    return;
+                }
+                int fd = conn.getFileDescriptor();
+                UvcUsbHelper.UsbPath path = UvcUsbHelper.parseUsbPath(device.getDeviceName());
+                try {
+                    // Lazy instantiation: native UVCCamera libraries load only here after permission.
+                    if (cameraBridge == null) {
+                        cameraBridge = new UvcCameraBridge();
+                    }
+                    UvcCameraBridge.OpenResult res = cameraBridge.openAndStart(
+                            device.getVendorId(),
+                            device.getProductId(),
+                            fd,
+                            path.busNum,
+                            path.devNum,
+                            path.usbfs,
+                            surface,
+                            preferredMode);
+                    if (gen != sessionGen || !activityStarted) {
+                        stopCameraAndUsbLocked();
+                        return;
+                    }
+                    activeMode = res.activeMode;
+                    supportedSizesJson = res.supportedSizesJson;
+                    streaming = true;
+                    mainHandler.post(() -> {
+                        if (gen == sessionGen && activityStarted && !isFinishing() && !isDestroyed()) {
+                            onStreamStarted(device, res.activeMode);
+                        }
+                    });
+                } catch (Throwable err) {
+                    stopCameraAndUsbLocked();
+                    String msg = err.getMessage() != null ? err.getMessage() : err.getClass().getSimpleName();
+                    mainHandler.post(() -> {
+                        if (gen == sessionGen && activityStarted && !isFinishing() && !isDestroyed()) {
+                            showOpenError("启动预览失败：" + msg);
+                        }
+                    });
+                }
+            });
+        } catch (RejectedExecutionException ignored) {
+            // Activity is shutting down.
+        }
     }
 
     private void onStreamStarted(UsbDevice device, UvcModeNegotiator.VideoMode mode) {
+        if (!activityStarted || isFinishing() || isDestroyed()) {
+            return;
+        }
         statusCard.setVisibility(View.GONE);
         setControlsEnabled(true);
         deviceTitleView.setText(UvcUsbHelper.describeDevice(device));
@@ -722,17 +772,27 @@ public final class UvcMonitorActivity extends Activity {
         showStatusCard("无法开启画面", message, "重试连接", v -> scanAndConnect(true));
     }
 
-    private void stopAllStreamsSync() {
+    private boolean stopAllStreamsSync() {
         streaming = false;
+        sessionGen++;
         if (audioPassthrough != null) {
             audioPassthrough.stop();
         }
-        Future<?> f = cameraExecutor.submit(this::stopCameraAndUsbLocked);
-        try {
-            f.get(1500, TimeUnit.MILLISECONDS);
-        } catch (Exception ignored) {
+        boolean completed = true;
+        if (cameraExecutor.isShutdown()) {
+            stopCameraAndUsbLocked();
+        } else {
+            try {
+                Future<?> f = cameraExecutor.submit(this::stopCameraAndUsbLocked);
+                f.get(1500, TimeUnit.MILLISECONDS);
+            } catch (RejectedExecutionException ex) {
+                stopCameraAndUsbLocked();
+            } catch (Exception ex) {
+                completed = false;
+            }
         }
         activeMode = null;
+        return completed;
     }
 
     private void stopCameraAndUsbLocked() {
@@ -852,24 +912,47 @@ public final class UvcMonitorActivity extends Activity {
 
     private void switchVideoMode(UvcModeNegotiator.VideoMode target) {
         Surface surface = previewSurface;
-        if (surface == null || !surface.isValid() || cameraBridge == null) return;
+        if (surface == null || !surface.isValid() || cameraBridge == null || cameraExecutor.isShutdown()) return;
+        final int gen = sessionGen;
         preferredMode = target;
-        cameraExecutor.execute(() -> {
-            try {
-                UvcModeNegotiator.VideoMode actual = cameraBridge.switchMode(target, surface);
-                activeMode = actual;
-                mainHandler.post(() -> {
-                    btnMode.setText(actual.shortBadge());
-                    applyPreviewTransform();
-                    updateBadges();
-                    if (!actual.equals(target)) {
-                        Toast.makeText(this, "采集卡不支持所选模式，已自动降级为 " + actual.shortBadge(), Toast.LENGTH_SHORT).show();
+        try {
+            cameraExecutor.execute(() -> {
+                if (gen != sessionGen || !activityStarted || !surface.isValid()) return;
+                try {
+                    UvcModeNegotiator.VideoMode actual = cameraBridge.switchMode(target, surface);
+                    if (gen != sessionGen || !activityStarted) {
+                        stopCameraAndUsbLocked();
+                        return;
                     }
-                });
-            } catch (Throwable err) {
-                mainHandler.post(() -> Toast.makeText(this, "切换模式失败：" + err.getMessage(), Toast.LENGTH_SHORT).show());
-            }
-        });
+                    activeMode = actual;
+                    streaming = true;
+                    mainHandler.post(() -> {
+                        if (gen != sessionGen || !activityStarted || isFinishing() || isDestroyed()) return;
+                        btnMode.setText(actual.shortBadge());
+                        applyPreviewTransform();
+                        updateBadges();
+                        if (!actual.equals(target)) {
+                            Toast.makeText(this, "采集卡不支持所选模式，已自动降级为 " + actual.shortBadge(), Toast.LENGTH_SHORT).show();
+                        }
+                    });
+                } catch (Throwable err) {
+                    streaming = false;
+                    activeMode = null;
+                    String msg = err.getMessage() != null ? err.getMessage() : err.getClass().getSimpleName();
+                    mainHandler.post(() -> {
+                        if (gen != sessionGen || !activityStarted || isFinishing() || isDestroyed()) return;
+                        if (audioPassthrough != null) {
+                            audioPassthrough.stop();
+                        }
+                        streamBadgeView.setText("切换模式失败");
+                        setHudVisible(true);
+                        showStatusCard("无法切换分辨率/帧率", msg, "重试连接", v -> scanAndConnect(true));
+                        Toast.makeText(this, "切换模式失败：" + msg, Toast.LENGTH_SHORT).show();
+                    });
+                }
+            });
+        } catch (RejectedExecutionException ignored) {
+        }
     }
 
     private void setZoomFactor(float value) {
@@ -916,11 +999,12 @@ public final class UvcMonitorActivity extends Activity {
         float cy = viewH / 2f;
         Matrix matrix = new Matrix();
         if (quarterTurn) {
-            // Compensate for TextureView's non-square buffer before rotating 90/270 deg.
+            // Compensate for TextureView's non-square buffer after rotating 90/270 deg:
+            // rotated X axis carries viewH and rotated Y axis carries viewW.
             float postScaleX = scaleX * zoomFactor * (mirrored ? -1f : 1f);
             float postScaleY = scaleY * zoomFactor;
             matrix.postRotate(rotationDegrees, cx, cy);
-            matrix.postScale((float) viewH / viewW * postScaleX, (float) viewW / viewH * postScaleY, cx, cy);
+            matrix.postScale((float) viewW / viewH * postScaleX, (float) viewH / viewW * postScaleY, cx, cy);
         } else {
             float postScaleX = scaleX * zoomFactor * (mirrored ? -1f : 1f);
             float postScaleY = scaleY * zoomFactor;
@@ -947,8 +1031,8 @@ public final class UvcMonitorActivity extends Activity {
             try {
                 if (rot != 0 || flip) {
                     Matrix m = new Matrix();
-                    if (flip) m.postScale(-1f, 1f);
                     if (rot != 0) m.postRotate(rot);
+                    if (flip) m.postScale(-1f, 1f);
                     finalBmp = Bitmap.createBitmap(raw, 0, 0, raw.getWidth(), raw.getHeight(), m, true);
                 }
                 String savedPath = savePngToGallery(finalBmp);
@@ -992,7 +1076,15 @@ public final class UvcMonitorActivity extends Activity {
             resolver.update(uri, values, null, null);
             return "Pictures/PocketKit/" + name;
         }
-        File dir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), "PocketKit");
+        boolean canWritePublic = checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                == PackageManager.PERMISSION_GRANTED;
+        File baseDir = canWritePublic
+                ? Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES)
+                : getExternalFilesDir(Environment.DIRECTORY_PICTURES);
+        if (baseDir == null) {
+            throw new IOException("外部存储不可用");
+        }
+        File dir = new File(baseDir, "PocketKit");
         if (!dir.exists() && !dir.mkdirs()) {
             throw new IOException("无法创建目录 " + dir.getAbsolutePath());
         }
@@ -1002,7 +1094,12 @@ public final class UvcMonitorActivity extends Activity {
                 throw new IOException("PNG 编码写入失败");
             }
         }
-        return file.getName();
+        MediaScannerConnection.scanFile(
+                getApplicationContext(),
+                new String[]{file.getAbsolutePath()},
+                new String[]{"image/png"},
+                null);
+        return canWritePublic ? ("Pictures/PocketKit/" + name) : file.getAbsolutePath();
     }
 
     /* ---------------- HUD & 辅助方法 ---------------- */

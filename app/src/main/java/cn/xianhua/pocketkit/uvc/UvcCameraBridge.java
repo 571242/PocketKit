@@ -115,6 +115,7 @@ public final class UvcCameraBridge {
                 throw new IllegalStateException("预览画面尚未就绪");
             }
             stopPreviewLocked();
+            activeMode = null;
             List<UvcModeNegotiator.VideoMode> plan =
                     UvcModeNegotiator.buildNegotiationPlan(supportedSizesJson, requested);
             UvcModeNegotiator.VideoMode negotiated = negotiateModeLocked(plan);
