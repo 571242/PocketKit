@@ -272,7 +272,7 @@
     "id": "048",
     "name": "文字转语音",
     "category": "文字与编码",
-    "module": "LocalToolsActivity",
+    "module": "AiVoiceToolsActivity",
     "enhancements": []
   },
   {

@@ -127,30 +127,40 @@ public final class AndroidAudioIo {
     public static void writeWav(ContentResolver resolver, Uri destination, AudioData audio,
                                 VoiceProcessor.Cancellation cancel) throws Exception {
         if (destination == null) throw new IllegalArgumentException("没有选择保存位置");
+        if (audio == null) throw new IllegalArgumentException("音频为空");
         long pcmBytes = audio.samples.length * 2L;
         if (pcmBytes > 0xfffffff0L) throw new IllegalArgumentException("音频过大，无法写入 WAV");
-        try (OutputStream raw = resolver.openOutputStream(destination, "w");
-             DataOutputStream out = raw == null ? null : new DataOutputStream(new BufferedOutputStream(raw))) {
-            if (out == null) throw new IllegalStateException("无法打开保存位置");
-            writeAscii(out, "RIFF");
-            writeLe32(out, 36 + pcmBytes);
-            writeAscii(out, "WAVEfmt ");
-            writeLe32(out, 16);
-            writeLe16(out, 1);
-            writeLe16(out, 1);
-            writeLe32(out, audio.sampleRate);
-            writeLe32(out, audio.sampleRate * 2L);
-            writeLe16(out, 2);
-            writeLe16(out, 16);
-            writeAscii(out, "data");
-            writeLe32(out, pcmBytes);
-            for (int i = 0; i < audio.samples.length; i++) {
-                if ((i & 8191) == 0) cancel.throwIfCancelled();
-                float value = Math.max(-1f, Math.min(1f, audio.samples[i]));
-                int sample = Math.round(value * (value < 0 ? 32768f : 32767f));
-                writeLe16(out, sample);
-            }
+        try (OutputStream raw = resolver.openOutputStream(destination, "w")) {
+            writeWav(raw, audio, cancel);
         }
+    }
+
+    public static void writeWav(OutputStream raw, AudioData audio,
+                                VoiceProcessor.Cancellation cancel) throws Exception {
+        if (raw == null) throw new IllegalStateException("无法打开保存位置");
+        if (audio == null) throw new IllegalArgumentException("音频为空");
+        long pcmBytes = audio.samples.length * 2L;
+        if (pcmBytes > 0xfffffff0L) throw new IllegalArgumentException("音频过大，无法写入 WAV");
+        DataOutputStream out = new DataOutputStream(new BufferedOutputStream(raw));
+        writeAscii(out, "RIFF");
+        writeLe32(out, 36 + pcmBytes);
+        writeAscii(out, "WAVEfmt ");
+        writeLe32(out, 16);
+        writeLe16(out, 1);
+        writeLe16(out, 1);
+        writeLe32(out, audio.sampleRate);
+        writeLe32(out, audio.sampleRate * 2L);
+        writeLe16(out, 2);
+        writeLe16(out, 16);
+        writeAscii(out, "data");
+        writeLe32(out, pcmBytes);
+        for (int i = 0; i < audio.samples.length; i++) {
+            if ((i & 8191) == 0 && cancel != null) cancel.throwIfCancelled();
+            float value = Math.max(-1f, Math.min(1f, audio.samples[i]));
+            int sample = Math.round(value * (value < 0 ? 32768f : 32767f));
+            writeLe16(out, sample);
+        }
+        out.flush();
     }
 
     public static String displayName(ContentResolver resolver, Uri uri) {
