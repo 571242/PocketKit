@@ -483,8 +483,8 @@ public final class ProxyConfig {
         routeRules.add(map("action", "sniff"));
         routeRules.add(map("protocol", "dns", "action", "hijack-dns"));
         if (filterEnabled) {
-            // 路由层兜底拦截广告/追踪域名的直连或 SNI 流量；白名单通过 logical invert 跳过
-            routeRules.add(buildFilterRejectRule(filter));
+            // 路由层兜底拦截广告/追踪域名的直连或 SNI 流量；直连绕过后缀与白名单通过 logical invert 跳过
+            routeRules.add(buildFilterRejectRule(filter, true));
         }
         if (!directOnly) {
             if (unifiedSelector) {
@@ -587,7 +587,7 @@ public final class ProxyConfig {
                     "action", "route", "server", "direct-dns"));
             if (filterEnabled) {
                 // 必须在 fakeip-dns 和 clash_mode Direct/Global 之前拦截，避免广告域名被 Fake-IP 秒回或漏拦
-                dnsRules.add(buildFilterRejectRule(filter));
+                dnsRules.add(buildFilterRejectRule(filter, false));
             }
             if (binaryRules) {
                 Map<String, String> paths = rules.ruleSetPaths();
@@ -633,7 +633,7 @@ public final class ProxyConfig {
                 // 纯直连模式下仍支持本地 DNS 防追踪与广告拦截
                 dnsRules.add(map("domain_suffix", new ArrayList<>(DIRECT_DNS_BYPASS_SUFFIXES),
                         "action", "route", "server", "direct-dns"));
-                dnsRules.add(buildFilterRejectRule(filter));
+                dnsRules.add(buildFilterRejectRule(filter, false));
             }
             dns.put("rules", dnsRules);
         }
@@ -746,7 +746,8 @@ public final class ProxyConfig {
         }
     }
 
-    private static Map<String, Object> buildFilterRejectRule(ProxyRules.DnsFilterOptions filter) {
+    private static Map<String, Object> buildFilterRejectRule(ProxyRules.DnsFilterOptions filter,
+                                                             boolean exemptBypassSuffixes) {
         Map<String, Object> match;
         List<Object> suffixes = new ArrayList<>(ProxyRules.DEFAULT_TRACKER_SUFFIXES);
         if (filter.hasRuleSet()) {
@@ -759,15 +760,20 @@ public final class ProxyConfig {
         } else {
             match = map("domain_suffix", suffixes);
         }
+        Set<Object> excluded = new LinkedHashSet<>();
+        if (exemptBypassSuffixes) {
+            excluded.addAll(DIRECT_DNS_BYPASS_SUFFIXES);
+        }
+        excluded.addAll(filter.whitelist);
         Map<String, Object> rule;
-        if (!filter.whitelist.isEmpty()) {
-            // 白名单用 logical AND + invert 跳过拦截，让放行域名无缝继续走原有规则/全局/直连分流
+        if (!excluded.isEmpty()) {
+            // 豁免后缀与白名单用 logical AND + invert 跳过拦截，让放行域名无缝继续走原有规则/全局/直连分流
             rule = new LinkedHashMap<>();
             rule.put("type", "logical");
             rule.put("mode", "and");
             rule.put("rules", list(
                     match,
-                    map("domain_suffix", new ArrayList<Object>(filter.whitelist), "invert", true)));
+                    map("domain_suffix", new ArrayList<>(excluded), "invert", true)));
         } else {
             rule = match;
         }

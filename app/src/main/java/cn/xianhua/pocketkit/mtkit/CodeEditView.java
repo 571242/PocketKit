@@ -15,6 +15,8 @@ import android.widget.EditText;
 import android.widget.HorizontalScrollView;
 import android.widget.ScrollView;
 
+import androidx.appcompat.widget.AppCompatEditText;
+
 import java.util.Arrays;
 
 /**
@@ -328,7 +330,7 @@ public final class CodeEditView extends ScrollView {
     }
 
     /** 内嵌行号绘制与当前行底色高亮的 EditText */
-    private final class GutterEditText extends EditText {
+    private final class GutterEditText extends AppCompatEditText {
         private final Paint gutterBgPaint = new Paint();
         private final Paint gutterLinePaint = new Paint();
         private final Paint lineNumPaint = new Paint(Paint.ANTI_ALIAS_FLAG);

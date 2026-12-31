@@ -16,7 +16,7 @@ import static org.junit.Assert.assertTrue;
 /** Pure JVM regression tests for Tier 1 retired tool notices, Tier 2 Labs demotion, and uploader removal. */
 public final class RemovedToolNoticeTest {
     private static final Set<String> TIER1_IDS = new HashSet<>(Arrays.asList(
-            "010", "022", "095", "097", "106", "111", "113", "072"));
+            "010", "022", "095", "097", "106", "111", "113"));
 
     private static final Set<String> FORMER_TIER2_STANDALONE_IDS = new HashSet<>(Arrays.asList(
             "042", "044", "046", "054", "056", "059", "060", "061", "014", "033", "096"));
@@ -42,6 +42,7 @@ public final class RemovedToolNoticeTest {
         }
         assertFalse(RemovedToolNotice.isRemoved(null));
         assertFalse(RemovedToolNotice.isRemoved("034"));
+        assertFalse(RemovedToolNotice.isRemoved("072"));
     }
 
     @Test

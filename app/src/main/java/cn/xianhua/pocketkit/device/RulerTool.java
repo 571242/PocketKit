@@ -16,6 +16,9 @@ import android.hardware.SensorEvent;
 import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
 import android.os.Build;
+import android.text.Editable;
+import android.text.InputType;
+import android.text.TextWatcher;
 import android.util.DisplayMetrics;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -27,6 +30,7 @@ import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
@@ -35,31 +39,68 @@ import android.widget.TextView;
 import java.util.Locale;
 
 /**
- * 072 尺子（含贴边全屏直尺、银行卡全屏长轴校准与量角器模式）。
+ * 072 尺子（含贴边全屏直尺、卡片/硬币/自定义竖直校准与量角器模式）。
  *
  * 事实边界（文案不得夸大）：
- * 1. DisplayMetrics.xdpi 只是系统给出的估计值，不保证是真实物理点距，首次使用必须用银行卡
- *    （ISO/IEC 7810 ID-1，长边 85.60 mm）实测校准；已保存的校准值必须保留，不被硬件估计值覆盖。
+ * 1. DisplayMetrics.ydpi 只是系统给出的估计值，不保证是真实物理点距，首次使用建议用银行卡
+ *    （ISO/IEC 7810 ID-1，长边 85.60 mm）、常见硬币或自定义已知长度实测校准；已保存的校准值必须保留，不被硬件估计值覆盖。
  * 2. 屏幕刻度只能贴到「应用可见显示区」的边界。带圆角/刘海的机型，显示区边界并不等于外壳或玻璃边缘，
  *    所以读数含义是「显示区内的长度」，靠边对齐时请让物体贴住刻度起点，而不是机身外沿。
- * 3. 银行卡长边 85.60 mm 在手机竖向上通常能完整显示，因此校准做成竖直两参照线（相差 85.60 mm）的全屏模式：
- *    把卡平放、长边对齐两线读数。绝不把超宽参考框缩放到 fit 来冒充物理尺度——旧版横向校准框
- *    （85.60 mm × px/mm 常超出显示区宽度而被裁切）已移除。
+ * 3. 校准做成竖直两参照线（间距等于所选参照物长度）的全屏模式：
+ *    把参照物平放并竖直对齐两线。绝不把超宽/超高参考框缩放到 fit 来冒充物理尺度。
  */
 public final class RulerTool {
 
     private static final String PREF_NAME = "pocketkit_ruler";
     private static final String KEY_PX_PER_MM = "px_per_mm";
+    private static final String KEY_CALIBRATED = "calibrated";
+    private static final String KEY_REFERENCE_ID = "reference_id";
+    private static final String KEY_RIGHT_EDGE = "right_edge";
+    private static final String KEY_CUSTOM_MM = "custom_reference_mm";
     private static final String KEY_SCALE_MODE = "scale_mode";
     private static final String KEY_CALIPER_MODE = "caliper_mode";
 
     static final float MM_PER_INCH = 25.4f;
 
-    private static final float MIN_PX_PER_MM = 8.0f;
-    private static final float MAX_PX_PER_MM = 32.0f;
+    private static final float MIN_PX_PER_MM = SensorMath.RULER_MIN_PX_PER_MM;
+    private static final float MAX_PX_PER_MM = SensorMath.RULER_MAX_PX_PER_MM;
 
-    // 标准银行卡物理尺寸（ISO/IEC 7810 ID-1）
-    private static final float CARD_WIDTH_MM = 85.60f;
+    private static final String PRESET_ID_CARD = "card";
+    private static final String PRESET_ID_CUSTOM = "custom";
+    private static final String PRESET_ID_MANUAL = "manual";
+
+    // 标准银行卡物理尺寸（ISO/IEC 7810 ID-1）作为默认参照物
+    private static final float DEFAULT_CARD_MM = 85.60f;
+    private static final float DEFAULT_CUSTOM_MM = 50.0f;
+
+    /** 校准参照物预设（卡片、常见硬币及自定义）。 */
+    static final class CalibrationPreset {
+        final String id;
+        final String chipLabel;
+        final String displayLabel;
+        final float lengthMm;
+
+        CalibrationPreset(String id, String chipLabel, String displayLabel, float lengthMm) {
+            this.id = id;
+            this.chipLabel = chipLabel;
+            this.displayLabel = displayLabel;
+            this.lengthMm = lengthMm;
+        }
+
+        boolean isCustom() {
+            return PRESET_ID_CUSTOM.equals(id);
+        }
+    }
+
+    private static final CalibrationPreset[] PRESETS = {
+            new CalibrationPreset(PRESET_ID_CARD, "ISO卡 85.6", "ISO 银行卡 (85.60 mm)", DEFAULT_CARD_MM),
+            new CalibrationPreset("rmb_1", "RMB 1元 25.0", "RMB 1元 (25.00 mm)", 25.00f),
+            new CalibrationPreset("rmb_5jiao", "RMB 5角 20.5", "RMB 5角 (20.50 mm)", 20.50f),
+            new CalibrationPreset("rmb_1jiao", "RMB 1角 19.0", "RMB 1角 (19.00 mm)", 19.00f),
+            new CalibrationPreset("us_quarter", "US 25¢ 24.26", "US Quarter (24.26 mm)", 24.26f),
+            new CalibrationPreset("eur_1", "EUR 1€ 23.25", "EUR 1€ (23.25 mm)", 23.25f),
+            new CalibrationPreset(PRESET_ID_CUSTOM, "自定义", "自定义", -1f)
+    };
 
     /** 刻度模式：公制（cm/mm）、英制（in，1/16" 细分）、双边（左 cm/mm + 右 in）。 */
     enum ScaleMode {
@@ -100,27 +141,62 @@ public final class RulerTool {
 
     public static String limitation(String id) {
         return "072".equals(id)
-                ? "刻度按每毫米像素数换算；系统上报的 xdpi 只是估计值，需用银行卡（长边 85.60 mm）实测校准并保存。"
+                ? "刻度按每毫米像素数换算；系统上报的 ydpi 只是估计值，建议用银行卡、硬币或自定义长度实测校准并保存。"
                 : "";
     }
 
-    /** 读取硬件报告的默认每毫米像素数（估计值，不保证准确；仅作为未校准时的起点）。 */
+    /** 读取硬件报告的默认竖向每毫米像素数（基于 ydpi 估计值，超界时回退 densityDpi 或 160）。 */
     public static float detectHardwarePxPerMm(Context context) {
         DisplayMetrics dm = context.getResources().getDisplayMetrics();
-        float dpi = dm.xdpi;
-        if (dpi < 100f || dpi > 800f) {
-            dpi = dm.densityDpi > 0 ? dm.densityDpi : 160f;
+        return SensorMath.hardwarePxPerMm(dm.ydpi, dm.densityDpi);
+    }
+
+    private static CalibrationPreset findPreset(String id) {
+        if (id != null) {
+            for (CalibrationPreset p : PRESETS) {
+                if (p.id.equals(id)) {
+                    return p;
+                }
+            }
         }
-        float px = dpi / 25.4f;
-        return Math.max(MIN_PX_PER_MM, Math.min(MAX_PX_PER_MM, px));
+        return PRESETS[0];
+    }
+
+    private static String referenceLabelFor(String refId, float customMm) {
+        if (PRESET_ID_CUSTOM.equals(refId)) {
+            float mm = SensorMath.isValidCustomReferenceMm(customMm) ? customMm : DEFAULT_CUSTOM_MM;
+            return String.format(Locale.US, "自定义 (%.2f mm)", mm);
+        }
+        if (PRESET_ID_MANUAL.equals(refId)) {
+            return "手动微调";
+        }
+        if (refId == null || refId.isEmpty()) {
+            return "已保存校准";
+        }
+        for (CalibrationPreset p : PRESETS) {
+            if (p.id.equals(refId)) {
+                return p.displayLabel;
+            }
+        }
+        return refId;
     }
 
     public static void build(Ui ui) {
         final Activity act = ui.activity();
         final SharedPreferences sp = act.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
         final float hwDefault = detectHardwarePxPerMm(act);
+        final boolean hasStoredPx = sp.contains(KEY_PX_PER_MM);
         final float stored = sp.getFloat(KEY_PX_PER_MM, hwDefault);
         final float[] pxPerMm = { clampPxPerMm(stored) };
+        final boolean[] calibrated = {
+                sp.contains(KEY_CALIBRATED)
+                        ? sp.getBoolean(KEY_CALIBRATED, false)
+                        : SensorMath.inferLegacyCalibrated(hasStoredPx, pxPerMm[0], hwDefault)
+        };
+        final String[] referenceId = { sp.getString(KEY_REFERENCE_ID, "") };
+        final float savedCustom = sp.getFloat(KEY_CUSTOM_MM, DEFAULT_CUSTOM_MM);
+        final float[] customMm = { SensorMath.isValidCustomReferenceMm(savedCustom) ? savedCustom : DEFAULT_CUSTOM_MM };
+        final boolean[] rightEdge = { sp.getBoolean(KEY_RIGHT_EDGE, false) };
         final ScaleMode[] scaleMode = { ScaleMode.fromPref(sp.getString(KEY_SCALE_MODE, ScaleMode.METRIC.prefValue)) };
         final boolean[] caliperMode = { sp.getBoolean(KEY_CALIPER_MODE, false) };
         final SeekBar bar = new SeekBar(act);
@@ -133,12 +209,17 @@ public final class RulerTool {
         ui.addCleanup(dialogHolder);
         ui.onStopAction(dialogHolder);
 
-        final TextView calibLabel = (TextView) ui.note(formatCalibText(pxPerMm[0], hwDefault));
+        final TextView calibLabel = (TextView) ui.note(
+                formatCalibText(pxPerMm[0], calibrated[0], referenceLabelFor(referenceId[0], customMm[0])));
 
         // 顶层操作区：直接进入最实用的「全屏贴边直尺」与「全屏交互量角器」
         final Runnable openProtractor = () -> showProtractorDialog(dialogHolder, act, ui.accent());
         ui.button("📐 进入全屏贴边直尺（贴紧显示区边缘测量 + 水平仪）", () -> {
             showEdgeRulerDialog(dialogHolder, act, pxPerMm[0], ui.accent(),
+                    rightEdge[0], isRight -> {
+                        rightEdge[0] = isRight;
+                        sp.edit().putBoolean(KEY_RIGHT_EDGE, isRight).apply();
+                    },
                     scaleMode[0], caliperMode[0], (newScale, newCaliper) -> {
                         scaleMode[0] = newScale;
                         caliperMode[0] = newCaliper;
@@ -152,15 +233,30 @@ public final class RulerTool {
 
         ui.button("🧭 打开全屏交互量角器（拖动射线 / 零位参考 / 重力线）", openProtractor);
 
-        // 银行卡完整长边（85.60 mm）全屏校准入口：竖直两参照线，不缩放、不做遮蔽式裁剪
-        ui.button("💳 银行卡全屏长轴校准（两线相距 85.60 mm）", () -> {
+        // 实物竖直全屏校准入口：支持银行卡、常见硬币及自定义长度
+        ui.button("💳 实物全屏校准（银行卡 / 硬币 / 自定义）", () -> {
             showCardCalibrateDialog(dialogHolder, act, pxPerMm[0], hwDefault,
-                    Color.parseColor("#65CEC1"), Color.parseColor("#E4F0EE"), newPx -> {
+                    referenceId[0], customMm[0],
+                    Color.parseColor("#65CEC1"), Color.parseColor("#E4F0EE"),
+                    (newPx, newRefId, newRefMm) -> {
                         pxPerMm[0] = clampPxPerMm(newPx);
+                        calibrated[0] = true;
+                        referenceId[0] = newRefId;
+                        if (PRESET_ID_CUSTOM.equals(newRefId) && SensorMath.isValidCustomReferenceMm(newRefMm)) {
+                            customMm[0] = newRefMm;
+                        }
                         bar.setProgress(progressOf(pxPerMm[0]));
                         rulerView.setPxPerMm(pxPerMm[0]);
-                        calibLabel.setText(formatCalibText(pxPerMm[0], hwDefault));
-                        sp.edit().putFloat(KEY_PX_PER_MM, pxPerMm[0]).apply();
+                        calibLabel.setText(formatCalibText(
+                                pxPerMm[0], calibrated[0], referenceLabelFor(referenceId[0], customMm[0])));
+                        SharedPreferences.Editor editor = sp.edit()
+                                .putFloat(KEY_PX_PER_MM, pxPerMm[0])
+                                .putBoolean(KEY_CALIBRATED, true)
+                                .putString(KEY_REFERENCE_ID, referenceId[0]);
+                        if (PRESET_ID_CUSTOM.equals(newRefId)) {
+                            editor.putFloat(KEY_CUSTOM_MM, customMm[0]);
+                        }
+                        editor.apply();
                         ui.show("校准已保存，主页面滑块和刻度已同步。下次打开会继续使用这个值。");
                     });
         });
@@ -169,22 +265,31 @@ public final class RulerTool {
         bar.setMax(maxProgress);
         bar.setProgress(progressOf(pxPerMm[0]));
 
-        Runnable applyChange = () -> {
-            calibLabel.setText(formatCalibText(pxPerMm[0], hwDefault));
+        Runnable applyManualChange = () -> {
+            calibrated[0] = true;
+            if (referenceId[0] == null || referenceId[0].isEmpty()) {
+                referenceId[0] = PRESET_ID_MANUAL;
+            }
+            calibLabel.setText(formatCalibText(
+                    pxPerMm[0], calibrated[0], referenceLabelFor(referenceId[0], customMm[0])));
             rulerView.setPxPerMm(pxPerMm[0]);
-            sp.edit().putFloat(KEY_PX_PER_MM, pxPerMm[0]).apply();
+            sp.edit()
+                    .putFloat(KEY_PX_PER_MM, pxPerMm[0])
+                    .putBoolean(KEY_CALIBRATED, true)
+                    .putString(KEY_REFERENCE_ID, referenceId[0])
+                    .apply();
         };
 
         bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
                 if (fromUser) {
                     pxPerMm[0] = clampPxPerMm(MIN_PX_PER_MM + (progress / 100f));
-                    applyChange.run();
+                    applyManualChange.run();
                 }
             }
             @Override public void onStartTrackingTouch(SeekBar seekBar) {}
             @Override public void onStopTrackingTouch(SeekBar seekBar) {
-                applyChange.run();
+                applyManualChange.run();
             }
         });
         ui.body().addView(bar, new LinearLayout.LayoutParams(-1, ui.dp(36)));
@@ -197,17 +302,24 @@ public final class RulerTool {
         Button btnMinus = createSmallButton(act, "微调 -0.1", ui.muted(), () -> {
             pxPerMm[0] = clampPxPerMm(pxPerMm[0] - 0.1f);
             bar.setProgress(progressOf(pxPerMm[0]));
-            applyChange.run();
+            applyManualChange.run();
         });
         Button btnPlus = createSmallButton(act, "微调 +0.1", ui.muted(), () -> {
             pxPerMm[0] = clampPxPerMm(pxPerMm[0] + 0.1f);
             bar.setProgress(progressOf(pxPerMm[0]));
-            applyChange.run();
+            applyManualChange.run();
         });
         Button btnReset = createSmallButton(act, "重置为屏幕估计值", ui.accent(), () -> {
             pxPerMm[0] = hwDefault;
+            calibrated[0] = false;
             bar.setProgress(progressOf(pxPerMm[0]));
-            applyChange.run();
+            rulerView.setPxPerMm(pxPerMm[0]);
+            calibLabel.setText(formatCalibText(
+                    pxPerMm[0], calibrated[0], referenceLabelFor(referenceId[0], customMm[0])));
+            sp.edit()
+                    .putFloat(KEY_PX_PER_MM, pxPerMm[0])
+                    .putBoolean(KEY_CALIBRATED, false)
+                    .apply();
         });
 
         int btnMargin = ui.dp(4);
@@ -231,11 +343,11 @@ public final class RulerTool {
         });
 
         ui.show("校准值已持久化保存。刻度表示的是「应用可见显示区」内的长度：带圆角/刘海的机型显示区边界不等于外壳或玻璃边缘，"
-                + "靠边对齐时请让物体贴住刻度起点。系统上报的 xdpi 只是估计值，首次务必用银行卡实测校准。");
+                + "靠边对齐时请让物体贴住刻度起点。系统上报的 ydpi 只是估计值，首次建议用银行卡或硬币实测校准。");
     }
 
     private static float clampPxPerMm(float value) {
-        return Math.max(MIN_PX_PER_MM, Math.min(MAX_PX_PER_MM, value));
+        return SensorMath.clampRulerPxPerMm(value);
     }
 
     private static int progressOf(float pxPerMm) {
@@ -243,10 +355,12 @@ public final class RulerTool {
         return Math.max(0, Math.min(max, Math.round((pxPerMm - MIN_PX_PER_MM) * 100)));
     }
 
-    private static String formatCalibText(float px, float hwDefault) {
-        boolean isDefault = Math.abs(px - hwDefault) < 0.05f;
-        return String.format(Locale.US, "当前校准：%.2f px/mm %s", px,
-                isDefault ? "（仍是屏幕估计值，建议用银行卡实测校准）" : "（实测/自定义值）");
+    static String formatCalibText(float px, boolean calibrated, String referenceLabel) {
+        if (!calibrated) {
+            return String.format(Locale.US, "当前校准：%.2f px/mm（未校准，当前为屏幕 ydpi 估计值）", px);
+        }
+        String label = (referenceLabel == null || referenceLabel.isEmpty()) ? "已保存校准" : referenceLabel;
+        return String.format(Locale.US, "当前校准：%.2f px/mm（已校准｜%s）", px, label);
     }
 
     private static Button createSmallButton(Context context, String text, int color, Runnable action) {
@@ -441,7 +555,12 @@ public final class RulerTool {
 
     /** 校准结果回写通道：只有用户点了「保存校准」才会调用。 */
     private interface CalibrationSink {
-        void onCalibrated(float pxPerMm);
+        void onCalibrated(float pxPerMm, String referenceId, float referenceMm);
+    }
+
+    /** 贴边方向切换回调：持久化左/右贴边选择。 */
+    private interface EdgeSideListener {
+        void onEdgeSideChanged(boolean rightEdge);
     }
 
     /**
@@ -501,12 +620,15 @@ public final class RulerTool {
      * 全屏 layout/insets 一律在 show() 之后设置。
      */
     private static void showEdgeRulerDialog(DialogHolder holder, Activity act, float pxPerMm,
-                                            int accentColor, ScaleMode initialScale,
-                                            boolean initialCaliper, RulerStateSink stateSink,
+                                            int accentColor, boolean initialRightEdge,
+                                            EdgeSideListener edgeSideListener,
+                                            ScaleMode initialScale, boolean initialCaliper,
+                                            RulerStateSink stateSink,
                                             Runnable onOpenProtractor) {
         final Dialog dialog = new Dialog(act, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
         final EdgeRulerView edgeView = new EdgeRulerView(act, pxPerMm, accentColor,
-                initialScale, initialCaliper, stateSink, dialog::dismiss, onOpenProtractor);
+                initialRightEdge, edgeSideListener, initialScale, initialCaliper,
+                stateSink, dialog::dismiss, onOpenProtractor);
         holder.hold(dialog, edgeView::stopSensor);
         dialog.setOnDismissListener(d -> {
             edgeView.stopSensor();
@@ -572,15 +694,16 @@ public final class RulerTool {
     }
 
     /**
-     * 银行卡完整长边（85.60 mm）全屏校准：竖直两参照线，拖动下线或滑杆微调，
+     * 实物全屏竖直校准：支持银行卡、硬币预设与自定义长度，拖动下线或滑杆微调，
      * 明确「保存校准」才写回；线条动态限制在可显示区域内，不缩放冒充物理尺度。
      */
     private static void showCardCalibrateDialog(DialogHolder holder, Activity act, float pxPerMm,
-                                                float hwDefault, int accentColor, int inkColor,
+                                                float hwDefault, String initialRefId, float initialCustomMm,
+                                                int accentColor, int inkColor,
                                                 CalibrationSink sink) {
         final Dialog dialog = new Dialog(act, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
         CardCalibrateView calibrateView = new CardCalibrateView(act, pxPerMm, hwDefault,
-                accentColor, inkColor, sink, dialog::dismiss);
+                initialRefId, initialCustomMm, accentColor, inkColor, sink, dialog::dismiss);
         holder.hold(dialog);
         dialog.setOnDismissListener(d -> holder.release(dialog));
 
@@ -701,16 +824,17 @@ public final class RulerTool {
         private String sensorNotice = null;
 
         EdgeRulerView(Context context, float pxPerMm, int accentColor,
+                      boolean initialRightEdge, EdgeSideListener edgeSideListener,
                       ScaleMode initialScale, boolean initialCaliper,
                       RulerStateSink stateSink, Runnable onClose,
                       Runnable onOpenProtractor) {
             super(context);
             this.pxPerMm = Math.max(0.1f, pxPerMm);
             this.accentColor = accentColor;
+            this.rightEdge = initialRightEdge;
             this.scaleMode = initialScale == null ? ScaleMode.METRIC : initialScale;
             this.caliperMode = initialCaliper;
             this.stateSink = stateSink;
-
             setWillNotDraw(false);
             setBackgroundColor(0xFF0D1719);
             // 尺子画布自身零 padding：刻度从显示区内容顶部（y=0）起算
@@ -801,6 +925,9 @@ public final class RulerTool {
 
             flipBtn = createBarButton(context, "靠左/靠右", 0xFF26383B, () -> {
                 rightEdge = !rightEdge;
+                if (edgeSideListener != null) {
+                    edgeSideListener.onEdgeSideChanged(rightEdge);
+                }
                 clampCursor();
                 invalidate();
             });
@@ -2212,7 +2339,7 @@ public final class RulerTool {
         }
     }
 
-    /** 银行卡长边（85.60 mm）全屏竖直校准视图：两参照线 + 拖动/微调 + 明确保存。 */
+    /** 实物全屏竖直校准视图：参照物预设条 + 两参照线 + 拖动/微调 + 明确保存。 */
     static final class CardCalibrateView extends LinearLayout {
         private final float hwDefault;
         private final Runnable onClose;
@@ -2222,9 +2349,20 @@ public final class RulerTool {
         private final TextView readout;
         private final SeekBar bar;
         private final Button saveBtn;
+        private final Button[] presetButtons = new Button[PRESETS.length];
+        private final LinearLayout customRow;
+        private final EditText customInput;
+        private final TextView customHint;
         private final float[] pxPerMm;
+        private String referenceId;
+        private float referenceMm;
+        private String referenceLabel;
+        private float customMm;
+        private boolean customInputValid = true;
+        private boolean updatingCustomField = false;
 
         CardCalibrateView(Context context, float initialPxPerMm, float hwDefault,
+                          String initialRefId, float initialCustomMm,
                           int accentColor, int inkColor, CalibrationSink sink, Runnable onClose) {
             super(context);
             this.hwDefault = hwDefault;
@@ -2232,28 +2370,117 @@ public final class RulerTool {
             this.accentColor = accentColor;
             this.inkColor = inkColor;
             this.pxPerMm = new float[] { clampPxPerMm(initialPxPerMm) };
+            this.customMm = SensorMath.isValidCustomReferenceMm(initialCustomMm)
+                    ? initialCustomMm : DEFAULT_CUSTOM_MM;
+
+            CalibrationPreset initialPreset = findPreset(initialRefId);
+            this.referenceId = initialPreset.id;
+            this.referenceMm = initialPreset.isCustom() ? this.customMm : initialPreset.lengthMm;
+            this.referenceLabel = referenceLabelFor(this.referenceId, this.customMm);
 
             setOrientation(VERTICAL);
             setBackgroundColor(Color.parseColor("#0D1719"));
             int pad = dp(context, 16);
             setPadding(pad, pad, pad, pad);
 
-            addText(context, "把银行卡平放在屏幕上，长边竖直摆正", 15, 0xFFFFFFFF, 0);
-            addText(context, "长边竖着，让卡片上下两端分别对齐参照线；拖动下线或用滑杆微调。"
-                    + "两线对应 85.60 mm，不缩放。若空间不足，请竖屏校准。",
-                    12, 0xFF92ABAB, 6);
+            addText(context, "选择参照物并平放在屏幕上，竖直对齐两参照线", 15, 0xFFFFFFFF, 0);
+            addText(context, "让参照物上下边缘分别贴合两线；拖动下线或用滑杆微调。"
+                    + "两线按真实毫米间距绘制，不缩放。若空间不足，请换用更短参照物或竖屏校准。",
+                    12, 0xFF92ABAB, 4);
+
+            // 预设选择条：ISO 银行卡、常见硬币、自定义长度
+            HorizontalScrollView presetScroll = new HorizontalScrollView(context);
+            presetScroll.setHorizontalScrollBarEnabled(false);
+            LinearLayout presetStrip = new LinearLayout(context);
+            presetStrip.setOrientation(HORIZONTAL);
+            presetStrip.setGravity(Gravity.CENTER_VERTICAL);
+            int chipGap = dp(context, 6);
+            for (int i = 0; i < PRESETS.length; i++) {
+                final CalibrationPreset preset = PRESETS[i];
+                Button chip = new Button(context);
+                chip.setText(preset.chipLabel);
+                chip.setTextSize(12);
+                chip.setTextColor(Color.WHITE);
+                chip.setAllCaps(false);
+                int padH = dp(context, 10);
+                int padV = dp(context, 4);
+                chip.setPadding(padH, padV, padH, padV);
+                chip.setMinWidth(0);
+                chip.setMinimumWidth(0);
+                chip.setOnClickListener(v -> selectPreset(preset));
+                LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-2, dp(context, 36));
+                if (i > 0) clp.leftMargin = chipGap;
+                presetStrip.addView(chip, clp);
+                presetButtons[i] = chip;
+            }
+            presetScroll.addView(presetStrip, new ViewGroup.LayoutParams(-2, -2));
+            LinearLayout.LayoutParams scrollLp = new LinearLayout.LayoutParams(-1, -2);
+            scrollLp.topMargin = dp(context, 8);
+            addView(presetScroll, scrollLp);
+
+            // 自定义毫米输入行（仅在选择「自定义」时展示）
+            customRow = new LinearLayout(context);
+            customRow.setOrientation(HORIZONTAL);
+            customRow.setGravity(Gravity.CENTER_VERTICAL);
+            customInput = new EditText(context);
+            customInput.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
+            customInput.setTextColor(Color.WHITE);
+            customInput.setHintTextColor(0xFF78909C);
+            customInput.setHint("10.0 ~ 150.0");
+            customInput.setTextSize(13);
+            customInput.setSingleLine(true);
+            customInput.setBackgroundColor(Color.parseColor("#18282B"));
+            int inputPad = dp(context, 8);
+            customInput.setPadding(inputPad, dp(context, 4), inputPad, dp(context, 4));
+            customInput.setText(String.format(Locale.US, "%.1f", this.customMm));
+            customInput.addTextChangedListener(new TextWatcher() {
+                @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+                @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+                @Override public void afterTextChanged(Editable s) {
+                    if (updatingCustomField) return;
+                    if (PRESET_ID_CUSTOM.equals(referenceId)) {
+                        applyCustomInputText(s == null ? "" : s.toString());
+                    }
+                }
+            });
+
+            customHint = new TextView(context);
+            customHint.setText("mm（10.0 ~ 150.0）");
+            customHint.setTextSize(12);
+            customHint.setTextColor(0xFF92ABAB);
+
+            Button applyCustomBtn = createSmallButton(context, "应用", Color.parseColor("#26383B"),
+                    () -> applyCustomInputText(customInput.getText() == null ? "" : customInput.getText().toString()));
+
+            LinearLayout.LayoutParams inputLp = new LinearLayout.LayoutParams(dp(context, 108), dp(context, 36));
+            customRow.addView(customInput, inputLp);
+            LinearLayout.LayoutParams hintLp = new LinearLayout.LayoutParams(0, -2, 1f);
+            hintLp.leftMargin = dp(context, 8);
+            customRow.addView(customHint, hintLp);
+            LinearLayout.LayoutParams applyLp = new LinearLayout.LayoutParams(-2, dp(context, 36));
+            applyLp.leftMargin = dp(context, 6);
+            customRow.addView(applyCustomBtn, applyLp);
+
+            LinearLayout.LayoutParams customRowLp = new LinearLayout.LayoutParams(-1, -2);
+            customRowLp.topMargin = dp(context, 6);
+            addView(customRow, customRowLp);
 
             readout = new TextView(context);
-            readout.setTextSize(14);
+            readout.setTextSize(13);
             readout.setTextColor(0xFF65CEC1);
-            addView(readout, new LinearLayout.LayoutParams(-1, -2));
+            LinearLayout.LayoutParams readoutLp = new LinearLayout.LayoutParams(-1, -2);
+            readoutLp.topMargin = dp(context, 6);
+            addView(readout, readoutLp);
 
             canvasView = new RulerCalibrateCanvas(context, this.accentColor, this.inkColor);
+            canvasView.setReference(this.referenceMm, this.referenceLabel);
             canvasView.setPxPerMm(pxPerMm[0]);
             canvasView.setOnCalibrateListener(this::applyCalibration);
             // 画布量出真实高度后才能判断「是否越界」，量完要重算一次状态文案
             canvasView.setOnLayoutListener(this::refreshStatus);
-            addView(canvasView, new LinearLayout.LayoutParams(-1, 0, 1f));
+            LinearLayout.LayoutParams canvasLp = new LinearLayout.LayoutParams(-1, 0, 1f);
+            canvasLp.topMargin = dp(context, 6);
+            addView(canvasView, canvasLp);
 
             bar = new SeekBar(context);
             bar.setMax(Math.round((MAX_PX_PER_MM - MIN_PX_PER_MM) * 100));
@@ -2288,13 +2515,68 @@ public final class RulerTool {
             actionRow.addView(createSmallButton(context, "取消（不保存）", Color.parseColor("#5B6E72"), onClose),
                     weightParams(margin, dp(context, 44), 1f));
             saveBtn = createSmallButton(context, "✓ 保存校准", accentColor, () -> {
-                sink.onCalibrated(pxPerMm[0]);
+                sink.onCalibrated(pxPerMm[0], referenceId, referenceMm);
                 onClose.run();
             });
             actionRow.addView(saveBtn, weightParams(margin, dp(context, 44), 1.3f));
             addView(actionRow, new LinearLayout.LayoutParams(-1, -2));
 
+            updatePresetUi();
             refreshStatus();
+        }
+
+        private void selectPreset(CalibrationPreset preset) {
+            this.referenceId = preset.id;
+            if (preset.isCustom()) {
+                updatingCustomField = true;
+                customInput.setText(String.format(Locale.US, "%.1f", customMm));
+                updatingCustomField = false;
+                customInputValid = SensorMath.isValidCustomReferenceMm(customMm);
+                this.referenceMm = customMm;
+            } else {
+                customInputValid = true;
+                this.referenceMm = preset.lengthMm;
+            }
+            this.referenceLabel = referenceLabelFor(this.referenceId, this.customMm);
+            canvasView.setReference(this.referenceMm, this.referenceLabel);
+            updatePresetUi();
+            refreshStatus();
+        }
+
+        private void applyCustomInputText(String raw) {
+            String trimmed = raw == null ? "" : raw.trim();
+            try {
+                float parsed = Float.parseFloat(trimmed);
+                if (SensorMath.isValidCustomReferenceMm(parsed)) {
+                    customMm = parsed;
+                    customInputValid = true;
+                    referenceMm = parsed;
+                    referenceLabel = referenceLabelFor(PRESET_ID_CUSTOM, customMm);
+                    customHint.setText("mm（10.0 ~ 150.0）");
+                    customHint.setTextColor(0xFF92ABAB);
+                    canvasView.setReference(referenceMm, referenceLabel);
+                } else {
+                    customInputValid = false;
+                    customHint.setText("范围需在 10.0 ~ 150.0 mm");
+                    customHint.setTextColor(0xFFD98A5B);
+                }
+            } catch (NumberFormatException ignored) {
+                customInputValid = false;
+                customHint.setText("请输入有效数字（10.0 ~ 150.0）");
+                customHint.setTextColor(0xFFD98A5B);
+            }
+            refreshStatus();
+        }
+
+        private void updatePresetUi() {
+            int inactiveColor = Color.parseColor("#26383B");
+            for (int i = 0; i < PRESETS.length; i++) {
+                boolean active = PRESETS[i].id.equals(referenceId);
+                presetButtons[i].setBackgroundColor(active ? accentColor : inactiveColor);
+                presetButtons[i].setTextColor(active ? Color.parseColor("#0D1719") : Color.WHITE);
+            }
+            boolean isCustom = PRESET_ID_CUSTOM.equals(referenceId);
+            customRow.setVisibility(isCustom ? VISIBLE : GONE);
         }
 
         private static LinearLayout.LayoutParams weightParams(int margin, int height, float weight) {
@@ -2326,12 +2608,18 @@ public final class RulerTool {
             float spacing = canvasView.drawnSpacingMm();
             boolean clipped = canvasView.isClipped();
             readout.setText(String.format(Locale.US,
-                    "当前设定 %.2f px/mm｜两线间距 %.2f mm（目标 85.60 mm）%s",
-                    pxPerMm[0], spacing,
-                    clipped ? "｜已顶到可显示区域边界，两线间距不再是 85.60 mm，请调小" : ""));
-            boolean feasible = canvasView.canFitCard();
-            saveBtn.setEnabled(feasible);
-            saveBtn.setText(feasible ? "✓ 保存校准" : "当前间距已越界，不能保存");
+                    "当前设定 %.2f px/mm｜%s｜两线间距 %.2f mm（目标 %.2f mm）%s",
+                    pxPerMm[0], referenceLabel, spacing, referenceMm,
+                    clipped ? String.format(Locale.US,
+                            "｜已顶到可显示区域边界，两线间距不再是 %.2f mm，请调小或换短参照物", referenceMm) : ""));
+            boolean feasible = canvasView.canFitReference();
+            boolean canSave = customInputValid && feasible;
+            saveBtn.setEnabled(canSave);
+            if (!customInputValid) {
+                saveBtn.setText("请输入 10.0 ~ 150.0 mm");
+            } else {
+                saveBtn.setText(feasible ? "✓ 保存校准" : "当前间距已越界，不能保存");
+            }
         }
 
         @Override protected void onSizeChanged(int w, int h, int oldw, int oldh) {
@@ -2342,7 +2630,7 @@ public final class RulerTool {
     }
 
     /**
-     * 两参照线画布：顶部固定线为 0，第二线与之相距 85.60 mm × px/mm 像素。
+     * 两参照线画布：顶部固定线为 0，第二线与之相距 referenceMm × px/mm 像素。
      * 拖动改变的是 px/mm（物理尺度），不是图形缩放；线条被动态限制在可显示区域内。
      */
     static final class RulerCalibrateCanvas extends View {
@@ -2351,6 +2639,8 @@ public final class RulerTool {
         private final int accentColor;
         private final int inkColor;
         private float pxPerMm = MIN_PX_PER_MM;
+        private float referenceMm = DEFAULT_CARD_MM;
+        private String referenceLabel = PRESETS[0].displayLabel;
         private float dragOffset = 0f;
         private boolean dragging = false;
         private CalibrateListener listener;
@@ -2383,6 +2673,16 @@ public final class RulerTool {
             }
         }
 
+        void setReference(float mm, String label) {
+            if (mm > 0f && !Float.isNaN(mm) && !Float.isInfinite(mm)) {
+                this.referenceMm = mm;
+            }
+            if (label != null && !label.isEmpty()) {
+                this.referenceLabel = label;
+            }
+            invalidate();
+        }
+
         void setPxPerMm(float value) {
             this.pxPerMm = clampPxPerMm(value);
             invalidate();
@@ -2399,13 +2699,13 @@ public final class RulerTool {
 
         /** 当前实际绘制的两线间距（px），顶到边界时会被夹住。 */
         private float spacingPx() {
-            return Math.min(CARD_WIDTH_MM * pxPerMm, availableHeight());
+            return SensorMath.referenceSpacingPx(referenceMm, pxPerMm, availableHeight());
         }
 
-        /** 当前实际绘制的两线间距（mm）；顶到边界时小于 85.60。 */
+        /** 当前实际绘制的两线间距（mm）；顶到边界时小于目标值。 */
         float drawnSpacingMm() {
             if (availableHeight() <= 0f) {
-                return CARD_WIDTH_MM; // 尚未布局：先按目标值显示，避免闪出 0.00 mm
+                return referenceMm; // 尚未布局：先按目标值显示，避免闪出 0.00 mm
             }
             return spacingPx() / Math.max(0.1f, pxPerMm);
         }
@@ -2413,17 +2713,17 @@ public final class RulerTool {
         boolean isClipped() {
             float avail = availableHeight();
             if (avail <= 0f) return false; // 尚未布局，先不报警
-            return CARD_WIDTH_MM * pxPerMm > avail + 0.5f;
+            return SensorMath.isReferenceClipped(referenceMm, pxPerMm, avail);
         }
 
         /**
-         * 是否还能做「全尺度」校准：既要放得下最密的刻度，也要当前设定本身不越界。
-         * 越界时两线间距已不等于 85.60 mm，此时保存出来的比例是错的，必须拦住。
+         * 是否还能做「全尺度」校准：当前设定的参照长度在可见高度内不越界。
+         * 越界时两线间距已不等于 referenceMm，此时保存出来的比例是错的，必须拦住。
          */
-        boolean canFitCard() {
+        boolean canFitReference() {
             float avail = availableHeight();
             if (avail <= 0f) return true; // 尚未布局，先允许
-            return avail >= CARD_WIDTH_MM * pxPerMm;
+            return SensorMath.canFitReference(referenceMm, pxPerMm, avail);
         }
 
         @Override protected void onDraw(Canvas canvas) {
@@ -2433,7 +2733,7 @@ public final class RulerTool {
             if (w <= 0f || h <= 0f) return;
 
             float a = anchor();
-            float b = Math.min(a + CARD_WIDTH_MM * pxPerMm, a + availableHeight());
+            float b = a + spacingPx();
             boolean clipped = isClipped();
 
             // 参照线
@@ -2444,7 +2744,7 @@ public final class RulerTool {
             paint.setColor(clipped ? Color.parseColor("#D98A5B") : Color.parseColor("#FFD166"));
             canvas.drawLine(0, b, w, b, paint);
 
-            // 每 5 mm 的辅助格纹，方便目视判断是否贴合卡边
+            // 每 5 mm 的辅助格纹，方便目视判断是否贴合边缘
             paint.setStrokeWidth(1.2f);
             paint.setColor(Color.parseColor("#3A5459"));
             int count = (int) ((b - a) / (5f * pxPerMm));
@@ -2461,10 +2761,10 @@ public final class RulerTool {
             textPaint.setTextSize(26f);
             textPaint.setColor(inkColor);
             textPaint.setTextAlign(Paint.Align.LEFT);
-            canvas.drawText("上线（固定 0）", 18f, Math.max(30f, a - 14f), textPaint);
+            canvas.drawText("上线（固定 0｜" + referenceLabel + "）", 18f, Math.max(30f, a - 14f), textPaint);
 
             textPaint.setColor(clipped ? Color.parseColor("#D98A5B") : Color.parseColor("#FFD166"));
-            canvas.drawText(String.format(Locale.US, "下线：拖动贴合卡边｜间距 %.2f mm", (b - a) / pxPerMm),
+            canvas.drawText(String.format(Locale.US, "下线：拖动贴合物体｜间距 %.2f mm", (b - a) / pxPerMm),
                     18f, (b + 34f <= h - 6f) ? b + 34f : Math.max(24f, b - 16f), textPaint);
 
             textPaint.setColor(Color.parseColor("#78909C"));
@@ -2476,7 +2776,7 @@ public final class RulerTool {
         @Override public boolean onTouchEvent(MotionEvent event) {
             switch (event.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN: {
-                    float b = Math.min(anchor() + CARD_WIDTH_MM * pxPerMm, anchor() + availableHeight());
+                    float b = anchor() + spacingPx();
                     float t = event.getY();
                     // 记住手指与下线的相对位置；若从空白处按下就直接吸附到手指
                     dragOffset = (Math.abs(t - b) <= 140f) ? (b - t) : 0f;
@@ -2490,11 +2790,7 @@ public final class RulerTool {
                     if (!dragging) return true;
                     float wantedPx = (event.getY() + dragOffset) - anchor();
                     // 拖动上限受可显示区域约束：线始终跟着手指，不会一边越界一边读数
-                    float value = clampPxPerMm(wantedPx / CARD_WIDTH_MM);
-                    float fitMax = availableHeight() / CARD_WIDTH_MM;
-                    if (fitMax > 0f) {
-                        value = Math.min(value, Math.max(MIN_PX_PER_MM, fitMax));
-                    }
+                    float value = SensorMath.draggedPxPerMm(wantedPx, referenceMm, availableHeight());
                     if (Math.abs(value - pxPerMm) > 0.001f) {
                         pxPerMm = value;
                         if (listener != null) listener.onCalibrate(pxPerMm);
