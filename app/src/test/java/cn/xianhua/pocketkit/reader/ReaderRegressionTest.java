@@ -46,7 +46,12 @@ public final class ReaderRegressionTest {
     }
     public static final class LimitedFactory extends DocumentBuilderFactory {
         @Override public DocumentBuilder newDocumentBuilder() throws ParserConfigurationException {
-            DocumentBuilderFactory delegate = DocumentBuilderFactory.newDefaultInstance();
+            DocumentBuilderFactory delegate;
+            try {
+                delegate = (DocumentBuilderFactory) DocumentBuilderFactory.class.getMethod("newDefaultInstance").invoke(null);
+            } catch (ReflectiveOperationException e) {
+                throw new ParserConfigurationException(e.toString());
+            }
             delegate.setNamespaceAware(isNamespaceAware()); delegate.setExpandEntityReferences(isExpandEntityReferences());
             return delegate.newDocumentBuilder();
         }

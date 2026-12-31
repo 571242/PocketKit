@@ -241,7 +241,7 @@ public final class ReaderParsingTest {
     // ------------------------------------------------------------------ viewer template
 
     private static void viewerTemplate(Path root) throws Exception {
-        String template = Files.readString(root.resolve("app/src/main/assets/reader/reader.html"), StandardCharsets.UTF_8);
+        String template = new String(Files.readAllBytes(root.resolve("app/src/main/assets/reader/reader.html")), StandardCharsets.UTF_8);
         check(template.contains("Content-Security-Policy"), "template declares a CSP");
         check(template.contains("script-src 'none'"), "template forbids scripts");
         check(template.contains("connect-src 'none'"), "template forbids network access");

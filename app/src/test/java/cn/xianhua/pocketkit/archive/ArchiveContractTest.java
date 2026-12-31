@@ -94,7 +94,7 @@ public final class ArchiveContractTest {
     }
 
     private static String read(Path root, String relative) throws Exception {
-        return Files.readString(root.resolve(relative), StandardCharsets.UTF_8);
+        return new String(Files.readAllBytes(root.resolve(relative)), StandardCharsets.UTF_8);
     }
 
     private static void require(boolean ok, String label) {

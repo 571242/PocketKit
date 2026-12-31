@@ -71,7 +71,7 @@ public final class HomeSearchPerformanceTest {
     }
 
     private static List<ToolRegistry.Entry> loadEntries(Path root) throws Exception {
-        String json = Files.readString(root.resolve("app/src/main/assets/selected-tools.json"), StandardCharsets.UTF_8);
+        String json = new String(Files.readAllBytes(root.resolve("app/src/main/assets/selected-tools.json")), StandardCharsets.UTF_8);
         JSONArray array = new JSONArray(json);
         List<ToolRegistry.Entry> entries = new ArrayList<>(array.length());
         for (int i = 0; i < array.length(); i++) {
@@ -249,7 +249,7 @@ public final class HomeSearchPerformanceTest {
     }
 
     private static void verifyMainActivityContracts(Path root) throws Exception {
-        String main = Files.readString(root.resolve("app/src/main/java/cn/xianhua/pocketkit/MainActivity.java"), StandardCharsets.UTF_8);
+        String main = new String(Files.readAllBytes(root.resolve("app/src/main/java/cn/xianhua/pocketkit/MainActivity.java")), StandardCharsets.UTF_8);
         require(!main.contains("filters.removeAllViews()"), "MainActivity must not call filters.removeAllViews()");
         require(!main.contains("results.removeAllViews()"), "MainActivity must not call results.removeAllViews()");
         require(main.contains("e.searchText.contains(query)"), "MainActivity must filter using precomputed e.searchText");
@@ -260,7 +260,7 @@ public final class HomeSearchPerformanceTest {
         require(main.contains("ReusablePool<RowHolder>"), "MainActivity must pool RowHolder views");
         require(main.contains("holder.icon.setIcon("), "MainActivity must rebind ToolIconView via setIcon()");
 
-        String icon = Files.readString(root.resolve("app/src/main/java/cn/xianhua/pocketkit/ToolIconView.java"), StandardCharsets.UTF_8);
+        String icon = new String(Files.readAllBytes(root.resolve("app/src/main/java/cn/xianhua/pocketkit/ToolIconView.java")), StandardCharsets.UTF_8);
         require(icon.contains("public void setIcon(String kind, int color)"), "ToolIconView must expose setIcon(String kind, int color)");
     }
 

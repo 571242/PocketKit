@@ -153,6 +153,18 @@ jobs:
           chmod +x gradlew
           ./gradlew --console=plain :app:resolveToolDependencies :app:assembleDebug
 
+      - name: Run Gradle unit tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./gradlew --console=plain :app:testDebugUnitTest
+
+      - name: Run host main() harnesses and deterministic self-tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tools/run-host-tests.py
+
       - name: Run startup and proxy self-tests
         shell: bash
         run: |
