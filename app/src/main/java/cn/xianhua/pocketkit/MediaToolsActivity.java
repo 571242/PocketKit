@@ -76,10 +76,6 @@ public class MediaToolsActivity extends BaseToolActivity implements Host {
                 return new cn.xianhua.pocketkit.media.GifTool(this);
             case "008":
                 return new cn.xianhua.pocketkit.media.GradientImageTool(this);
-            case "010":
-                return new cn.xianhua.pocketkit.media.ImageLinkTool(this);
-            case "022":
-                return new cn.xianhua.pocketkit.media.ImageSearchTool(this);
             case "024":
                 return new cn.xianhua.pocketkit.media.StickerTool(this);
             case "026":
@@ -128,8 +124,8 @@ public class MediaToolsActivity extends BaseToolActivity implements Host {
     // ------------------------------------------------------------ id contract
 
     private static final String[] IMPLEMENTED = {
-            "004", "005", "007", "008", "010", "011", "012", "013", "014", "018", "019",
-            "020", "022", "023", "024", "025", "026", "027", "029", "030", "031", "032", "033", "034",
+            "004", "005", "007", "008", "011", "012", "013", "014", "018", "019",
+            "020", "023", "024", "025", "026", "027", "029", "030", "031", "032", "033", "034",
             "080", "A01", "A02", "A03", "A04", "A08"};
 
     public static boolean supports(String id) {
@@ -148,6 +144,10 @@ public class MediaToolsActivity extends BaseToolActivity implements Host {
     public static String limitation(String id) {
         if (id == null) {
             return "未知入口。";
+        }
+        RemovedToolNotice.Entry retired = RemovedToolNotice.get(id);
+        if (retired != null) {
+            return retired.dialogMessage();
         }
         switch (id) {
             case "011":
@@ -194,12 +194,6 @@ public class MediaToolsActivity extends BaseToolActivity implements Host {
                 return "自由尺寸渐变图（线性按角度 / 径向 / 扫描 / 四角对称），2~6 色自定义，"
                         + "可选叠加形状（同心圆 / 细网格 / 斜线 / 色块）与颗粒，输出 PNG 或 JPEG。"
                         + "本机 Canvas 绘制，不联网、不下载素材。";
-            case "010":
-                return "上传到 0x0.st 或 catbox.moe 获取公开图片链接，可设 0x0.st 的保留时长与"
-                        + "难猜链接，链接可导出为 TXT。**这是会把文件发到外部服务器的功能**："
-                        + "上传前必须读并确认逐次弹出的说明（服务名、发送内容、公开可见与无法删除的后果），"
-                        + "确认后才发请求；仅 HTTPS；文件名会做防路径穿越处理。"
-                        + "服务为第三方运营，其可用性与保留策略不由本应用控制。";
             case "013":
                 return "纵向 / 横向 / 网格拼接，可设间距与底色；统一宽度或高度后等比缩放，不拉伸变形。";
             case "014":
@@ -209,12 +203,6 @@ public class MediaToolsActivity extends BaseToolActivity implements Host {
                 return "切 3×3 九格，可选「先居中裁成正方形再切」，导出 9 个 PNG。";
             case "019":
                 return "像素化（每格取平均色，横向格数可调，可选黑白 / 四阶灰度），放大时不做插值以保留方块边缘。";
-            case "022":
-                return "两种方式。默认「分享给其他应用」走系统分享面板交给 Google Lens 等应用，"
-                        + "本应用不上传任何数据；另一种是上传到 0x0.st / catbox.moe 取得公开链接后，"
-                        + "用浏览器打开 Yandex 或 Bing 的按链接搜图页（上传前有逐次确认说明）。"
-                        + "本工具不抓取也不显示搜索结果——那既违反搜索引擎条款，也会随页面改版失效。"
-                        + "Google Lens 与 TinEye 未列入：其按链接入口依赖浏览器会话，构造 URL 不可靠。";
             case "024":
                 return "表情图制作，含轮廓白边（对透明区做边缘膨胀，贴着主体轮廓而非套方框）、"
                         + "底部/顶部文字带描边、圆形或圆角裁剪、方图居中裁切、透明/白/黑背景，"

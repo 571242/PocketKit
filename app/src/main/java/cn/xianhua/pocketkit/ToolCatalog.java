@@ -3,26 +3,32 @@ package cn.xianhua.pocketkit;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /** 按用途组织的导航分组、显示名与搜索同义词词典（独立于具体实现 Activity）。 */
 public final class ToolCatalog {
     public static final List<String> CATEGORIES = Collections.unmodifiableList(Arrays.asList(
             "图片编辑", "文档扫描", "影音变声", "文字处理", "计算换算", "时间效率",
             "生活查询", "文件管理", "网络工具", "设备测量", "自动化"));
+    /** 归档至「设置 -> 实验室 / 归档工具」的 18 个低频离线工具编号。 */
+    public static final Set<String> ARCHIVED = Collections.unmodifiableSet(new LinkedHashSet<>(Arrays.asList(
+            "042", "043", "044", "046", "054", "056", "057", "059", "060", "061", "062",
+            "014", "017", "031", "033", "088", "092", "096")));
     private static final Map<String, String> GROUPS = new LinkedHashMap<>();
     static {
-        group("图片编辑", "002 003 004 005 007 008 010 011 012 013 014 015 018 019 022 023 024 025 026 027 029 030 032 033 I01 I02 I03 I04");
+        group("图片编辑", "002 003 004 005 007 008 011 012 013 014 015 018 019 023 024 025 026 027 029 030 032 033 I01 I02 I03 I04");
         group("文档扫描", "020 031 034 A01 A02 A03 A04 R01");
         group("影音变声", "048 080 A08 V01 V02 V03");
         group("文字处理", "035 036 038 039 040 042 043 044 046 094 096 104 D02 D03");
         group("计算换算", "037 050 051 052 053 059 060 063 066 B02");
         group("时间效率", "057 062 064 065 087");
-        group("生活查询", "054 056 061 095 097 105 106 111 113 B05");
+        group("生活查询", "054 056 061 105 B05");
         group("文件管理", "074 075 076 078 079 M01 M02 M03 M04 M05 M06 F01 F02 F03");
         group("网络工具", "081 083 084 086 088 089 N01 N02 N03 N04 N05 N06 P01");
-        group("设备测量", "067 068 069 070 072 073 077 L01 L02 D01 D04 U01");
+        group("设备测量", "067 068 069 070 073 077 L01 L02 D01 D04 U01");
         group("自动化", "071 C01 C02");
     }
     private ToolCatalog() { }
@@ -37,7 +43,12 @@ public final class ToolCatalog {
         if ("015".equals(id)) return "I03";
         return id;
     }
-    public static boolean visible(String id) { return canonicalId(id).equals(id); }
+    public static boolean isAlias(String id) { return id != null && !canonicalId(id).equals(id); }
+    public static boolean archived(String id) { return id != null && ARCHIVED.contains(id); }
+    public static boolean visible(String id) { return id != null && canonicalId(id).equals(id) && !archived(id); }
+    public static boolean visibleInSearch(String id, boolean includeLabs) {
+        return id != null && canonicalId(id).equals(id) && (includeLabs || !archived(id));
+    }
     public static int order(String category) {
         int position = CATEGORIES.indexOf(category);
         return position < 0 ? CATEGORIES.size() : position;
@@ -54,7 +65,6 @@ public final class ToolCatalog {
             case "M02": return "压缩包浏览";
             case "077": return "设备信息";
             case "081": return "局域网文件共享";
-            case "111": return "QQ 会话跳转";
             case "P01": return "网络代理与测速";
             case "N04": return "局域网与端口诊断仪";
             case "N05": return "脚本浏览器";
@@ -107,7 +117,6 @@ public final class ToolCatalog {
             case "005": return "涂鸦 手绘 签名 画布 canvas draw";
             case "007": return "动图 GIF 拆帧 合成";
             case "008": return "渐变 背景壁纸 gradient";
-            case "010": return "图床 图片外链 upload";
             case "011": return "图片缩放 压缩 体积 kb mb compress resize";
             case "012": return "EXIF 照片元数据 GPS 隐私清除 拍摄参数";
             case "013": return "长截图 拼图 横拼 竖拼 stitch";
@@ -142,7 +151,6 @@ public final class ToolCatalog {
             case "069": return "磁场 特斯拉 金属探测 magnet";
             case "070": return "分贝 dB 噪音 音量检测";
             case "071": return "抢票 定时连点 脚本";
-            case "072": return "直尺 游标卡尺 厘米 毫米 屏幕尺子 ruler";
             case "073": return "马达 震动 频率 测试 vibrate";
             case "074": return "安装包 清理 APK 残留";
             case "075": return "应用管理 APK 导出 签名 透视 包名 卸载 app manager";
@@ -159,10 +167,7 @@ public final class ToolCatalog {
             case "088": return "短链 短网址 还原 重定向 追踪 redirect tinyurl";
             case "089": return "HTML 源码 抓包 查看网页 source curl";
             case "094": return "字典 汉字 拼音 释义";
-            case "095": return "新闻 RSS 60秒 资讯";
-            case "097": return "快递 物流 运单 查询";
             case "105": return "邮编 邮政编码 区号";
-            case "113": return "搜番 二次元 识图 anime";
             case "A01": return "PDF 合并 拆分 旋转 删页";
             case "A02": return "图片转PDF PDF转图片";
             case "A03": return "扫描 切边 透视 畸变 去阴影";

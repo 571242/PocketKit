@@ -22,15 +22,29 @@ public final class ToolCatalogTest {
     private static void verify(Path root) throws Exception {
         String json = new String(Files.readAllBytes(root.resolve("app/src/main/assets/selected-tools.json")), java.nio.charset.StandardCharsets.UTF_8);
         Matcher ids = Pattern.compile("\"id\"\\s*:\\s*\"([^\"]+)\"").matcher(json);
-        Set<String> found = new HashSet<>(); int hidden = 0;
+        Set<String> found = new HashSet<>(); int hidden = 0; int aliases = 0; int archived = 0;
         while (ids.find()) {
             String id = ids.group(1);
             require(found.add(id), "duplicate id: " + id);
             require(ToolCatalog.CATEGORIES.contains(ToolCatalog.category(id, "UNMAPPED")), "unmapped tool: " + id);
             if (!ToolCatalog.visible(id)) hidden++;
+            if (ToolCatalog.isAlias(id)) aliases++;
+            if (ToolCatalog.archived(id)) archived++;
         }
         require(found.size() > 80, "catalog did not load");
-        require(hidden == 3, "only merged voice and watermark aliases should be hidden");
+        require(aliases == 3, "only merged voice and watermark aliases should be aliases, got " + aliases);
+        require(archived == 16, "expected 16 archived offline novelties in selected-tools.json, got " + archived);
+        require(hidden == aliases + archived, "hidden count must equal aliases + archived, got " + hidden);
+        for (String retiredId : RemovedToolNotice.allIds()) {
+            require(!found.contains(retiredId), "retired tool still in selected-tools.json: " + retiredId);
+            RemovedToolNotice.Entry notice = RemovedToolNotice.get(retiredId);
+            require(notice != null && !notice.dialogMessage().isEmpty(), "missing migration notice for " + retiredId);
+        }
+        for (String archivedId : ToolCatalog.ARCHIVED) {
+            require(ToolCatalog.archived(archivedId) && !ToolCatalog.visible(archivedId), "archived tool must be hidden by default: " + archivedId);
+            require(ToolCatalog.visibleInSearch(archivedId, true), "archived tool must be searchable when Labs in Search is enabled: " + archivedId);
+            require(!ToolCatalog.visibleInSearch(archivedId, false), "archived tool must not be searchable when Labs in Search is disabled: " + archivedId);
+        }
         require(ToolCatalog.canonicalId("048").equals("V01") && ToolCatalog.canonicalId("V02").equals("V01"), "legacy voice pins");
         require(ToolCatalog.canonicalId("015").equals("I03"), "legacy watermark pin redirects to unified stamp studio");
         require(ToolCatalog.keywords("I03").contains("水印") && ToolCatalog.keywords("I03").contains("加密"), "unified stamp/watermark/PDF security searchable");

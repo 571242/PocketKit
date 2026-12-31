@@ -14,7 +14,6 @@ import java.util.ArrayList;
 import java.util.List;
 
 import cn.xianhua.pocketkit.device.AppInfoTool;
-import cn.xianhua.pocketkit.device.AnimeSearchTool;
 import cn.xianhua.pocketkit.device.CompassTool;
 import cn.xianhua.pocketkit.device.DeviceInfoTool;
 import cn.xianhua.pocketkit.device.DuilianTool;
@@ -23,7 +22,6 @@ import cn.xianhua.pocketkit.device.LevelTool;
 import cn.xianhua.pocketkit.device.MetalTool;
 import cn.xianhua.pocketkit.device.NetDiagTool;
 import cn.xianhua.pocketkit.device.NoiseTool;
-import cn.xianhua.pocketkit.device.RulerTool;
 import cn.xianhua.pocketkit.device.TicketAssistantTool;
 import cn.xianhua.pocketkit.device.StorageCleanTool;
 import cn.xianhua.pocketkit.device.Ui;
@@ -111,13 +109,17 @@ public class DeviceToolsActivity extends BaseToolActivity implements Ui {
     }
 
     private void dispatch(String id) {
+        if (RemovedToolNotice.isRemoved(id)) {
+            note("该工具已下线。");
+            show(limitation(id));
+            return;
+        }
         switch (id) {
             case "067": CompassTool.build(this); return;
             case "068": LevelTool.build(this); return;
             case "069": MetalTool.build(this); return;
             case "070": NoiseTool.build(this); return;
             case "071": TicketAssistantTool.build(this); return;
-            case "072": RulerTool.build(this); return;
             case "073": VibrateTool.build(this); return;
             case "074": StorageCleanTool.build(this, id); return;
             case "075": AppInfoTool.build(this); return;
@@ -127,11 +129,10 @@ public class DeviceToolsActivity extends BaseToolActivity implements Ui {
             case "077": DeviceInfoTool.build(this); return;
             case "081": FtpShareTool.build(this); return;
             case "096": DuilianTool.build(this); return;
-            case "113": AnimeSearchTool.build(this); return;
             case "N04": NetDiagTool.build(this); return;
             case "N06": WolSubnetTool.build(this); return;
             default:
-                if (WebQueryTools.supports(id)) {
+                if (SUPPORTED.contains(id) && WebQueryTools.supports(id)) {
                     WebQueryTools.build(this, id);
                     return;
                 }
@@ -150,17 +151,13 @@ public class DeviceToolsActivity extends BaseToolActivity implements Ui {
      */
     private static final java.util.Set<String> SUPPORTED = new java.util.LinkedHashSet<>(java.util.Arrays.asList(
             // 传感器与测量
-            "067", "068", "069", "070", "071", "072", "073",
+            "067", "068", "069", "070", "071", "073",
             // 文件与设备
             "074", "075", "076", "077", "078", "079", "081",
             // 联网查询
-            "083", "084", "086", "088", "089", "094", "097", "104", "105", "106",
+            "083", "084", "086", "088", "089", "094", "104", "105",
             // 本地工具
-            "087", "096", "111",
-            // 读新闻网站 RSS（已实测 HTTPS 可达）
-            "095",
-            // 依赖第三方、需用户确认后才上传（已实现）
-            "113",
+            "087", "096",
             // 本机网络诊断仪与局域网唤醒/子网计算
             "N04", "N06"
     ));
@@ -175,12 +172,15 @@ public class DeviceToolsActivity extends BaseToolActivity implements Ui {
         if (id == null) {
             return "";
         }
+        RemovedToolNotice.Entry retired = RemovedToolNotice.get(id);
+        if (retired != null) {
+            return retired.dialogMessage();
+        }
         if (!SUPPORTED.contains(id)) {
             return WebQueryTools.limitation(id);
         }
         // 已实现的编号也要如实说明其能力边界。
         if ("071".equals(id)) return TicketAssistantTool.limitation(id);
-        if ("072".equals(id)) return RulerTool.limitation(id);
         if ("N04".equals(id)) return NetDiagTool.limitation(id);
         if ("N06".equals(id)) return WolSubnetTool.limitation(id);
         String detail = WebQueryTools.limitation(id);

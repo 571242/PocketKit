@@ -163,8 +163,8 @@ public final class MainActivity extends BaseToolActivity {
         updateBtn.setMinWidth(dp(44)); updateBtn.setMinHeight(dp(44));
         updateBtn.setVisibility(View.GONE);
         updateBtn.setBackground(ToolUi.ripple(this, Color.TRANSPARENT, dp(12), Color.TRANSPARENT, 0));
-        updateBtn.setContentDescription("关于、免责声明与更新");
-        updateBtn.setOnClickListener(v -> new cn.xianhua.pocketkit.update.UpdateSheet(this, ink, muted, surface, accent).show());
+        updateBtn.setContentDescription("设置、实验室与更新");
+        updateBtn.setOnClickListener(v -> new cn.xianhua.pocketkit.update.UpdateSheet(this, ink, muted, surface, accent, this::openLabs).show());
         heading.addView(updateBtn);
         body.addView(heading);
 
@@ -295,12 +295,18 @@ public final class MainActivity extends BaseToolActivity {
         }
 
         if (proxyPanel != null) proxyPanel.setVisibility(!searching && "常用".equals(scope) ? View.VISIBLE : View.GONE);
-        if (updateBtn != null) updateBtn.setVisibility("全部".equals(scope) && !searching ? View.VISIBLE : View.GONE);
+        if (updateBtn != null) updateBtn.setVisibility(!searching ? View.VISIBLE : View.GONE);
         updateFilters(searching);
 
+        boolean includeLabsInSearch = prefs != null && prefs.getBoolean(LabsSheet.PREF_SHOW_LABS_IN_SEARCH, false);
         List<ToolRegistry.Entry> filtered = new ArrayList<>();
         for (ToolRegistry.Entry e : tools) {
-            if (!e.ready || !ToolCatalog.visible(e.id)) continue;
+            if (!e.ready) continue;
+            if (searching) {
+                if (!ToolCatalog.visibleInSearch(e.id, includeLabsInSearch)) continue;
+            } else {
+                if (!ToolCatalog.visible(e.id)) continue;
+            }
             if (!searching && "常用".equals(scope) && "C01".equals(e.id)) continue; // Also available in the dedicated navigation entry.
             if (searching) {
                 if (!e.searchText.contains(query)) continue;
@@ -310,11 +316,19 @@ public final class MainActivity extends BaseToolActivity {
             filtered.add(e);
         }
         boolean common = "常用".equals(scope) && !searching;
+        List<RemovedToolNotice.Entry> retiredPins = new ArrayList<>();
+        if (common) {
+            for (String id : pinned) {
+                RemovedToolNotice.Entry notice = RemovedToolNotice.get(id);
+                if (notice != null) retiredPins.add(notice);
+            }
+            retiredPins.sort(Comparator.comparing(n -> n.id));
+        }
         if (common) filtered.sort(Comparator.comparingInt((ToolRegistry.Entry e) -> pinned.contains(e.id) ? 0 : 1)
                 .thenComparingInt(e -> pinned.contains(e.id) ? 0 : recent.indexOf(e.id)));
         else filtered.sort(Comparator.comparingInt((ToolRegistry.Entry e) -> ToolCatalog.order(e.category))
                 .thenComparingInt(e -> pinned.contains(e.id) ? 0 : 1));
-        resultCount.setText(searching ? "找到 " + filtered.size() + " 个工具 · 搜索全部分类" : common ? "常用工具 · 长按卡片可置顶" : category + " · " + filtered.size() + " 个工具");
+        resultCount.setText(searching ? "找到 " + filtered.size() + " 个工具 · " + (includeLabsInSearch ? "含归档工具" : "搜索全部分类") : common ? "常用工具 · 长按卡片可置顶" : category + " · " + filtered.size() + " 个工具");
 
         cardPool.beginFrame();
         rowPool.beginFrame();
@@ -323,6 +337,13 @@ public final class MainActivity extends BaseToolActivity {
         hintPool.beginFrame();
         actionPool.beginFrame();
         desiredResults.clear();
+
+        if (!retiredPins.isEmpty()) {
+            section("已下线置顶", "点击查看迁移说明，本地数据均未删除");
+            for (RemovedToolNotice.Entry notice : retiredPins) {
+                desiredResults.add(acquireAction(notice.name + "（" + notice.id + "）已下线 · 查看说明", () -> showRemovedToolNotice(notice)));
+            }
+        }
 
         if (filtered.isEmpty()) {
             if (common) {
@@ -556,7 +577,47 @@ public final class MainActivity extends BaseToolActivity {
         search.clearFocus(); InputMethodManager keyboard = (InputMethodManager)getSystemService(INPUT_METHOD_SERVICE);
         if (keyboard != null) keyboard.hideSoftInputFromWindow(search.getWindowToken(), 0);
     }
+    private void openLabs() {
+        new LabsSheet(this, prefs, tools, ink, muted, surface, accent, new LabsSheet.Listener() {
+            @Override public void onOpenArchivedTool(ToolRegistry.Entry entry) { open(entry); }
+            @Override public void onShowInSearchChanged(boolean enabled) { renderNow(); }
+        }).show();
+    }
+
+    private void showRemovedToolNotice(RemovedToolNotice.Entry notice) {
+        if (notice == null || isFinishing() || isDestroyed()) return;
+        android.app.AlertDialog.Builder builder = new android.app.AlertDialog.Builder(this)
+                .setTitle(notice.name + " 已下线")
+                .setMessage(notice.dialogMessage())
+                .setNegativeButton("知道了", null);
+        boolean hasStaleRef = (pinned != null && pinned.contains(notice.id)) || recent.contains(notice.id);
+        if (hasStaleRef) {
+            builder.setPositiveButton("移除过期置顶", (dialog, which) -> {
+                if (pinned != null) pinned.remove(notice.id);
+                recent.remove(notice.id);
+                if (prefs != null) {
+                    prefs.edit()
+                            .putStringSet("pinned", new HashSet<>(pinned))
+                            .putString("recent", String.join(",", recent))
+                            .apply();
+                }
+                Toast.makeText(this, "已移除过期快捷记录", Toast.LENGTH_SHORT).show();
+                renderNow();
+            });
+        }
+        if (notice.suggestedToolId != null) {
+            builder.setNeutralButton("打开替代工具", (dialog, which) -> openId(notice.suggestedToolId));
+        }
+        builder.show();
+    }
+
     private void openId(String id) {
+        if (id == null || id.isEmpty()) return;
+        RemovedToolNotice.Entry retired = RemovedToolNotice.get(id);
+        if (retired != null) {
+            showRemovedToolNotice(retired);
+            return;
+        }
         for (ToolRegistry.Entry e : tools) {
             if (id.equals(e.id)) { open(e); return; }
         }
