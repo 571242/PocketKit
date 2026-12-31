@@ -54,8 +54,51 @@ public final class PocketVpnService extends VpnService {
     private static final int MAX_POOL_PROBES = 120;
     /** Maximum time onDestroy waits for worker teardown before running direct fallback cleanup. */
     static final long DESTROY_WAIT_TIMEOUT_MS = 2_000L;
+    /** Minimum interval between non-forced foreground notification updates. */
+    static final long NOTIFICATION_UPDATE_INTERVAL_MS = 2_000L;
     private static final String PLACEHOLDER_OUTBOUND_JSON =
             "{\"type\":\"trojan\",\"server\":\"127.0.0.1\",\"server_port\":443,\"password\":\"check\"}";
+
+    enum PowerTransition {
+        NONE,
+        PAUSE,
+        WAKE
+    }
+
+    static PowerTransition decidePowerTransition(
+            String action,
+            boolean deviceIdle,
+            boolean running,
+            boolean stopping,
+            boolean destroyed,
+            boolean currentlyPaused) {
+        if (!running || stopping || destroyed || action == null) {
+            return PowerTransition.NONE;
+        }
+        if (Intent.ACTION_SCREEN_ON.equals(action)) {
+            return currentlyPaused ? PowerTransition.WAKE : PowerTransition.NONE;
+        }
+        if (PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED.equals(action)) {
+            if (deviceIdle) {
+                return currentlyPaused ? PowerTransition.NONE : PowerTransition.PAUSE;
+            }
+            return currentlyPaused ? PowerTransition.WAKE : PowerTransition.NONE;
+        }
+        return PowerTransition.NONE;
+    }
+
+    static boolean shouldPostNotificationUpdate(
+            boolean interactive,
+            boolean paused,
+            long nowMs,
+            long lastPostMs,
+            String candidateText,
+            String lastText) {
+        if (!interactive || paused) return false;
+        if (candidateText == null || candidateText.equals(lastText)) return false;
+        if (lastPostMs > 0L && (nowMs - lastPostMs) < NOTIFICATION_UPDATE_INTERVAL_MS) return false;
+        return true;
+    }
 
     enum StartCommandDecision {
         STOP,
@@ -231,10 +274,40 @@ public final class PocketVpnService extends VpnService {
     private volatile boolean destroyed, stopping;
     /** 关停期间收到新启动请求时暂存动作，彻底释放内核后再补发，避免固定延时丢启动。 */
     private volatile String pendingRestartAction;
-    private long lastNotificationAtMs;
-    private String lastNotificationText = "";
+    private PowerManager powerManager;
+    private volatile boolean screenInteractive = true;
+    private volatile boolean corePaused;
+    private volatile long lastNotificationAtMs;
+    private volatile long lastNotificationPostAtMs;
+    private volatile String lastNotificationText = "";
     /** Newest startId seen, so a delayed shutdown cannot stop a start that arrived later. */
     private volatile int lastStartId;
+
+    private final BroadcastReceiver powerStateReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (intent == null) return;
+            String action = intent.getAction();
+            if (action == null) return;
+            if (Intent.ACTION_SCREEN_OFF.equals(action)) {
+                screenInteractive = false;
+            } else if (Intent.ACTION_SCREEN_ON.equals(action)) {
+                screenInteractive = true;
+                if (running && !stopping && !destroyed) {
+                    if (corePaused) {
+                        handlePowerEvent(action, false);
+                    } else {
+                        main.post(() -> updateNotification(true));
+                    }
+                }
+            } else if (PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED.equals(action)) {
+                boolean deviceIdle = powerManager != null && powerManager.isDeviceIdleMode();
+                if (running && !stopping && !destroyed) {
+                    handlePowerEvent(action, deviceIdle);
+                }
+            }
+        }
+    };
 
     public static boolean start(Context context) {
         if (context == null) return false;
@@ -584,6 +657,17 @@ public final class PocketVpnService extends VpnService {
         NotificationChannel channel = new NotificationChannel(CHANNEL_ID, "代理常驻通知", NotificationManager.IMPORTANCE_LOW);
         channel.setShowBadge(false);
         getSystemService(NotificationManager.class).createNotificationChannel(channel);
+        powerManager = getSystemService(PowerManager.class);
+        screenInteractive = powerManager == null || powerManager.isInteractive();
+        IntentFilter powerFilter = new IntentFilter();
+        powerFilter.addAction(Intent.ACTION_SCREEN_OFF);
+        powerFilter.addAction(Intent.ACTION_SCREEN_ON);
+        powerFilter.addAction(PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(powerStateReceiver, powerFilter, Context.RECEIVER_NOT_EXPORTED);
+        } else {
+            registerReceiver(powerStateReceiver, powerFilter);
+        }
         platform = new ProxyPlatform(this);
         ProxyState.get().init(this);
     }
@@ -699,7 +783,7 @@ public final class PocketVpnService extends VpnService {
                 candidateKeyToTag.put(chosenNode.uniqueKey(), tag);
                 candidateNameToTag.put(chosenNode.name, tag);
             }
-            for (ProxyProfileManager.Node node : profiles.getNodes()) {
+            for (ProxyProfileManager.Node node : profiles.getEnabledNodes()) {
                 if (node == null || !node.usable()) continue;
                 if (chosenNode != null && chosenKey.equals(node.uniqueKey())) continue;
                 if (nodeIdx >= MAX_POOL_PROBES) break;
@@ -952,7 +1036,13 @@ public final class PocketVpnService extends VpnService {
                 ProxyState.get().updateTraffic(status.getUplink(), status.getDownlink(), deltaUp, deltaDown);
                 // 复用既有每秒 1 次状态回调执行 O(1) 流量异常检测（零新增订阅、零新增线程）
                 trafficAlerts.onSample(getApplicationContext(), status.getUplink(), status.getDownlink(), up, down);
-                main.post(() -> updateNotification(false));
+                long now = SystemClock.elapsedRealtime();
+                String candidateText = formatNotificationText();
+                if (shouldPostNotificationUpdate(
+                        screenInteractive, corePaused, now, lastNotificationPostAtMs, candidateText, lastNotificationText)) {
+                    lastNotificationPostAtMs = now;
+                    main.post(() -> updateNotification(false));
+                }
             }
             public void connected() { }
             public void disconnected(String message) { }
@@ -981,6 +1071,7 @@ public final class PocketVpnService extends VpnService {
     }
     private void closeCore() {
         running = false;
+        corePaused = false;
         unifiedCoreReady = false;
         activeRulesVersion = "";
         activeAdsSrsSha = "";
@@ -988,6 +1079,7 @@ public final class PocketVpnService extends VpnService {
         trafficAlerts.resetSession();
         lastNotificationText = "";
         lastNotificationAtMs = 0L;
+        lastNotificationPostAtMs = 0L;
         main.removeCallbacks(rulesCheck);
         if (stats != null) { try { stats.disconnect(); } catch (Exception ignored) { } stats = null; }
         // libbox owns a duplicated descriptor; both native and Java TUN handles must close.
@@ -1054,6 +1146,9 @@ public final class PocketVpnService extends VpnService {
         stopping = true;
         pendingRestartAction = null;
         main.removeCallbacksAndMessages(null);
+        try {
+            unregisterReceiver(powerStateReceiver);
+        } catch (IllegalArgumentException ignored) { }
         if (ProxyState.get().getStatus() != ProxyState.Status.DISCONNECTED)
             ProxyState.get().setStatus(ProxyState.Status.DISCONNECTING);
         boolean terminated = shutdownWorkerAndAwait(
@@ -1111,17 +1206,54 @@ public final class PocketVpnService extends VpnService {
         } catch (RejectedExecutionException ignored) { }
     }
 
+    private void handlePowerEvent(String action, boolean deviceIdle) {
+        if (!running || stopping || destroyed) return;
+        final int token = generation.get();
+        try {
+            worker.execute(() -> {
+                synchronized (CORE_LOCK) {
+                    CommandServer current = core;
+                    if (token != generation.get() || !running || stopping || destroyed
+                            || current == null || coreOwner != PocketVpnService.this) {
+                        return;
+                    }
+                    PowerTransition transition = decidePowerTransition(
+                            action, deviceIdle, running, stopping, destroyed, corePaused);
+                    if (transition == PowerTransition.PAUSE) {
+                        corePaused = true;
+                        try {
+                            current.pause();
+                        } catch (Throwable ignored) { }
+                    } else if (transition == PowerTransition.WAKE) {
+                        corePaused = false;
+                        try {
+                            current.wake();
+                        } catch (Throwable ignored) { }
+                        main.post(() -> updateNotification(true));
+                    }
+                }
+            });
+        } catch (RejectedExecutionException ignored) { }
+    }
+
+    private String formatNotificationText() {
+        ProxyState state = ProxyState.get();
+        return state.getSelectedProxy() + " · " + state.getMode().label + " ↑ "
+                + ProxyState.formatSpeed(state.getUploadSpeedBps()) + " ↓ "
+                + ProxyState.formatSpeed(state.getDownloadSpeedBps());
+    }
+
     private void updateNotification(boolean force) {
         if (!running || destroyed) return;
-        ProxyState state = ProxyState.get();
-        String text = state.getSelectedProxy() + " · " + state.getMode().label + " ↑ " + ProxyState.formatSpeed(state.getUploadSpeedBps()) + " ↓ " + ProxyState.formatSpeed(state.getDownloadSpeedBps());
+        String text = formatNotificationText();
         long now = SystemClock.elapsedRealtime();
         // 空闲零变化或间隔不足 2 秒时不重复 notify()，避免部分系统对高频常驻通知限流
-        if (!force && (text.equals(lastNotificationText) || (now - lastNotificationAtMs < 2000L))) {
+        if (!force && (text.equals(lastNotificationText) || (now - lastNotificationAtMs < NOTIFICATION_UPDATE_INTERVAL_MS))) {
             return;
         }
         lastNotificationText = text;
         lastNotificationAtMs = now;
+        lastNotificationPostAtMs = now;
         getSystemService(NotificationManager.class).notify(NOTIFICATION_ID, notification(text));
     }
 

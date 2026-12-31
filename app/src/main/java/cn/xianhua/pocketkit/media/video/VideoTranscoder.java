@@ -314,31 +314,49 @@ public final class VideoTranscoder {
             long finalDurUs = Math.max(0L, videoRebaser.getSegmentOutputOffsetUs());
             return new TranscodeResult(first.width, first.height, outW, outH, bitrate, hasAnyAudio, finalDurUs);
         } finally {
+            if (renderer != null) {
+                try {
+                    renderer.release();
+                } catch (Exception ignored) {
+                }
+            }
+            if (eglCore != null && eglSurface != null) {
+                try {
+                    eglCore.releaseSurface(eglSurface);
+                } catch (Exception ignored) {
+                }
+            }
+            if (eglCore != null) {
+                try {
+                    eglCore.release();
+                } catch (Exception ignored) {
+                }
+            }
+            if (encoderInputSurface != null) {
+                try {
+                    encoderInputSurface.release();
+                } catch (Exception ignored) {
+                }
+            }
             if (videoEncoder != null) {
                 try {
                     videoEncoder.stop();
                 } catch (Exception ignored) {
                 }
-                videoEncoder.release();
+                try {
+                    videoEncoder.release();
+                } catch (Exception ignored) {
+                }
             }
             if (audioEncoder != null) {
                 try {
                     audioEncoder.stop();
                 } catch (Exception ignored) {
                 }
-                audioEncoder.release();
-            }
-            if (renderer != null) {
-                renderer.release();
-            }
-            if (eglCore != null) {
-                if (eglSurface != null) {
-                    eglCore.releaseSurface(eglSurface);
+                try {
+                    audioEncoder.release();
+                } catch (Exception ignored) {
                 }
-                eglCore.release();
-            }
-            if (encoderInputSurface != null) {
-                encoderInputSurface.release();
             }
             if (muxer != null) {
                 if (mux != null && mux.isStarted() && !muxerStopped) {
