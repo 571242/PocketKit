@@ -9,8 +9,8 @@ android {
         applicationId 'cn.xianhua.pocketkit'
         minSdk 26
         targetSdk 36
-        versionCode 63
-        versionName '0.28.1'
+        versionCode 64
+        versionName '0.29.0'
         buildConfigField 'int', 'PACK_API_VERSION', "${packApiVersionValue}"
         manifestPlaceholders = [packApiVersion: "${packApiVersionValue}"]
         testInstrumentationRunner 'cn.xianhua.pocketkit.PocketKitRegressionInstrumentation'
