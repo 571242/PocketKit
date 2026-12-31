@@ -14,3 +14,5 @@ dependencyResolutionManagement {
 }
 rootProject.name = 'PocketKit'
 include ':app'
+include ':packs:media-image-tools'
+include ':packs:web-query-extras'

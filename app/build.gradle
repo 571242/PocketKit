@@ -5,11 +5,14 @@ android {
     compileSdk 36
     buildFeatures { buildConfig true }
     defaultConfig {
+        def packApiVersionValue = Integer.parseInt((findProperty('pocketkit.packApiVersion') ?: '1').toString())
         applicationId 'cn.xianhua.pocketkit'
         minSdk 26
         targetSdk 36
         versionCode 61
         versionName '0.27.0'
+        buildConfigField 'int', 'PACK_API_VERSION', "${packApiVersionValue}"
+        manifestPlaceholders = [packApiVersion: "${packApiVersionValue}"]
         testInstrumentationRunner 'cn.xianhua.pocketkit.PocketKitRegressionInstrumentation'
     }
     compileOptions {
@@ -86,4 +89,12 @@ tasks.register('resolveToolDependencies') {
         file("${rootDir}/.scratch/runtime-artifacts.tsv").setText(rows.join('\n'), 'UTF-8')
         println("Resolved ${rows.size()} runtime artifacts")
     }
+}
+
+// Package compiled base-APK classes as a compileOnly JAR for optional packs/ subprojects.
+tasks.register('packageAppApiJar', Jar) {
+    dependsOn 'compileDebugJavaWithJavac'
+    from(layout.buildDirectory.dir('intermediates/javac/debug/compileDebugJavaWithJavac/classes'))
+    destinationDirectory.set(layout.buildDirectory.dir('intermediates/pack-api'))
+    archiveFileName.set('app-api.jar')
 }

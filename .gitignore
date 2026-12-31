@@ -1,6 +1,7 @@
 # Build output
 build/
 app/build/
+packs/*/build/
 .gradle/
 local.properties
 
@@ -14,6 +15,7 @@ local.properties
 # not committed. The small checksum files are kept so a download can be verified.
 dist/*.apk
 dist/*.zip
+dist/packs/
 
 # The sing-box proxy core AAR is 112 MB, over GitHub's 100 MB per-file limit, and Git LFS
 # rejects uploads from this account. It is published as a Release asset instead; see

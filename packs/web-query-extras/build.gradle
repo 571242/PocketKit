@@ -1,0 +1,19 @@
+ext.packMeta = [
+    id: 'web-query-extras',
+    name: '联网查询扩展包',
+    description: '包含已归档的每日60s看世界（095）、快递查询（097）、历史上的今天（106）、QQ会话跳转（111）与以图搜番（113）工具。',
+    tools: ['095', '097', '106', '111', '113'],
+    entryClasses: [
+        '095': 'cn.xianhua.pocketkit.pack.webquery.DailyNews',
+        '097': 'cn.xianhua.pocketkit.pack.webquery.ExpressQueryTool',
+        '106': 'cn.xianhua.pocketkit.pack.webquery.OnThisDayTool',
+        '111': 'cn.xianhua.pocketkit.pack.webquery.QqChatTool',
+        '113': 'cn.xianhua.pocketkit.pack.webquery.AnimeSearchTool',
+    ],
+]
+
+apply from: rootProject.file('packs/pack-common.gradle')
+
+android {
+    namespace 'cn.xianhua.pocketkit.pack.webquery'
+}

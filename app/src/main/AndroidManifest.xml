@@ -37,6 +37,7 @@
         <package android:name="com.tencent.mobileqq" />
     </queries>
     <application android:label="拾用" android:theme="@style/AppTheme" android:allowBackup="false" android:fullBackupContent="false" android:dataExtractionRules="@xml/data_extraction_rules" android:supportsRtl="true" android:requestLegacyExternalStorage="true" android:usesCleartextTraffic="true" android:icon="@mipmap/ic_pocketkit" android:roundIcon="@mipmap/ic_pocketkit">
+        <meta-data android:name="cn.xianhua.pocketkit.PACK_API_VERSION" android:value="${packApiVersion}" />
         <!-- Initialize ML Kit only when a model tool is used, never before the launcher. -->
         <provider android:name="com.google.mlkit.common.internal.MlKitInitProvider" tools:node="remove" />
         <activity android:name=".MainActivity" android:exported="true" android:windowSoftInputMode="adjustResize">

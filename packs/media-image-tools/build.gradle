@@ -1,0 +1,16 @@
+ext.packMeta = [
+    id: 'media-image-tools',
+    name: '图片图床与以图搜图扩展包',
+    description: '包含已归档的图片转链接（010）与以图搜图（022）工具，需用户显式确认后才上传图片。',
+    tools: ['010', '022'],
+    entryClasses: [
+        '010': 'cn.xianhua.pocketkit.media.ImageLinkTool',
+        '022': 'cn.xianhua.pocketkit.media.ImageSearchTool',
+    ],
+]
+
+apply from: rootProject.file('packs/pack-common.gradle')
+
+android {
+    namespace 'cn.xianhua.pocketkit.pack.media'
+}

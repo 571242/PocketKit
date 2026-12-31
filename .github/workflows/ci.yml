@@ -145,13 +145,13 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Build Debug APK
+      - name: Build Debug APK and optional tool packs
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p .scratch
           chmod +x gradlew
-          ./gradlew --console=plain :app:resolveToolDependencies :app:assembleDebug
+          ./gradlew --console=plain :app:resolveToolDependencies :app:assembleDebug :packs:media-image-tools:assemblePack :packs:web-query-extras:assemblePack
 
       - name: Run JUnit 4 unit tests
         shell: bash
@@ -212,8 +212,9 @@ jobs:
           echo "Verifying PocketKit ${VERSION_NAME} (versionCode=${VERSION_CODE})"
 
           "${ANDROID_HOME}/build-tools/36.0.0/aapt2" dump badging "${APK}" | head -n 3
+          python3 tools/build-packs.py --packs-dir packs --out-dir .scratch/ci-packs --version-name "${VERSION_NAME}" --version-code "${VERSION_CODE}"
           python3 tools/release-coverage.py --classes "${CLASSES}" --catalog app/src/main/assets/selected-tools.json --out "${COV}"
-          python3 tools/release-verify.py --apk "${APK}" --manifest "${MANIFEST}" --catalog app/src/main/assets/selected-tools.json --coverage "${COV}" --version-name "${VERSION_NAME}" --version-code "${VERSION_CODE}"
+          python3 tools/release-verify.py --apk "${APK}" --manifest "${MANIFEST}" --catalog app/src/main/assets/selected-tools.json --coverage "${COV}" --version-name "${VERSION_NAME}" --version-code "${VERSION_CODE}" --packs-dir .scratch/ci-packs
           UVC_ARGS=()
           if compgen -G "app/libs/*[Uu][Vv][Cc]*.aar" > /dev/null || [ -f app/src/main/java/cn/xianhua/pocketkit/UvcMonitorActivity.java ]; then
             UVC_ARGS+=(--require-uvc)

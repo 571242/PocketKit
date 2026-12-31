@@ -1,0 +1,168 @@
+import groovy.json.JsonOutput
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+
+apply plugin: 'com.android.library'
+
+android {
+    compileSdk 36
+    buildFeatures {
+        buildConfig false
+        resValues false
+    }
+    defaultConfig {
+        minSdk 26
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    testOptions {
+        unitTests.all {
+            jvmArgs '-Dfile.encoding=UTF-8', '-Dsun.jnu.encoding=UTF-8'
+            if (!org.gradle.internal.os.OperatingSystem.current().isWindows()) {
+                environment 'LC_ALL', 'C.UTF-8'
+            }
+        }
+    }
+}
+
+def appApiJar = project(':app').layout.buildDirectory.file('intermediates/pack-api/app-api.jar')
+
+dependencies {
+    // Compile against base APK public APIs without bundling any base APK classes into the pack.
+    compileOnly files(appApiJar) {
+        builtBy ':app:packageAppApiJar'
+    }
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.json:json:20240303'
+}
+
+tasks.matching { it.name == 'compileDebugJavaWithJavac' || it.name == 'compileReleaseJavaWithJavac' }.configureEach {
+    dependsOn ':app:packageAppApiJar'
+}
+
+tasks.register('assemblePack') {
+    group = 'build'
+    description = 'Compile pack Java classes into classes.dex and package an unsigned .pkpack archive.'
+    dependsOn 'compileDebugJavaWithJavac', ':app:packageAppApiJar'
+
+    def packMetaProvider = providers.provider { project.ext.packMeta }
+    def packApiVersionValue = Integer.parseInt((rootProject.findProperty('pocketkit.packApiVersion') ?: '1').toString())
+    def packClassesDir = layout.buildDirectory.dir('intermediates/javac/debug/compileDebugJavaWithJavac/classes')
+    def dexOutDir = layout.buildDirectory.dir('intermediates/pkpack/dex')
+    def pkpackOutDir = layout.buildDirectory.dir('outputs/pkpack')
+    def appBuildGradleFile = rootProject.file('app/build.gradle')
+
+    inputs.dir(packClassesDir)
+    inputs.file(appBuildGradleFile)
+    inputs.property('packApiVersion', packApiVersionValue)
+    outputs.dir(pkpackOutDir)
+
+    doLast {
+        def meta = packMetaProvider.get()
+        String packId = meta.id
+        File classesRoot = packClassesDir.get().asFile
+        List<File> classFiles = []
+        if (classesRoot.isDirectory()) {
+            classesRoot.eachFileRecurse { f ->
+                if (f.isFile() && f.name.endsWith('.class')) {
+                    classFiles.add(f)
+                }
+            }
+        }
+        if (classFiles.isEmpty()) {
+            throw new GradleException("No compiled .class files found for pack ${packId} in ${classesRoot}")
+        }
+        classFiles.sort { it.absolutePath }
+
+        File sdkDir = android.sdkDirectory
+        File androidJar = new File(sdkDir, 'platforms/android-36/android.jar')
+        if (!androidJar.isFile()) {
+            throw new GradleException("Missing Android 36 platform jar: ${androidJar}")
+        }
+
+        File buildToolsRoot = new File(sdkDir, 'build-tools')
+        boolean isWindows = org.gradle.internal.os.OperatingSystem.current().isWindows()
+        String d8Name = isWindows ? 'd8.bat' : 'd8'
+        File d8Bin = new File(buildToolsRoot, "36.0.0/${d8Name}")
+        if (!d8Bin.isFile() && buildToolsRoot.isDirectory()) {
+            def candidates = buildToolsRoot.listFiles()?.findAll { it.isDirectory() && new File(it, d8Name).isFile() }
+            candidates?.sort { a, b -> b.name <=> a.name }
+            if (candidates) {
+                d8Bin = new File(candidates[0], d8Name)
+            }
+        }
+        if (!d8Bin.isFile()) {
+            throw new GradleException("Could not find ${d8Name} under ${buildToolsRoot}")
+        }
+
+        File dexDir = dexOutDir.get().asFile
+        if (dexDir.exists()) {
+            dexDir.deleteDir()
+        }
+        dexDir.mkdirs()
+
+        List<String> cmd = [
+            d8Bin.absolutePath,
+            '--min-api', '26',
+            '--lib', androidJar.absolutePath,
+            '--classpath', appApiJar.get().asFile.absolutePath,
+            '--output', dexDir.absolutePath
+        ]
+        cmd.addAll(classFiles.collect { it.absolutePath })
+
+        def proc = new ProcessBuilder(cmd).redirectErrorStream(true).start()
+        String outputText = proc.inputStream.getText('UTF-8')
+        int rc = proc.waitFor()
+        if (rc != 0) {
+            throw new GradleException("d8 failed for pack ${packId} (exit ${rc}):\n${outputText}")
+        }
+
+        File classesDex = new File(dexDir, 'classes.dex')
+        if (!classesDex.isFile()) {
+            throw new GradleException("d8 did not emit classes.dex for pack ${packId}")
+        }
+
+        String appGradleText = appBuildGradleFile.getText('UTF-8')
+        def codeMatch = (appGradleText =~ /versionCode\s+(\d+)/)
+        def nameMatch = (appGradleText =~ /versionName\s+'([^']+)'/)
+        if (!codeMatch.find() || !nameMatch.find()) {
+            throw new GradleException('Could not parse versionCode/versionName from app/build.gradle')
+        }
+        int appVersionCode = Integer.parseInt(codeMatch.group(1))
+        String appVersionName = nameMatch.group(1)
+
+        Map<String, Object> packMetaJson = new LinkedHashMap<>()
+        packMetaJson.put('schemaVersion', 1)
+        packMetaJson.put('packId', packId)
+        packMetaJson.put('name', meta.name)
+        packMetaJson.put('description', meta.description)
+        packMetaJson.put('packApiVersion', packApiVersionValue)
+        packMetaJson.put('appVersionName', appVersionName)
+        packMetaJson.put('appVersionCode', appVersionCode)
+        packMetaJson.put('tools', meta.tools)
+        packMetaJson.put('entryClasses', meta.entryClasses)
+
+        byte[] metaBytes = (JsonOutput.prettyPrint(JsonOutput.toJson(packMetaJson)) + '\n').getBytes('UTF-8')
+        byte[] dexBytes = classesDex.bytes
+
+        File outDir = pkpackOutDir.get().asFile
+        outDir.mkdirs()
+        File outFile = new File(outDir, "${packId}.pkpack")
+        new ZipOutputStream(new FileOutputStream(outFile)).withCloseable { zos ->
+            ZipEntry dexEntry = new ZipEntry('classes.dex')
+            dexEntry.setTime(0L)
+            zos.putNextEntry(dexEntry)
+            zos.write(dexBytes)
+            zos.closeEntry()
+
+            ZipEntry metaEntry = new ZipEntry('pack-meta.json')
+            metaEntry.setTime(0L)
+            zos.putNextEntry(metaEntry)
+            zos.write(metaBytes)
+            zos.closeEntry()
+        }
+        logger.lifecycle("Packaged ${outFile} (${outFile.length()} bytes, packApiVersion=${packApiVersionValue})")
+    }
+}
