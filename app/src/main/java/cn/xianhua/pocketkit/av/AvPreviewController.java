@@ -17,8 +17,6 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
-import cn.xianhua.pocketkit.voice.AndroidAudioIo;
-
 /**
  * Unified seekable A/V preview controller.
  * <ul>
@@ -51,8 +49,8 @@ public final class AvPreviewController implements TextureView.SurfaceTextureList
     private long trimStartMs = 0L;
     private long trimEndMs = Long.MAX_VALUE;
 
-    private volatile AndroidAudioIo.AudioData originalAudio;
-    private volatile AndroidAudioIo.AudioData processedAudio;
+    private volatile AvMediaEngine.AudioData originalAudio;
+    private volatile AvMediaEngine.AudioData processedAudio;
     private volatile AudioTrack activeTrack;
     private volatile int activeSampleRate;
 
@@ -105,7 +103,7 @@ public final class AvPreviewController implements TextureView.SurfaceTextureList
         prepareVideoPlayer();
     }
 
-    public void loadAudio(AndroidAudioIo.AudioData original, AndroidAudioIo.AudioData processed) {
+    public void loadAudio(AvMediaEngine.AudioData original, AvMediaEngine.AudioData processed) {
         stopVideo();
         this.videoUri = null;
         this.originalAudio = original;
@@ -116,8 +114,8 @@ public final class AvPreviewController implements TextureView.SurfaceTextureList
         audioCursorSample.set(0);
     }
 
-    public void setProcessedAudio(AndroidAudioIo.AudioData processed) {
-        AndroidAudioIo.AudioData prev = currentAudioBuffer();
+    public void setProcessedAudio(AvMediaEngine.AudioData processed) {
+        AvMediaEngine.AudioData prev = currentAudioBuffer();
         int prevLen = prev == null ? 0 : prev.samples.length;
         int cur = audioCursorSample.get();
         this.processedAudio = processed;
@@ -136,11 +134,11 @@ public final class AvPreviewController implements TextureView.SurfaceTextureList
             useProcessed.set(false);
             return;
         }
-        AndroidAudioIo.AudioData before = currentAudioBuffer();
+        AvMediaEngine.AudioData before = currentAudioBuffer();
         int beforeLen = before == null ? 0 : before.samples.length;
         int cur = audioCursorSample.get();
         useProcessed.set(processed);
-        AndroidAudioIo.AudioData after = currentAudioBuffer();
+        AvMediaEngine.AudioData after = currentAudioBuffer();
         int afterLen = after == null ? 0 : after.samples.length;
         audioCursorSample.set(AvTimelineMath.mapCursorProportionally(cur, beforeLen, afterLen));
     }
@@ -198,7 +196,7 @@ public final class AvPreviewController implements TextureView.SurfaceTextureList
             } catch (RuntimeException ignored) { }
             return;
         }
-        AndroidAudioIo.AudioData buf = currentAudioBuffer();
+        AvMediaEngine.AudioData buf = currentAudioBuffer();
         if (buf != null) {
             int sample = (int) AvTimelineMath.clamp(
                     Math.round(clamped * (buf.sampleRate / 1000.0)), 0L, Math.max(0, buf.samples.length - 1));
@@ -295,14 +293,14 @@ public final class AvPreviewController implements TextureView.SurfaceTextureList
         }
     }
 
-    private AndroidAudioIo.AudioData currentAudioBuffer() {
+    private AvMediaEngine.AudioData currentAudioBuffer() {
         if (useProcessed.get() && processedAudio != null) return processedAudio;
         return originalAudio != null ? originalAudio : processedAudio;
     }
 
     private void playAudio() {
         if (!audioPlaying.compareAndSet(false, true)) return;
-        AndroidAudioIo.AudioData initial = currentAudioBuffer();
+        AvMediaEngine.AudioData initial = currentAudioBuffer();
         if (initial == null) {
             audioPlaying.set(false);
             return;
@@ -323,7 +321,7 @@ public final class AvPreviewController implements TextureView.SurfaceTextureList
         short[] chunk = new short[1024];
         try {
             while (audioPlaying.get() && !released.get()) {
-                AndroidAudioIo.AudioData buf = currentAudioBuffer();
+                AvMediaEngine.AudioData buf = currentAudioBuffer();
                 if (buf == null) break;
                 ensureAudioTrack(buf.sampleRate);
                 AudioTrack track = activeTrack;

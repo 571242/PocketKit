@@ -47,7 +47,6 @@ import cn.xianhua.pocketkit.local.TtsHelper;
 import cn.xianhua.pocketkit.media.Cancel;
 import cn.xianhua.pocketkit.media.MediaIo;
 import cn.xianhua.pocketkit.media.VideoTool;
-import cn.xianhua.pocketkit.voice.AndroidAudioIo;
 import cn.xianhua.pocketkit.voice.DspVoiceProcessor;
 import cn.xianhua.pocketkit.voice.VoiceProcessor;
 import cn.xianhua.pocketkit.voice.VoiceStorage;
@@ -102,8 +101,8 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
     private AvDraftStore.AvDraft draft = new AvDraftStore.AvDraft();
     private Uri activeSourceUri;
     private boolean activeSourceIsVideo;
-    private AndroidAudioIo.AudioData originalPcm;
-    private AndroidAudioIo.AudioData processedPcm;
+    private AvMediaEngine.AudioData originalPcm;
+    private AvMediaEngine.AudioData processedPcm;
 
     private File lastExportedScratch;
     private String lastExportName = "PocketKit-output.wav";
@@ -344,7 +343,7 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
         srLp.topMargin = dp(8);
         body.addView(sourceRow, srLp);
 
-        voicePresetSpinner = select("DSP 变声音色", "原声", "清亮", "低沉", "机器人");
+        voicePresetSpinner = select("DSP 变声音色", VoiceProcessor.Preset.labels());
         pitchLabel = note("音调：0 半音");
         pitchSeek = new SeekBar(this);
         pitchSeek.setMax(16);
@@ -438,7 +437,7 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
         this.draft = loaded;
         selectDrawerTab(loaded.activeTab);
         if (ttsInput != null) ttsInput.setText(loaded.ttsText);
-        if (voicePresetSpinner != null) voicePresetSpinner.setSelection(Math.max(0, Math.min(3, loaded.voicePreset)));
+        if (voicePresetSpinner != null) voicePresetSpinner.setSelection(Math.max(0, Math.min(VoiceProcessor.Preset.values().length - 1, loaded.voicePreset)));
         if (pitchSeek != null) pitchSeek.setProgress(Math.round(loaded.pitchSemitones) + 8);
         if (speedSeek != null) speedSeek.setProgress(Math.round((loaded.speed - 0.75f) * 100f));
         if (videoResSpinner != null) videoResSpinner.setSelection(Math.max(0, Math.min(3, loaded.videoResolutionIndex)));
@@ -503,17 +502,17 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
         workers.execute(() -> {
             long durMs = AvMediaEngine.probeDurationMs(this, uri);
             List<Bitmap> thumbs = isVideo ? AvMediaEngine.extractThumbnails(this, uri, 8, loadCancel) : null;
-            AndroidAudioIo.AudioData decoded = null;
+            AvMediaEngine.AudioData decoded = null;
             float[] wave = new float[0];
             try {
-                decoded = AndroidAudioIo.decode(this, uri, loadCancel::isCancelled);
+                decoded = AvMediaEngine.decodeAudio(this, uri, loadCancel::isCancelled);
                 wave = AvTimelineMath.computeWaveformPeaks(decoded.samples, 96);
                 if (durMs <= 0L) durMs = Math.round(decoded.seconds() * 1000.0);
             } catch (Exception ignored) {
-                // Long (>120s) or silent videos still render thumbnails and support MediaMuxer operations.
+                // Long or silent videos still render thumbnails and support MediaMuxer operations.
             }
             final long finalDur = durMs;
-            final AndroidAudioIo.AudioData finalPcm = decoded;
+            final AvMediaEngine.AudioData finalPcm = decoded;
             final float[] finalWave = wave;
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed()) {
@@ -572,11 +571,11 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
         long start = timelineView.getTrimStartMs();
         long end = timelineView.getTrimEndMs();
         if (originalPcm != null || processedPcm != null) {
-            AndroidAudioIo.AudioData src = (processedPcm != null && previewController.isUseProcessed()) ? processedPcm : originalPcm;
+            AvMediaEngine.AudioData src = (processedPcm != null && previewController.isUseProcessed()) ? processedPcm : originalPcm;
             runJob("裁剪音频", cancel -> {
                 float[] sliced = AvTimelineMath.slicePcm(src.samples, src.sampleRate, start, end);
                 if (sliced.length == 0) throw new IOException("所选裁剪区间为空");
-                AndroidAudioIo.AudioData outData = new AndroidAudioIo.AudioData(sliced, src.sampleRate);
+                AvMediaEngine.AudioData outData = new AvMediaEngine.AudioData(sliced, src.sampleRate);
                 File outFile = MediaIo.scratch(this, ".wav");
                 AvMediaEngine.writePcmToWav(outFile, outData, cancel::isCancelled);
                 setPreparedExport(outFile, "PocketKit-audio-trim.wav", "audio/wav", false);
@@ -603,12 +602,12 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
     }
 
     private void runAudioNormalize() {
-        AndroidAudioIo.AudioData src = (processedPcm != null && previewController.isUseProcessed()) ? processedPcm : originalPcm;
-        if (src == null) { show("请先导入 120 秒以内音频、或先录音/配音。"); return; }
+        AvMediaEngine.AudioData src = (processedPcm != null && previewController.isUseProcessed()) ? processedPcm : originalPcm;
+        if (src == null) { show("请先导入音频、或先录音/配音。"); return; }
         runJob("响度归一化", cancel -> {
             cancel.check();
             float[] normalized = AvTimelineMath.normalizePcm(src.samples, 0.891f);
-            AndroidAudioIo.AudioData outData = new AndroidAudioIo.AudioData(normalized, src.sampleRate);
+            AvMediaEngine.AudioData outData = new AvMediaEngine.AudioData(normalized, src.sampleRate);
             File outFile = MediaIo.scratch(this, ".wav");
             AvMediaEngine.writePcmToWav(outFile, outData, cancel::isCancelled);
             setPreparedExport(outFile, "PocketKit-normalized.wav", "audio/wav", false);
@@ -703,7 +702,7 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
         startActivityForResult(intent, REQ_PICK_REPLACE_AUDIO);
     }
 
-    private void runReplaceVideoAudioWithPcm(AndroidAudioIo.AudioData audio) {
+    private void runReplaceVideoAudioWithPcm(AvMediaEngine.AudioData audio) {
         long start = timelineView.getTrimStartMs();
         long end = timelineView.getTrimEndMs();
         runJob("替换视频音轨", cancel -> {
@@ -746,7 +745,7 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
                 @Override public void onDone(File audioFile) {
                     workers.execute(() -> {
                         try {
-                            AndroidAudioIo.AudioData decoded = AndroidAudioIo.decode(
+                            AvMediaEngine.AudioData decoded = AvMediaEngine.decodeAudio(
                                     AvWorkbenchActivity.this, Uri.fromFile(audioFile), activeCancel::isCancelled);
                             float[] wave = AvTimelineMath.computeWaveformPeaks(decoded.samples, 96);
                             long durMs = Math.round(decoded.seconds() * 1000.0);
@@ -840,7 +839,7 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
                     for (int i = 0; i < n; i++) captured[count++] = chunk[i] / 32768f;
                 }
                 if (!activeCancel.isCancelled() && count > 0) {
-                    AndroidAudioIo.AudioData data = new AndroidAudioIo.AudioData(Arrays.copyOf(captured, count), sampleRate);
+                    AvMediaEngine.AudioData data = new AvMediaEngine.AudioData(Arrays.copyOf(captured, count), sampleRate);
                     File scratchWav = AvDraftStore.createScratchFile(getFilesDir(), "rec-", ".wav");
                     AvMediaEngine.writePcmToWav(scratchWav, data, activeCancel::isCancelled);
                     float[] wave = AvTimelineMath.computeWaveformPeaks(data.samples, 96);
@@ -899,7 +898,7 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
             if (inputSamples.length == 0) throw new IOException("所选音频区间为空");
             float[] outSamples = voiceProcessor.process(inputSamples, originalPcm.sampleRate, params, cancel::isCancelled);
             int outRate = voiceProcessor.outputSampleRate(originalPcm.sampleRate);
-            AndroidAudioIo.AudioData outData = new AndroidAudioIo.AudioData(outSamples, outRate);
+            AvMediaEngine.AudioData outData = new AvMediaEngine.AudioData(outSamples, outRate);
             File outFile = MediaIo.scratch(this, ".wav");
             AvMediaEngine.writePcmToWav(outFile, outData, cancel::isCancelled);
             setPreparedExport(outFile, "PocketKit-voice.wav", "audio/wav", false);
@@ -956,7 +955,7 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
             });
             return;
         }
-        AndroidAudioIo.AudioData src = (processedPcm != null && previewController.isUseProcessed()) ? processedPcm : originalPcm;
+        AvMediaEngine.AudioData src = (processedPcm != null && previewController.isUseProcessed()) ? processedPcm : originalPcm;
         if (src == null) { show("请先导入音频、录音或合成配音。"); return; }
         boolean toM4a = (fmt == 1);
         runJob(toM4a ? "转换为 M4A (AAC)" : "转换为 WAV", cancel -> {
@@ -1010,8 +1009,8 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
                         String ext = VideoTool.extensionFor(mime);
                         AvMediaExporter.exportToMediaStore(this, tmp, base + "-audio" + ext, VideoTool.mimeFor(mime), false);
                     } else if (action == 1) {
-                        AndroidAudioIo.AudioData pcm = AndroidAudioIo.decode(this, uri, cancel::isCancelled);
-                        AndroidAudioIo.AudioData norm = new AndroidAudioIo.AudioData(
+                        AvMediaEngine.AudioData pcm = AvMediaEngine.decodeAudio(this, uri, cancel::isCancelled);
+                        AvMediaEngine.AudioData norm = new AvMediaEngine.AudioData(
                                 AvTimelineMath.normalizePcm(pcm.samples, 0.891f), pcm.sampleRate);
                         tmp = MediaIo.scratch(this, ".wav");
                         AvMediaEngine.writePcmToWav(tmp, norm, cancel::isCancelled);
@@ -1021,9 +1020,9 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
                         AvMediaEngine.compressVideo(this, uri, 2, 0, 0L, 0L, tmp, cancel);
                         AvMediaExporter.exportToMediaStore(this, tmp, base + "-720p.mp4", "video/mp4", true);
                     } else {
-                        AndroidAudioIo.AudioData pcm = AndroidAudioIo.decode(this, uri, cancel::isCancelled);
+                        AvMediaEngine.AudioData pcm = AvMediaEngine.decodeAudio(this, uri, cancel::isCancelled);
                         float[] processed = voiceProcessor.process(pcm.samples, pcm.sampleRate, voiceParams, cancel::isCancelled);
-                        AndroidAudioIo.AudioData out = new AndroidAudioIo.AudioData(
+                        AvMediaEngine.AudioData out = new AvMediaEngine.AudioData(
                                 processed, voiceProcessor.outputSampleRate(pcm.sampleRate));
                         tmp = MediaIo.scratch(this, ".wav");
                         AvMediaEngine.writePcmToWav(tmp, out, cancel::isCancelled);
@@ -1058,7 +1057,7 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
         File ready = lastExportedScratch;
         if (ready == null || !ready.isFile()) {
             if (processedPcm != null || originalPcm != null) {
-                AndroidAudioIo.AudioData pcm = processedPcm != null ? processedPcm : originalPcm;
+                AvMediaEngine.AudioData pcm = processedPcm != null ? processedPcm : originalPcm;
                 runJob("导出到媒体库", cancel -> {
                     File tmp = MediaIo.scratch(this, ".wav");
                     try {
@@ -1165,13 +1164,7 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
 
     private VoiceProcessor.Params currentVoiceParams() {
         int idx = voicePresetSpinner == null ? 0 : voicePresetSpinner.getSelectedItemPosition();
-        VoiceProcessor.Preset preset;
-        switch (idx) {
-            case 1: preset = VoiceProcessor.Preset.CLEAR; break;
-            case 2: preset = VoiceProcessor.Preset.DEEP; break;
-            case 3: preset = VoiceProcessor.Preset.ROBOT; break;
-            default: preset = VoiceProcessor.Preset.ORIGINAL;
-        }
+        VoiceProcessor.Preset preset = VoiceProcessor.Preset.fromIndex(idx);
         float semi = pitchSeek == null ? 0f : (pitchSeek.getProgress() - 8);
         float spd = speedSeek == null ? 1.0f : (0.75f + speedSeek.getProgress() / 100f);
         return new VoiceProcessor.Params(preset, semi, spd);

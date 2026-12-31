@@ -14,6 +14,10 @@ public final class VoiceOverlayActivity extends BaseToolActivity {
         startActivity(forward);
         finish();
     }
+
     public static boolean supports(String id) { return "V03".equals(id); }
-    public static String limitation(String id) { return "悬浮窗录音、本地 DSP 变声、试听与媒体库导出；不支持向游戏麦克风直接注入音频。"; }
+
+    public static String limitation(String id) {
+        return "悬浮窗流式录音、本地 DSP 8 种音色变声、试听与 M4A/WAV 媒体库导出分享；不支持向游戏麦克风直接注入音频。";
+    }
 }

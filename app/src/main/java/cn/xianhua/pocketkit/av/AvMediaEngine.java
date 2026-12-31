@@ -21,12 +21,14 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 import cn.xianhua.pocketkit.media.Cancel;
 import cn.xianhua.pocketkit.media.SampleFlags;
 import cn.xianhua.pocketkit.media.VideoTool;
 import cn.xianhua.pocketkit.voice.AndroidAudioIo;
+import cn.xianhua.pocketkit.voice.PcmTrackStore;
 import cn.xianhua.pocketkit.voice.VoiceProcessor;
 
 /**
@@ -36,6 +38,55 @@ import cn.xianhua.pocketkit.voice.VoiceProcessor;
  */
 public final class AvMediaEngine {
     private AvMediaEngine() {
+    }
+
+    /** Mono float PCM buffer used by AvWorkbenchActivity and AvPreviewController. */
+    public static final class AudioData {
+        public final float[] samples;
+        public final int sampleRate;
+
+        public AudioData(float[] samples, int sampleRate) {
+            this.samples = samples;
+            this.sampleRate = sampleRate;
+        }
+
+        public double seconds() {
+            return sampleRate <= 0 ? 0.0 : samples.length / (double) sampleRate;
+        }
+    }
+
+    /** Decodes any Android-supported audio URI into mono float PCM via {@link AndroidAudioIo#decodeToStore}. */
+    public static AudioData decodeAudio(Context context, Uri uri,
+                                        VoiceProcessor.Cancellation cancel) throws Exception {
+        try (PcmTrackStore store = AndroidAudioIo.decodeToStore(context, uri, context.getCacheDir(), null, cancel)) {
+            long totalFrames = store.totalFrames();
+            if (totalFrames > Integer.MAX_VALUE / 2) {
+                throw new IOException("音频过长，超出单缓冲加载上限");
+            }
+            int frames = (int) totalFrames;
+            int channels = store.channels();
+            float[] mono = new float[frames];
+            float[] chunk = new float[PcmTrackStore.CHUNK_FRAMES * channels];
+            int offset = 0;
+            while (offset < frames) {
+                if (cancel != null) cancel.throwIfCancelled();
+                int batch = Math.min(PcmTrackStore.CHUNK_FRAMES, frames - offset);
+                int got = store.readFrames(offset, chunk, batch);
+                if (got <= 0) break;
+                if (channels == 1) {
+                    System.arraycopy(chunk, 0, mono, offset, got);
+                } else {
+                    for (int i = 0; i < got; i++) {
+                        mono[offset + i] = 0.5f * (chunk[i * 2] + chunk[i * 2 + 1]);
+                    }
+                }
+                offset += got;
+            }
+            if (offset < frames) {
+                mono = Arrays.copyOf(mono, offset);
+            }
+            return new AudioData(mono, store.sampleRate());
+        }
     }
 
     public static long probeDurationMs(Context context, Uri uri) {
@@ -104,7 +155,7 @@ public final class AvMediaEngine {
     }
 
     /** Writes mono PCM float samples into a standard 16-bit PCM WAV file. */
-    public static void writePcmToWav(File outFile, AndroidAudioIo.AudioData audio,
+    public static void writePcmToWav(File outFile, AudioData audio,
                                      VoiceProcessor.Cancellation cancel) throws Exception {
         long pcmBytes = audio.samples.length * 2L;
         if (pcmBytes > 0xfffffff0L) throw new IOException("音频过大，无法写入 WAV");
@@ -132,7 +183,7 @@ public final class AvMediaEngine {
     }
 
     /** Encodes mono PCM float samples into an AAC/M4A file using Android platform MediaCodec + MediaMuxer. */
-    public static void encodePcmToM4a(File outFile, AndroidAudioIo.AudioData audio,
+    public static void encodePcmToM4a(File outFile, AudioData audio,
                                       VoiceProcessor.Cancellation cancel) throws Exception {
         MediaCodec encoder = null;
         MediaMuxer muxer = null;
