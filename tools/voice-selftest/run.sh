@@ -13,8 +13,16 @@ rm -rf "$OUT"
 mkdir -p "$OUT"
 
 "$JAVAC" -encoding UTF-8 -d "$(win_path "$OUT")" \
+  "$SRC/voice/PcmFrameSource.java" \
+  "$SRC/voice/WaveformPeaks.java" \
+  "$SRC/voice/PcmTrackStore.java" \
   "$SRC/voice/VoiceProcessor.java" \
+  "$SRC/voice/DspNode.java" \
+  "$SRC/voice/DspNodes.java" \
+  "$SRC/voice/StreamingPitchSpeedProcessor.java" \
   "$SRC/voice/DspVoiceProcessor.java" \
+  "$SRC/voice/AudioWorkbenchEngine.java" \
+  "$SRC/voice/WavFormat.java" \
   "$SRC/voice/VoiceStorage.java" \
   "$SRC/voiceoverlay/EdgeDock.java" \
   "$SCRIPT_DIR/VoiceSelfTest.java"
