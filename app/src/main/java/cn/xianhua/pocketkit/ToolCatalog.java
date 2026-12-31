@@ -4,17 +4,14 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
 /** 按用途组织的导航分组、合并工作台映射、显示名与搜索同义词词典（独立于具体实现 Activity）。 */
 public final class ToolCatalog {
-    /** 归档至「设置 -> 实验室 / 归档工具」的 18 个低频离线工具编号。 */
-    public static final Set<String> ARCHIVED = Collections.unmodifiableSet(new LinkedHashSet<>(Arrays.asList(
-            "042", "043", "044", "046", "054", "056", "057", "059", "060", "061", "062",
-            "014", "017", "031", "033", "088", "092", "096")));
+    /** 已退役的归档过滤集合（保留公开常量签名以兼容调用方，当前统一主目录为空集合）。 */
+    public static final Set<String> ARCHIVED = Collections.emptySet();
 
     /** 合并工作台内的子功能标签定义（纯 Java，无 Android 依赖，供宿主机测试与运行时共用）。 */
     public static final class TabSpec {
@@ -47,7 +44,7 @@ public final class ToolCatalog {
         group("网络与代理", "081 083 084 086 088 089 N01 N03 N04 N05 N06 P01");
         group("文件与存储", "074 075 076 078 079 M01 M02 M03 M04 M05 M06 F01 F02 F03");
         group("安全与隐私", "A04 D03 N02");
-        group("开发与文本", "035 036 038 039 040 042 043 044 046 094 096 104 D02");
+        group("开发与文本", "035 036 038 039 040 042 043 044 046 094 096 104 D02 D05");
         group("设备与系统", "067 068 069 070 073 077 L01 L02 D01 D04 U01 071 C01 C02");
         group("日常效率", "037 050 051 052 053 059 060 063 066 B02 057 062 064 065 087 054 056 061 105 B05");
 
@@ -292,12 +289,10 @@ public final class ToolCatalog {
 
     public static boolean archived(String id) { return id != null && ARCHIVED.contains(id); }
 
-    public static boolean visible(String id) { return id != null && canonicalId(id).equals(id) && !archived(id); }
+    public static boolean visible(String id) { return id != null && canonicalId(id).equals(id); }
 
     public static boolean visibleInSearch(String id, boolean includeLabs) {
-        if (id == null) return false;
-        if (archived(id)) return includeLabs;
-        return canonicalId(id).equals(id);
+        return id != null && canonicalId(id).equals(id);
     }
 
     /** 返回工具所属合并工作台的全部子标签；若该工具未参与多标签合并则返回空列表。 */
@@ -360,6 +355,7 @@ public final class ToolCatalog {
             case "D02": return "开发者编码工作台";
             case "D03": return "密钥生成与链接净化";
             case "D04": return "屏幕与硬件测试";
+            case "D05": return "AI 对话与 API 测试";
             case "C01": return "自动化连点";
             default: return fallback;
         }
@@ -378,6 +374,7 @@ public final class ToolCatalog {
             case "N06": return "wol wake wake-on-lan magic packet 魔术包 唤醒 局域网唤醒 远程开机 mac cidr subnet 子网 子网掩码 网段 广播地址 子网拆分 ipv4 ipv6";
             case "D02": return "开发者 编码 时间戳 timestamp unix 时区 JWT 验签 JSON 格式化 美化 压缩 URL 解码 正则 regex 哈希 hash md5 sha256 sha512 crc32 hmac";
             case "D03": return "密码 密钥 生成器 password SecureRandom 熵 UUID v4 v7 hex token 链接净化 去追踪 utm spm vd_source 分享链接 隐私";
+            case "D05": return "ai chat llm openai api 聊天 对话 大模型 流式 sse 连通性 测试 延迟 temperature top_p max_tokens system prompt markdown ollama deepseek";
             case "M01": return "MT 管理器 双窗 双窗口 文件管理 压缩包 免解压 APK AXML 代码编辑 语法高亮 Hex 十六进制 Diff 对比 权限 chmod SFTP SMB WebDAV Termux";
             case "M02": return "MT 压缩包 ZIP 7z RAR TAR APK 虚拟浏览 免解压 提取 增删改 加密密码";
             case "M03": return "APK 提取 导出 签名 证书 V1 V2 V3 AXML AndroidManifest 应用备份";

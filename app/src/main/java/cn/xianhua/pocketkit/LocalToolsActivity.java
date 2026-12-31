@@ -12,6 +12,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.function.Supplier;
 
+import cn.xianhua.pocketkit.local.AiApiChatTool;
 import cn.xianhua.pocketkit.local.CalcTools;
 import cn.xianhua.pocketkit.local.ColorTools;
 import cn.xianhua.pocketkit.local.DevWorkbenchTool;
@@ -40,6 +41,7 @@ public class LocalToolsActivity extends BaseToolActivity {
         register(MoneyTools::new);
         register(DevWorkbenchTool::new);
         register(KeyCleanTool::new);
+        register(AiApiChatTool::new);
     }
 
     protected static void register(Supplier<LocalTool> factory) {

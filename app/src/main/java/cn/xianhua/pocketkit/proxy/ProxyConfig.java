@@ -7,10 +7,12 @@ import java.util.Base64;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.json.JSONObject;
 import org.json.JSONTokener;
@@ -59,6 +61,9 @@ public final class ProxyConfig {
 
     private static final Pattern CONFIG_MARKER =
             Pattern.compile("(?m)^\\s*[\"']?(proxies|Proxy|outbounds)[\"']?\\s*:");
+
+    private static final Pattern BANDWIDTH_PATTERN =
+            Pattern.compile("^([0-9]+(?:\\.[0-9]+)?)\\s*([a-zA-Z/]*)$");
 
     /** One parsed proxy: either a complete outbound JSON, or a rejection reason. */
     public static final class Entry {
@@ -159,10 +164,15 @@ public final class ProxyConfig {
                 if (!(field.getKey() instanceof String)) throw new Reject("出站字段名无效");
                 String key = (String) field.getKey();
                 if ("tag".equals(key)) continue;
+                // sing-box 1.14 移除了出站级 domain_strategy，外部配置的 domain_resolver 在本机运行配置中不存在
+                if ("domain_strategy".equals(key) || "domain_resolver".equals(key)) continue;
                 // XTLS-Vision 与 sing-mux 冲突会导致频繁 EOF 断流，导入时主动剥离 multiplex
                 if (visionVless && "multiplex".equals(key)) continue;
                 outbound.put(key, field.getValue());
             }
+            outbound.put("type", type);
+            outbound.put("server", server);
+            outbound.put("server_port", port);
             if ("vless".equals(type) && !outbound.containsKey("packet_encoding")) {
                 outbound.put("packet_encoding", "xudp");
             }
@@ -579,14 +589,18 @@ public final class ProxyConfig {
                 // 必须在 fakeip-dns 和 clash_mode Direct/Global 之前拦截，避免广告域名被 Fake-IP 秒回或漏拦
                 dnsRules.add(buildFilterRejectRule(filter));
             }
+            if (binaryRules) {
+                Map<String, String> paths = rules.ruleSetPaths();
+                if (paths.containsKey(ProxyRules.TAG_GEOSITE_PRIVATE)) {
+                    // 必须在 clash_mode Direct 之前路由至 local-dns，避免直连模式下内网域名发往公共 direct-dns (223.5.5.5)
+                    dnsRules.add(map("rule_set", list(ProxyRules.TAG_GEOSITE_PRIVATE), "action", "route", "server", "local-dns"));
+                }
+            }
             if (unifiedSelector) {
                 dnsRules.add(map("clash_mode", "Direct", "action", "route", "server", "direct-dns"));
             }
             if (binaryRules) {
                 Map<String, String> paths = rules.ruleSetPaths();
-                if (paths.containsKey(ProxyRules.TAG_GEOSITE_PRIVATE)) {
-                    dnsRules.add(map("rule_set", list(ProxyRules.TAG_GEOSITE_PRIVATE), "action", "route", "server", "local-dns"));
-                }
                 if (unifiedSelector) {
                     addUnifiedGlobalDnsRules(dnsRules);
                 }
@@ -925,8 +939,9 @@ public final class ProxyConfig {
                 s.password = firstNonEmpty(str(p.get("password")), str(p.get("auth")));
                 s.obfs = str(p.get("obfs"));
                 s.obfsPassword = str(p.get("obfs-password"));
-                s.upMbps = parseInt(str(p.get("up")), 0);
-                s.downMbps = parseInt(str(p.get("down")), 0);
+                s.upMbps = parseBandwidthMbps(str(p.get("up")));
+                s.downMbps = parseBandwidthMbps(str(p.get("down")));
+                s.serverPorts = parseServerPorts(firstNonEmpty(listOf(p.get("ports")), listOf(p.get("mport"))));
                 break;
             default:
                 throw new Reject("不支持的协议: " + (type.isEmpty() ? "(缺少 type)" : type));
@@ -993,12 +1008,12 @@ public final class ProxyConfig {
             }
             case "hysteria2": {
                 String auth = user.isEmpty() ? param(q, "auth") : user;
-                int colon = auth.indexOf(':');
-                s.password = colon >= 0 ? auth.substring(colon + 1) : auth;
+                s.password = auth;
                 s.obfs = param(q, "obfs");
                 s.obfsPassword = firstNonEmpty(param(q, "obfs-password"), param(q, "obfs_password"));
-                s.upMbps = parseInt(firstNonEmpty(param(q, "upmbps"), param(q, "up")), 0);
-                s.downMbps = parseInt(firstNonEmpty(param(q, "downmbps"), param(q, "down")), 0);
+                s.upMbps = parseBandwidthMbps(firstNonEmpty(param(q, "upmbps"), param(q, "up")));
+                s.downMbps = parseBandwidthMbps(firstNonEmpty(param(q, "downmbps"), param(q, "down")));
+                s.serverPorts = parseServerPorts(firstNonEmpty(param(q, "mport"), param(q, "ports")));
                 if (!param(q, "pinsha256").isEmpty() || !param(q, "pin").isEmpty()) {
                     throw new Reject("不支持证书固定 (pinSHA256)");
                 }
@@ -1063,10 +1078,15 @@ public final class ProxyConfig {
         if (!TYPES.contains(s.type)) throw new Reject("不支持的协议: " + s.type);
         if (s.server == null || s.server.isEmpty() || s.port <= 0) throw new Reject("缺少 server/port");
 
+        boolean useServerPorts = "hysteria2".equals(s.type) && s.serverPorts != null && !s.serverPorts.isEmpty();
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("type", s.type);
         out.put("server", s.server);
-        out.put("server_port", s.port);
+        if (useServerPorts) {
+            out.put("server_ports", new ArrayList<>(s.serverPorts));
+        } else {
+            out.put("server_port", s.port);
+        }
 
         switch (s.type) {
             case "vless":
@@ -1279,6 +1299,7 @@ public final class ProxyConfig {
         int maxEarlyData;
         int upMbps;
         int downMbps;
+        List<String> serverPorts;
         boolean tls;
         boolean insecure;
         boolean reality;
@@ -1429,6 +1450,105 @@ public final class ProxyConfig {
         } catch (Exception e) {
             return fallback;
         }
+    }
+
+    /**
+     * 解析带宽字符串为整数 Mbps（支持 Gbps / Mbps / Kbps / bps 与纯数字，正值不足 1 Mbps 时钳位到 1）。
+     */
+    private static int parseBandwidthMbps(String value) {
+        if (value == null) return 0;
+        String text = value.trim();
+        if (text.isEmpty()) return 0;
+        Matcher matcher = BANDWIDTH_PATTERN.matcher(text);
+        if (!matcher.matches()) return 0;
+        double amount;
+        try {
+            amount = Double.parseDouble(matcher.group(1));
+        } catch (NumberFormatException e) {
+            return 0;
+        }
+        if (!Double.isFinite(amount) || amount <= 0.0) return 0;
+        String unit = matcher.group(2).toLowerCase(Locale.ROOT);
+        double factor;
+        switch (unit) {
+            case "":
+            case "mbps":
+            case "m":
+            case "mb/s":
+            case "mbit":
+            case "mbits":
+                factor = 1.0;
+                break;
+            case "gbps":
+            case "g":
+            case "gb/s":
+            case "gbit":
+            case "gbits":
+                factor = 1000.0;
+                break;
+            case "kbps":
+            case "k":
+            case "kb/s":
+            case "kbit":
+            case "kbits":
+                factor = 0.001;
+                break;
+            case "bps":
+            case "b":
+            case "b/s":
+            case "bit":
+            case "bits":
+                factor = 0.000001;
+                break;
+            default:
+                return 0;
+        }
+        double mbps = amount * factor;
+        if (!Double.isFinite(mbps) || mbps <= 0.0) return 0;
+        if (mbps < 1.0) return 1;
+        if (mbps >= Integer.MAX_VALUE) return Integer.MAX_VALUE;
+        return (int) Math.round(mbps);
+    }
+
+    /**
+     * 解析 Hysteria2 端口跳跃规格（逗号或斜杠分隔的单端口或范围），输出 sing-box {@code start:end} 列表。
+     */
+    private static List<String> parseServerPorts(String raw) {
+        List<String> out = new ArrayList<>();
+        if (raw == null || raw.trim().isEmpty()) return out;
+        Set<String> seen = new LinkedHashSet<>();
+        for (String token : raw.split("[,/]")) {
+            String item = token.trim();
+            if (item.isEmpty()) continue;
+            int dash = item.indexOf('-');
+            int colon = item.indexOf(':');
+            if (dash >= 0 && colon >= 0) continue;
+            int sep = dash >= 0 ? dash : colon;
+            if (sep < 0) {
+                int port = parsePortStrict(item);
+                if (port > 0) seen.add(port + ":" + port);
+            } else {
+                String left = item.substring(0, sep).trim();
+                String right = item.substring(sep + 1).trim();
+                int start = parsePortStrict(left);
+                int end = parsePortStrict(right);
+                if (start > 0 && end > 0 && start <= end) {
+                    seen.add(start + ":" + end);
+                }
+            }
+        }
+        out.addAll(seen);
+        return out;
+    }
+
+    private static int parsePortStrict(String text) {
+        if (text == null || text.isEmpty() || text.length() > 5) return 0;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c < '0' || c > '9') return 0;
+        }
+        int port = Integer.parseInt(text);
+        return (port >= 1 && port <= 65535) ? port : 0;
     }
 
     private static Map<?, ?> mapOf(Object value) {

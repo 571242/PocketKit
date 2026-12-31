@@ -327,6 +327,57 @@ public class VaultSyncTest {
                 capturedQuery.get());
     }
 
+    @Test
+    public void webDavVaultSyncTransportRejectsCleartextHttpByDefaultAndAllowsExplicitOptIn() throws Exception {
+        OkHttpClient mockHttp = new OkHttpClient.Builder()
+                .addInterceptor(chain -> response(chain.request(), 201, null, new byte[0], OCTET_STREAM))
+                .build();
+
+        // Default constructors reject http:// (including mixed case) and non-HTTP(S) schemes.
+        try {
+            new WebDavVaultSyncTransport("http://lan.example.test/vault.pkv1", "user", "pass");
+            fail("Default WebDavVaultSyncTransport must reject http:// URLs");
+        } catch (IllegalArgumentException expected) {
+            assertTrue(expected.getMessage().contains("HTTPS"));
+        }
+
+        try {
+            new WebDavVaultSyncTransport(mockHttp, "HTTP://lan.example.test/vault.pkv1", "user", "pass");
+            fail("Default WebDavVaultSyncTransport(OkHttpClient, ...) must reject HTTP:// URLs");
+        } catch (IllegalArgumentException expected) {
+            assertTrue(expected.getMessage().contains("HTTPS"));
+        }
+
+        try {
+            new WebDavVaultSyncTransport(mockHttp, "ftp://lan.example.test/vault.pkv1", "user", "pass", true);
+            fail("Non-HTTP(S) schemes must be rejected even with cleartext opt-in");
+        } catch (IllegalArgumentException expected) {
+            assertTrue(expected.getMessage().contains("https://"));
+        }
+
+        // HTTPS works by default, and ensureCollection rejects http:// when cleartext is not enabled.
+        WebDavVaultSyncTransport httpsTransport = new WebDavVaultSyncTransport(
+                mockHttp, "https://dav.example.test/pocketkit/vault.pkv1", "user", "pass");
+        assertFalse(httpsTransport.isCleartextHttpAllowed());
+        httpsTransport.ensureCollection("https://dav.example.test/pocketkit/");
+        try {
+            httpsTransport.ensureCollection("http://dav.example.test/pocketkit/");
+            fail("ensureCollection must reject http:// when cleartext opt-in is false");
+        } catch (VaultException expected) {
+            assertEquals(VaultException.ErrorCode.INVALID_FORMAT, expected.getErrorCode());
+        }
+
+        // Explicit opt-in allows http:// for both fileUrl and ensureCollection.
+        WebDavVaultSyncTransport cleartextTransport = new WebDavVaultSyncTransport(
+                mockHttp, "http://192.168.1.10/pocketkit/vault.pkv1", "user", "pass", true);
+        assertTrue(cleartextTransport.isCleartextHttpAllowed());
+        cleartextTransport.ensureCollection("http://192.168.1.10/pocketkit/");
+
+        WebDavVaultSyncTransport defaultClientCleartext = new WebDavVaultSyncTransport(
+                "http://192.168.1.10/pocketkit/vault.pkv1", "user", "pass", true);
+        assertTrue(defaultClientCleartext.isCleartextHttpAllowed());
+    }
+
     private static byte[] readBody(RequestBody body) throws IOException {
         if (body == null) {
             return new byte[0];
