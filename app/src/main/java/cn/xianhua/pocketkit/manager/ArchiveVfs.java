@@ -8,10 +8,14 @@ import cn.xianhua.pocketkit.archive.ArchiveReader;
 import cn.xianhua.pocketkit.archive.LibarchiveReader;
 import java.io.*;
 import java.nio.ByteBuffer;
+import java.nio.CharBuffer;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 import net.lingala.zip4j.ZipFile;
 import net.lingala.zip4j.exception.ZipException;
 import net.lingala.zip4j.io.outputstream.ZipOutputStream;
@@ -55,6 +59,253 @@ public final class ArchiveVfs {
         boolean isCancelled();
     }
 
+    /** Libarchive 读取器工厂（默认走 Android ParcelFileDescriptor + JNI，测试可替换）。 */
+    public interface LibarchiveOpener {
+        ArchiveReader open(File archiveFile, byte[] passphrase) throws IOException;
+    }
+
+    private static final LibarchiveOpener DEFAULT_LIBARCHIVE_OPENER = (archiveFile, passphrase) -> {
+        ParcelFileDescriptor pfd = ParcelFileDescriptor.open(archiveFile, ParcelFileDescriptor.MODE_READ_ONLY);
+        return LibarchiveReader.open(pfd, null, passphrase);
+    };
+
+    private static volatile LibarchiveOpener libarchiveOpener = DEFAULT_LIBARCHIVE_OPENER;
+
+    /** 目录索引 LRU 缓存上限：最多缓存 6 个归档，且总缓存条目数不超过 200,000。 */
+    public static final int MAX_CACHED_ARCHIVES = 6;
+    public static final int MAX_CACHED_ENTRIES = 200_000;
+
+    private static final DirectoryIndexCache INDEX_CACHE =
+            new DirectoryIndexCache(MAX_CACHED_ARCHIVES, MAX_CACHED_ENTRIES);
+    private static final AtomicLong ARCHIVE_SCAN_COUNT = new AtomicLong();
+
+    /** 仅供纯 JVM 回归测试与基准测试注入自定义 ArchiveReader；传 null 恢复默认 JNI 实现。 */
+    public static void setLibarchiveOpenerForTest(LibarchiveOpener opener) {
+        libarchiveOpener = opener == null ? DEFAULT_LIBARCHIVE_OPENER : opener;
+    }
+
+    public static void clearIndexCache() {
+        INDEX_CACHE.clear();
+    }
+
+    public static void invalidateArchiveIndex(File archiveFile) {
+        if (archiveFile == null) return;
+        INDEX_CACHE.invalidatePath(canonicalKey(archiveFile));
+    }
+
+    public static int cachedArchiveCount() {
+        return INDEX_CACHE.archiveCount();
+    }
+
+    public static int cachedEntryCount() {
+        return INDEX_CACHE.entryCount();
+    }
+
+    public static boolean isArchiveCached(File archiveFile) {
+        if (archiveFile == null) return false;
+        return INDEX_CACHE.containsPath(canonicalKey(archiveFile));
+    }
+
+    public static long archiveScanCount() {
+        return ARCHIVE_SCAN_COUNT.get();
+    }
+
+    public static void resetArchiveScanCountForTest() {
+        ARCHIVE_SCAN_COUNT.set(0);
+    }
+
+    private static final class IndexKey {
+        final String canonicalPath;
+        final long lastModified;
+        final long length;
+        final boolean libarchive;
+        final String passwordFingerprint;
+
+        IndexKey(String canonicalPath, long lastModified, long length,
+                 boolean libarchive, String passwordFingerprint) {
+            this.canonicalPath = canonicalPath;
+            this.lastModified = lastModified;
+            this.length = length;
+            this.libarchive = libarchive;
+            this.passwordFingerprint = passwordFingerprint;
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            if (this == o) return true;
+            if (!(o instanceof IndexKey)) return false;
+            IndexKey other = (IndexKey) o;
+            return lastModified == other.lastModified
+                    && length == other.length
+                    && libarchive == other.libarchive
+                    && canonicalPath.equals(other.canonicalPath)
+                    && passwordFingerprint.equals(other.passwordFingerprint);
+        }
+
+        @Override
+        public int hashCode() {
+            int h = canonicalPath.hashCode();
+            h = 31 * h + Long.hashCode(lastModified);
+            h = 31 * h + Long.hashCode(length);
+            h = 31 * h + (libarchive ? 1231 : 1237);
+            h = 31 * h + passwordFingerprint.hashCode();
+            return h;
+        }
+    }
+
+    private static final class ChildMeta {
+        final String name;
+        final boolean directory;
+        final String entry;
+        final String rawArchiveEntry;
+        final long size;
+        final long compressedSize;
+        final boolean encrypted;
+        final String mime;
+        final long modified;
+        final int childCount;
+
+        ChildMeta(String name, boolean directory, String entry, String rawArchiveEntry,
+                  long size, long compressedSize, boolean encrypted, String mime,
+                  long modified, int childCount) {
+            this.name = name;
+            this.directory = directory;
+            this.entry = entry;
+            this.rawArchiveEntry = rawArchiveEntry;
+            this.size = size;
+            this.compressedSize = compressedSize;
+            this.encrypted = encrypted;
+            this.mime = mime;
+            this.modified = modified;
+            this.childCount = childCount;
+        }
+    }
+
+    private static final class ArchiveIndex {
+        final Map<String, List<ChildMeta>> dirs;
+        final int entryCount;
+        final boolean libarchive;
+
+        ArchiveIndex(Map<String, List<ChildMeta>> dirs, int entryCount, boolean libarchive) {
+            this.dirs = dirs;
+            this.entryCount = entryCount;
+            this.libarchive = libarchive;
+        }
+    }
+
+    private static final class MutableChild {
+        final String name;
+        boolean directory;
+        String entry;
+        String rawArchiveEntry;
+        long size;
+        long compressedSize;
+        boolean encrypted;
+        long modified;
+
+        MutableChild(String name) {
+            this.name = name;
+        }
+    }
+
+    private static final class CacheLookup {
+        final ArchiveIndex index;
+        final long generation;
+
+        CacheLookup(ArchiveIndex index, long generation) {
+            this.index = index;
+            this.generation = generation;
+        }
+    }
+
+    private static final class DirectoryIndexCache {
+        private final Object lock = new Object();
+        private final int maxArchives;
+        private final int maxEntries;
+        private final LinkedHashMap<IndexKey, ArchiveIndex> lru = new LinkedHashMap<>(16, 0.75f, true);
+        private int totalEntries;
+        private long generation;
+
+        DirectoryIndexCache(int maxArchives, int maxEntries) {
+            this.maxArchives = maxArchives;
+            this.maxEntries = maxEntries;
+        }
+
+        CacheLookup get(IndexKey key) {
+            synchronized (lock) {
+                return new CacheLookup(lru.get(key), generation);
+            }
+        }
+
+        void putIfUnchanged(IndexKey key, ArchiveIndex index, long expectedGeneration) {
+            synchronized (lock) {
+                if (generation != expectedGeneration) {
+                    return;
+                }
+                removePathLocked(key.canonicalPath);
+                if (index.entryCount > maxEntries) {
+                    return;
+                }
+                Iterator<Map.Entry<IndexKey, ArchiveIndex>> it = lru.entrySet().iterator();
+                while (it.hasNext()
+                        && (lru.size() >= maxArchives || totalEntries + index.entryCount > maxEntries)) {
+                    Map.Entry<IndexKey, ArchiveIndex> eldest = it.next();
+                    totalEntries -= eldest.getValue().entryCount;
+                    it.remove();
+                }
+                lru.put(key, index);
+                totalEntries += index.entryCount;
+            }
+        }
+
+        void invalidatePath(String canonicalPath) {
+            synchronized (lock) {
+                generation++;
+                removePathLocked(canonicalPath);
+            }
+        }
+
+        void clear() {
+            synchronized (lock) {
+                generation++;
+                lru.clear();
+                totalEntries = 0;
+            }
+        }
+
+        int archiveCount() {
+            synchronized (lock) {
+                return lru.size();
+            }
+        }
+
+        int entryCount() {
+            synchronized (lock) {
+                return totalEntries;
+            }
+        }
+
+        boolean containsPath(String canonicalPath) {
+            synchronized (lock) {
+                for (IndexKey k : lru.keySet()) {
+                    if (k.canonicalPath.equals(canonicalPath)) return true;
+                }
+                return false;
+            }
+        }
+
+        private void removePathLocked(String canonicalPath) {
+            Iterator<Map.Entry<IndexKey, ArchiveIndex>> it = lru.entrySet().iterator();
+            while (it.hasNext()) {
+                Map.Entry<IndexKey, ArchiveIndex> e = it.next();
+                if (e.getKey().canonicalPath.equals(canonicalPath)) {
+                    totalEntries -= e.getValue().entryCount;
+                    it.remove();
+                }
+            }
+        }
+    }
+
     private static final Set<String> ZIP_BROWSE_EXTS = new HashSet<>(Arrays.asList(
             "zip", "zipx", "apk", "apks", "xapk", "jar", "aar", "war", "ear", "xpi", "epub", "cbz"
     ));
@@ -76,6 +327,7 @@ public final class ArchiveVfs {
             char[] old = PASSWORDS.put(key, Arrays.copyOf(password, password.length));
             if (old != null) Arrays.fill(old, '\0');
         }
+        INDEX_CACHE.invalidatePath(key);
     }
 
     public static char[] rememberedPassword(File archiveFile) {
@@ -89,6 +341,43 @@ public final class ArchiveVfs {
             if (pw != null) Arrays.fill(pw, '\0');
         }
         PASSWORDS.clear();
+        clearIndexCache();
+    }
+
+    private static String passwordFingerprint(char[] pw) {
+        if (pw == null || pw.length == 0) return "";
+        ByteBuffer encoded = StandardCharsets.UTF_8.encode(CharBuffer.wrap(pw));
+        byte[] bytes = new byte[encoded.remaining()];
+        encoded.get(bytes);
+        if (encoded.hasArray()) {
+            Arrays.fill(encoded.array(), (byte) 0);
+        }
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] digest = md.digest(bytes);
+            StringBuilder hex = new StringBuilder(digest.length * 2);
+            for (byte b : digest) {
+                hex.append(Character.forDigit((b >>> 4) & 0xF, 16));
+                hex.append(Character.forDigit(b & 0xF, 16));
+            }
+            return hex.toString();
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 unavailable", e);
+        } finally {
+            Arrays.fill(bytes, (byte) 0);
+        }
+    }
+
+    private static IndexKey buildIndexKey(File archiveFile, boolean libarchive) {
+        String path = canonicalKey(archiveFile);
+        char[] pw = rememberedPassword(archiveFile);
+        String pwFingerprint;
+        try {
+            pwFingerprint = passwordFingerprint(pw);
+        } finally {
+            if (pw != null) Arrays.fill(pw, '\0');
+        }
+        return new IndexKey(path, archiveFile.lastModified(), archiveFile.length(), libarchive, pwFingerprint);
     }
 
     private static String canonicalKey(File f) {
@@ -238,91 +527,182 @@ public final class ArchiveVfs {
 
     /** 列出虚拟目录当前层级的直接子节点（同时兼容 ZIP 家族与 Libarchive 家族）。 */
     public static List<ManagerStore.Node> listVirtualDirectory(ManagerStore.Node dir) throws IOException {
-        if (dir.archiveLibarchive) {
-            return listLibarchive(dir);
+        if (dir == null || dir.archive == null) {
+            throw new IOException("无效的归档目录节点");
         }
-        return listZip(dir);
+        File archiveFile = dir.archive;
+        boolean libarchive = dir.archiveLibarchive;
+        IndexKey key = buildIndexKey(archiveFile, libarchive);
+        CacheLookup lookup = INDEX_CACHE.get(key);
+        ArchiveIndex index = lookup.index;
+        if (index == null) {
+            // 归档扫描 I/O 在缓存锁外执行，避免慢速扫描阻塞其他归档的缓存命中
+            index = libarchive ? buildLibarchiveIndex(archiveFile) : buildZipIndex(archiveFile);
+            IndexKey afterKey = buildIndexKey(archiveFile, libarchive);
+            if (key.equals(afterKey)) {
+                INDEX_CACHE.putIfUnchanged(key, index, lookup.generation);
+            }
+        }
+        return materializeNodes(dir, index);
     }
 
-    private static List<ManagerStore.Node> listZip(ManagerStore.Node dir) throws IOException {
-        Map<String, ManagerStore.Node> children = new LinkedHashMap<>();
-        Map<String, Set<String>> dirChildCounter = new HashMap<>();
+    private static List<ManagerStore.Node> materializeNodes(ManagerStore.Node dir, ArchiveIndex index) {
         String prefix = dir.entry == null ? "" : dir.entry;
+        List<ChildMeta> metas = index.dirs.get(prefix);
+        if (metas == null || metas.isEmpty()) {
+            return new ArrayList<>();
+        }
+        List<ManagerStore.Node> result = new ArrayList<>(metas.size());
+        for (ChildMeta meta : metas) {
+            ManagerStore.Node n = new ManagerStore.Node();
+            n.uri = dir.uri;
+            n.archive = dir.archive;
+            n.archiveStaged = dir.archiveStaged;
+            n.archiveWritable = !index.libarchive && dir.archiveWritable;
+            n.archiveLibarchive = index.libarchive;
+            n.parent = dir;
+            n.name = meta.name;
+            n.directory = meta.directory;
+            n.entry = meta.entry;
+            n.rawArchiveEntry = meta.rawArchiveEntry;
+            n.size = meta.size;
+            n.compressedSize = meta.compressedSize;
+            n.encrypted = meta.encrypted;
+            n.mime = meta.mime;
+            n.modified = meta.modified;
+            n.childCount = meta.childCount;
+            result.add(n);
+        }
+        return result;
+    }
+
+    private static void addEntryToTree(
+            Map<String, LinkedHashMap<String, MutableChild>> tree,
+            String norm,
+            String rawName,
+            boolean entryIsDirectory,
+            long uncompressedSize,
+            long compressedSize,
+            boolean encrypted,
+            long modified) {
+        boolean endsWithSlash = norm.endsWith("/");
+        String stripped = endsWithSlash ? norm.substring(0, norm.length() - 1) : norm;
+        if (stripped.isEmpty()) return;
+        int segStart = 0;
+        int len = stripped.length();
+        while (segStart < len) {
+            int slash = stripped.indexOf('/', segStart);
+            boolean isLast = slash < 0;
+            int segEnd = isLast ? len : slash;
+            String childName = stripped.substring(segStart, segEnd);
+            if (childName.isEmpty()) break;
+            String prefix = segStart == 0 ? "" : stripped.substring(0, segStart);
+            boolean folder = !isLast || endsWithSlash || entryIsDirectory;
+            LinkedHashMap<String, MutableChild> children = tree.computeIfAbsent(prefix, k -> new LinkedHashMap<>());
+            MutableChild existing = children.get(childName);
+            if (existing == null) {
+                MutableChild mc = new MutableChild(childName);
+                mc.directory = folder;
+                mc.entry = prefix + childName + (folder ? "/" : "");
+                mc.rawArchiveEntry = folder ? mc.entry : rawName;
+                mc.size = folder ? -1 : uncompressedSize;
+                mc.compressedSize = folder ? -1 : compressedSize;
+                mc.encrypted = encrypted;
+                mc.modified = modified;
+                children.put(childName, mc);
+            } else if (folder && !existing.directory) {
+                existing.directory = true;
+                existing.entry = prefix + childName + "/";
+                existing.rawArchiveEntry = existing.entry;
+                existing.size = -1;
+                existing.compressedSize = -1;
+            }
+            if (isLast) break;
+            segStart = slash + 1;
+        }
+    }
+
+    private static ArchiveIndex freezeIndex(
+            Map<String, LinkedHashMap<String, MutableChild>> tree, boolean libarchive) {
+        Map<String, List<ChildMeta>> frozen = new HashMap<>(Math.max(16, tree.size() * 2));
+        int totalMeta = 0;
+        for (Map.Entry<String, LinkedHashMap<String, MutableChild>> e : tree.entrySet()) {
+            LinkedHashMap<String, MutableChild> children = e.getValue();
+            List<ChildMeta> list = new ArrayList<>(children.size());
+            for (MutableChild mc : children.values()) {
+                int childCount = -1;
+                if (mc.directory) {
+                    LinkedHashMap<String, MutableChild> sub = tree.get(mc.entry);
+                    if (sub != null && !sub.isEmpty()) {
+                        childCount = sub.size();
+                    }
+                }
+                list.add(new ChildMeta(
+                        mc.name,
+                        mc.directory,
+                        mc.entry,
+                        mc.rawArchiveEntry,
+                        mc.size,
+                        mc.compressedSize,
+                        mc.encrypted,
+                        ManagerStore.mime(mc.name),
+                        mc.modified,
+                        childCount));
+            }
+            totalMeta += list.size();
+            frozen.put(e.getKey(), Collections.unmodifiableList(list));
+        }
+        return new ArchiveIndex(Collections.unmodifiableMap(frozen), totalMeta, libarchive);
+    }
+
+    private static ArchiveIndex buildZipIndex(File archiveFile) throws IOException {
+        ARCHIVE_SCAN_COUNT.incrementAndGet();
+        Map<String, LinkedHashMap<String, MutableChild>> tree = new HashMap<>();
         int count = 0;
-        try (ZipFile zip = openZip(dir.archive)) {
+        try (ZipFile zip = openZip(archiveFile)) {
             List<FileHeader> headers = zip.getFileHeaders();
             for (FileHeader header : headers) {
                 if (++count > 150000) throw new IOException("压缩包条目超过 150000 条安全上限");
                 String rawName = header.getFileName();
                 String norm = normalizeEntryPath(rawName);
                 if (norm == null) continue;
-                if (!norm.startsWith(prefix) || norm.equals(prefix)) continue;
-                String rest = norm.substring(prefix.length());
-                int slash = rest.indexOf('/');
-                String childName = slash < 0 ? rest : rest.substring(0, slash);
-                if (childName.isEmpty()) continue;
-                boolean folder = slash >= 0 || header.isDirectory();
-                if (slash >= 0 && slash + 1 < rest.length()) {
-                    String subRest = rest.substring(slash + 1);
-                    int nextSlash = subRest.indexOf('/');
-                    String grandChild = nextSlash < 0 ? subRest : subRest.substring(0, nextSlash);
-                    if (!grandChild.isEmpty()) {
-                        dirChildCounter.computeIfAbsent(childName, k -> new HashSet<>()).add(grandChild);
-                    }
-                }
-                ManagerStore.Node existing = children.get(childName);
-                if (existing == null) {
-                    ManagerStore.Node n = new ManagerStore.Node();
-                    n.uri = dir.uri;
-                    n.archive = dir.archive;
-                    n.archiveStaged = dir.archiveStaged;
-                    n.archiveWritable = dir.archiveWritable;
-                    n.archiveLibarchive = false;
-                    n.parent = dir;
-                    n.name = childName;
-                    n.directory = folder;
-                    n.entry = prefix + childName + (folder ? "/" : "");
-                    // 保留原始精确 header 名用于单文件精确读取
-                    n.rawArchiveEntry = folder ? n.entry : rawName;
-                    n.size = folder ? -1 : header.getUncompressedSize();
-                    n.compressedSize = folder ? -1 : header.getCompressedSize();
-                    n.encrypted = header.isEncrypted();
-                    n.mime = ManagerStore.mime(childName);
-                    n.modified = header.getLastModifiedTimeEpoch();
-                    children.put(childName, n);
-                } else if (folder && !existing.directory) {
-                    existing.directory = true;
-                    existing.entry = prefix + childName + "/";
-                    existing.size = -1;
-                }
+                addEntryToTree(
+                        tree,
+                        norm,
+                        rawName,
+                        header.isDirectory(),
+                        header.getUncompressedSize(),
+                        header.getCompressedSize(),
+                        header.isEncrypted(),
+                        header.getLastModifiedTimeEpoch());
             }
         } catch (PasswordRequiredException e) {
             throw e;
         } catch (ZipException e) {
             if (isPasswordError(e)) {
-                char[] pw = rememberedPassword(dir.archive);
-                throw new PasswordRequiredException(dir.archive, pw != null && pw.length > 0);
+                char[] pw = rememberedPassword(archiveFile);
+                throw new PasswordRequiredException(archiveFile, pw != null && pw.length > 0);
             }
             throw new IOException("读取压缩包目录失败：" + e.getMessage(), e);
         }
-        for (Map.Entry<String, Set<String>> e : dirChildCounter.entrySet()) {
-            ManagerStore.Node folderNode = children.get(e.getKey());
-            if (folderNode != null && folderNode.directory) {
-                folderNode.childCount = e.getValue().size();
-            }
-        }
-        return new ArrayList<>(children.values());
+        return freezeIndex(tree, false);
     }
 
-    private static List<ManagerStore.Node> listLibarchive(ManagerStore.Node dir) throws IOException {
-        Map<String, ManagerStore.Node> children = new LinkedHashMap<>();
-        Map<String, Set<String>> dirChildCounter = new HashMap<>();
-        String prefix = dir.entry == null ? "" : dir.entry;
-        char[] pw = rememberedPassword(dir.archive);
-        byte[] pwBytes = pw == null ? null : new String(pw).getBytes(StandardCharsets.UTF_8);
-        ParcelFileDescriptor pfd = ParcelFileDescriptor.open(dir.archive, ParcelFileDescriptor.MODE_READ_ONLY);
+    private static ArchiveIndex buildLibarchiveIndex(File archiveFile) throws IOException {
+        ARCHIVE_SCAN_COUNT.incrementAndGet();
+        Map<String, LinkedHashMap<String, MutableChild>> tree = new HashMap<>();
+        char[] pw = rememberedPassword(archiveFile);
+        byte[] pwBytes = null;
+        if (pw != null) {
+            try {
+                pwBytes = new String(pw).getBytes(StandardCharsets.UTF_8);
+            } finally {
+                Arrays.fill(pw, '\0');
+            }
+        }
         int count = 0;
-        LibarchiveReader reader = LibarchiveReader.open(pfd, null, pwBytes);
+        ArchiveReader reader = libarchiveOpener.open(archiveFile, pwBytes);
+        if (pwBytes != null) Arrays.fill(pwBytes, (byte) 0);
         try {
             ArchiveReader.Entry entry;
             while ((entry = reader.next()) != null) {
@@ -331,53 +711,20 @@ public final class ArchiveVfs {
                 String norm = normalizeEntryPath(rawName);
                 reader.skipEntryData();
                 if (norm == null || entry.isSymlink() || entry.isHardlink()) continue;
-                if (!norm.startsWith(prefix) || norm.equals(prefix)) continue;
-                String rest = norm.substring(prefix.length());
-                int slash = rest.indexOf('/');
-                String childName = slash < 0 ? rest : rest.substring(0, slash);
-                if (childName.isEmpty()) continue;
-                boolean folder = slash >= 0 || entry.isDirectory();
-                if (slash >= 0 && slash + 1 < rest.length()) {
-                    String subRest = rest.substring(slash + 1);
-                    int nextSlash = subRest.indexOf('/');
-                    String grandChild = nextSlash < 0 ? subRest : subRest.substring(0, nextSlash);
-                    if (!grandChild.isEmpty()) {
-                        dirChildCounter.computeIfAbsent(childName, k -> new HashSet<>()).add(grandChild);
-                    }
-                }
-                ManagerStore.Node existing = children.get(childName);
-                if (existing == null) {
-                    ManagerStore.Node n = new ManagerStore.Node();
-                    n.uri = dir.uri;
-                    n.archive = dir.archive;
-                    n.archiveStaged = dir.archiveStaged;
-                    n.archiveWritable = false;
-                    n.archiveLibarchive = true;
-                    n.parent = dir;
-                    n.name = childName;
-                    n.directory = folder;
-                    n.entry = prefix + childName + (folder ? "/" : "");
-                    n.rawArchiveEntry = folder ? n.entry : rawName;
-                    n.size = folder ? -1 : entry.size();
-                    n.encrypted = entry.isEncrypted();
-                    n.mime = ManagerStore.mime(childName);
-                    children.put(childName, n);
-                } else if (folder && !existing.directory) {
-                    existing.directory = true;
-                    existing.entry = prefix + childName + "/";
-                    existing.size = -1;
-                }
+                addEntryToTree(
+                        tree,
+                        norm,
+                        rawName,
+                        entry.isDirectory(),
+                        entry.size(),
+                        -1L,
+                        entry.isEncrypted(),
+                        0L);
             }
         } finally {
             reader.close();
         }
-        for (Map.Entry<String, Set<String>> e : dirChildCounter.entrySet()) {
-            ManagerStore.Node folderNode = children.get(e.getKey());
-            if (folderNode != null && folderNode.directory) {
-                folderNode.childCount = e.getValue().size();
-            }
-        }
-        return new ArrayList<>(children.values());
+        return freezeIndex(tree, true);
     }
 
     /** 打开压缩包内单个文件条目的有界只读输入流（支持加密 ZIP 与 Libarchive）。 */
@@ -581,6 +928,8 @@ public final class ArchiveVfs {
             return toRemove.size();
         } catch (ZipException e) {
             throw new IOException("从 ZIP 删除条目失败：" + e.getMessage(), e);
+        } finally {
+            invalidateArchiveIndex(zipFile);
         }
     }
 
@@ -618,6 +967,8 @@ public final class ArchiveVfs {
             }
         } catch (ZipException e) {
             throw new IOException("重命名 ZIP 条目失败：" + e.getMessage(), e);
+        } finally {
+            invalidateArchiveIndex(node.archive);
         }
     }
 
@@ -637,6 +988,8 @@ public final class ArchiveVfs {
             zip.addStream(new ByteArrayInputStream(new byte[0]), params);
         } catch (ZipException e) {
             throw new IOException("在 ZIP 内新建条目失败：" + e.getMessage(), e);
+        } finally {
+            invalidateArchiveIndex(zipDir.archive);
         }
     }
 
@@ -650,6 +1003,8 @@ public final class ArchiveVfs {
             zip.addStream(new ByteArrayInputStream(updatedBytes), params);
         } catch (ZipException e) {
             throw new IOException("写回 ZIP 条目失败：" + e.getMessage(), e);
+        } finally {
+            invalidateArchiveIndex(zipFile);
         }
     }
 
@@ -694,6 +1049,8 @@ public final class ArchiveVfs {
             }
         } catch (ZipException e) {
             throw new IOException("添加条目到 ZIP 失败：" + e.getMessage(), e);
+        } finally {
+            invalidateArchiveIndex(targetZipDir.archive);
         }
         return addedCount[0];
     }
