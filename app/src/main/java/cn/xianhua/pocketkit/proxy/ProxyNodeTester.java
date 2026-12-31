@@ -93,6 +93,7 @@ public final class ProxyNodeTester {
     private final AtomicBoolean released = new AtomicBoolean(false);
     private final AtomicBoolean countedInGlobal = new AtomicBoolean(false);
     private final AtomicReference<PocketVpnService.ProbeSession> activeTempSession = new AtomicReference<>();
+    private final AtomicReference<AtomicBoolean> activeTempProbeCancel = new AtomicReference<>();
     private final Set<HttpURLConnection> openHttpConns = ConcurrentHashMap.newKeySet();
     private final Set<Socket> openSockets = ConcurrentHashMap.newKeySet();
     private volatile ExecutorService activePool;
@@ -151,6 +152,10 @@ public final class ProxyNodeTester {
         activeTempSession.set(session);
     }
 
+    void trackActiveTempProbeCancelForTest(AtomicBoolean token) {
+        activeTempProbeCancel.set(token);
+    }
+
     private void submitTempProbeCleanup(PocketVpnService.ProbeSession session) {
         if (session == null) return;
         try {
@@ -185,6 +190,10 @@ public final class ProxyNodeTester {
         runGeneration.incrementAndGet();
         active.set(false);
         releaseGlobalCount();
+        AtomicBoolean cancelToken = activeTempProbeCancel.getAndSet(null);
+        if (cancelToken != null) {
+            cancelToken.set(true);
+        }
         for (HttpURLConnection conn : openHttpConns) {
             try { conn.disconnect(); } catch (Throwable ignored) { }
         }
@@ -288,10 +297,22 @@ public final class ProxyNodeTester {
                         outbounds.put(tag, n.outboundJson);
                         keyToTag.put(n.uniqueKey(), tag);
                     }
-                    probeSession = PocketVpnService.startTempProbeSession(appContext, outbounds, keyToTag);
-                    ownsTempSession = (probeSession != null);
-                    if (ownsTempSession) {
-                        activeTempSession.set(probeSession);
+                    AtomicBoolean probeCancel = new AtomicBoolean(false);
+                    activeTempProbeCancel.set(probeCancel);
+                    if (gen != runGeneration.get()) {
+                        probeCancel.set(true);
+                        activeTempProbeCancel.compareAndSet(probeCancel, null);
+                    } else {
+                        try {
+                            probeSession = PocketVpnService.startTempProbeSession(
+                                    appContext, outbounds, keyToTag, probeCancel);
+                        } finally {
+                            activeTempProbeCancel.compareAndSet(probeCancel, null);
+                        }
+                        ownsTempSession = (probeSession != null);
+                        if (ownsTempSession) {
+                            activeTempSession.set(probeSession);
+                        }
                     }
                 }
                 if (probeSession != null) {

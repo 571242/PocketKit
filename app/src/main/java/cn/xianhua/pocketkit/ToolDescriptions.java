@@ -36,6 +36,7 @@ public final class ToolDescriptions {
         COPY.put("N06", "Wake-on-LAN 局域网唤醒、设备档案与 IPv4/IPv6 CIDR 子网计算拆分");
         COPY.put("D02", "编码转换、JWT/JSON/正则/哈希、密钥与链接净化、进制/Base64/摩斯");
         COPY.put("D03", "加密随机口令与信息熵评估、UUID v7 生成、分享链接去追踪净化");
+        COPY.put("D05", "OpenAI 兼容 API 连通性延迟测试、参数预设与多轮流式对话");
         COPY.put("S01", "离线主密码加密存储登录密码、安全笔记与 TOTP 动态口令，支持分类搜索与加密备份");
         COPY.put("S02", "离线 TOTP 6/8 位动态口令与 30 秒倒计时环，扫码或粘贴链接快速绑定并自动清空剪贴板");
         COPY.put("104", "查询词语的近义词和反义词");

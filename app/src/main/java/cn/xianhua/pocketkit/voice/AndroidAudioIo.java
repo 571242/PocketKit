@@ -256,6 +256,8 @@ public final class AndroidAudioIo {
         MediaCodec encoder = null;
         MediaMuxer muxer = null;
         boolean muxerStarted = false;
+        boolean muxerStopped = false;
+        boolean muxerReleased = false;
         boolean succeeded = false;
         try {
             MediaFormat format = MediaFormat.createAudioFormat(WavFormat.AacConfig.MIME_AAC, cfg.sampleRate, cfg.channels);
@@ -343,6 +345,13 @@ public final class AndroidAudioIo {
                 idle = progressed ? 0 : idle + 1;
                 if (idle > 800) throw new IllegalStateException("AAC 编码器长时间无响应");
             }
+            if (!muxerStarted) {
+                throw new IllegalStateException("AAC 编码器未产出有效输出");
+            }
+            muxerStopped = true;
+            muxer.stop();
+            muxerReleased = true;
+            muxer.release();
             succeeded = true;
             return destination.length();
         } finally {
@@ -351,10 +360,12 @@ public final class AndroidAudioIo {
                 encoder.release();
             }
             if (muxer != null) {
-                if (muxerStarted) {
+                if (muxerStarted && !muxerStopped) {
                     try { muxer.stop(); } catch (RuntimeException ignored) {}
                 }
-                try { muxer.release(); } catch (RuntimeException ignored) {}
+                if (!muxerReleased) {
+                    try { muxer.release(); } catch (RuntimeException ignored) {}
+                }
             }
             if (!succeeded) destination.delete();
         }
