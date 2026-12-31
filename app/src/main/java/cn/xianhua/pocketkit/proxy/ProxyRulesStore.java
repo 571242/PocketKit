@@ -152,6 +152,9 @@ public final class ProxyRulesStore {
         }
     }
 
+    /** 串行化 .srs 文件晋升、SharedPreferences 落盘提交、回滚与清理的进程内互斥锁（不可在持锁期间执行网络 I/O 或内核校验）。 */
+    private static final Object STORE_LOCK = new Object();
+
     /** 缓存进程内已通过或未通过 SHA-256 + 结构校验的 .srs 文件指纹（path -> sig/valid），避免重复重解析。 */
     private static final ConcurrentHashMap<String, CachedVerification> VERIFIED_SRS_CACHE =
             new ConcurrentHashMap<>();
@@ -206,17 +209,29 @@ public final class ProxyRulesStore {
     }
 
     private final Context context;
+    private final File filesDirOverride;
+    private final SharedPreferences prefsOverride;
 
     public ProxyRulesStore(Context context) {
         this.context = context.getApplicationContext();
+        this.filesDirOverride = null;
+        this.prefsOverride = null;
+    }
+
+    /** 仅限同包纯 Java 单元测试注入临时目录与内存偏好，避免依赖 Android Context 桩。 */
+    ProxyRulesStore(File filesDir, SharedPreferences prefs) {
+        this.context = null;
+        this.filesDirOverride = filesDir;
+        this.prefsOverride = prefs;
     }
 
     private SharedPreferences prefs() {
-        return context.getSharedPreferences(PREF, Context.MODE_PRIVATE);
+        return prefsOverride != null ? prefsOverride : context.getSharedPreferences(PREF, Context.MODE_PRIVATE);
     }
 
     private File rulesRootDir() {
-        return new File(context.getFilesDir(), "rules");
+        File base = filesDirOverride != null ? filesDirOverride : context.getFilesDir();
+        return new File(base, "rules");
     }
 
     private File srsStoreDir() {
@@ -362,25 +377,30 @@ public final class ProxyRulesStore {
      * 清除云端 V2 指针与最近失败记录，立即恢复为随包内置 Mihomo Geo (.srs) 核心包。
      */
     public boolean resetToBuiltIn() {
-        Map<String, String> previousMap = readV2TagMap();
-        SharedPreferences state = prefs();
-        boolean saved = state.edit()
-                .remove(KEY_V2_VERSION)
-                .remove(KEY_V2_FILES)
-                .remove(KEY_V2_UPDATED_AT)
-                .remove(KEY_V2_ENTRIES)
-                .remove(KEY_V2_SOURCE)
-                .remove(KEY_V2_PACKAGES)
-                .remove(KEY_V2_COMMIT)
-                .remove(KEY_UPSTREAM)
-                .remove(KEY_SHA)
-                .remove(KEY_UPDATED_AT)
-                .remove(KEY_ENTRIES)
-                .putString(KEY_ERROR, "")
-                .commit();
+        boolean saved;
+        synchronized (STORE_LOCK) {
+            Map<String, String> previousMap = readV2TagMap();
+            SharedPreferences state = prefs();
+            saved = state.edit()
+                    .remove(KEY_V2_VERSION)
+                    .remove(KEY_V2_FILES)
+                    .remove(KEY_V2_UPDATED_AT)
+                    .remove(KEY_V2_ENTRIES)
+                    .remove(KEY_V2_SOURCE)
+                    .remove(KEY_V2_PACKAGES)
+                    .remove(KEY_V2_COMMIT)
+                    .remove(KEY_UPSTREAM)
+                    .remove(KEY_SHA)
+                    .remove(KEY_UPDATED_AT)
+                    .remove(KEY_ENTRIES)
+                    .putString(KEY_ERROR, "")
+                    .commit();
+            if (saved) {
+                pruneSrsArtifacts(Collections.emptyMap(), previousMap);
+                cleanLegacyJsonArtifacts();
+            }
+        }
         if (saved) {
-            pruneSrsArtifacts(Collections.emptyMap(), previousMap);
-            cleanLegacyJsonArtifacts();
             synchronized (ProxyRulesStore.class) {
                 BUILT_IN = null;
             }
@@ -594,6 +614,9 @@ public final class ProxyRulesStore {
     }
 
     private byte[] readAssetBytes(String assetPath) throws IOException {
+        if (context == null) {
+            throw new IOException("测试模式无随包资产");
+        }
         try (InputStream in = context.getAssets().open(assetPath)) {
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             byte[] buffer = new byte[16384];
@@ -1191,7 +1214,7 @@ public final class ProxyRulesStore {
     }
 
     private HttpURLConnection openConnection(URL url, boolean physicalFirst) throws IOException {
-        if (physicalFirst) {
+        if (physicalFirst && context != null) {
             ConnectivityManager manager = context.getSystemService(ConnectivityManager.class);
             if (manager != null) {
                 Network active = manager.getActiveNetwork();
@@ -1331,92 +1354,99 @@ public final class ProxyRulesStore {
                 return false;
             }
 
-            List<File> newlyPromoted = new ArrayList<>();
-            Map<String, File> promotedFiles = new LinkedHashMap<>();
-            for (Map.Entry<String, String> entry : pending.tagToSha256.entrySet()) {
-                String tag = entry.getKey();
-                String sha = entry.getValue();
-                File staged = pending.files.get(tag);
-                File dest = srsArtifact(sha);
-                if (staged == null || !ProxyRules.isSha256Hex(sha)) {
-                    cleanupPromotedFiles(newlyPromoted);
-                    return false;
-                }
-                if (!staged.equals(dest)) {
-                    boolean existedBefore = dest.exists();
-                    long stagedLen = staged.length();
-                    if (!isVerifiedSrsFast(dest, sha) || dest.length() != stagedLen) {
-                        if (!promoteStagedFile(staged, dest) || !dest.isFile() || dest.length() != stagedLen) {
-                            if (!existedBefore) {
-                                dest.delete();
-                                VERIFIED_SRS_CACHE.remove(dest.getPath());
-                            }
+            synchronized (STORE_LOCK) {
+                List<File> newlyPromoted = new ArrayList<>();
+                Map<String, File> promotedFiles = new LinkedHashMap<>();
+                for (Map.Entry<String, String> entry : pending.tagToSha256.entrySet()) {
+                    String tag = entry.getKey();
+                    String sha = entry.getValue();
+                    File staged = pending.files.get(tag);
+                    File dest = srsArtifact(sha);
+                    if (staged == null || !ProxyRules.isSha256Hex(sha)) {
+                        cleanupPromotedFiles(newlyPromoted);
+                        return false;
+                    }
+                    if (staged.equals(dest)) {
+                        if (!isVerifiedSrsFast(dest, sha)) {
                             cleanupPromotedFiles(newlyPromoted);
                             return false;
                         }
-                        VERIFIED_SRS_CACHE.remove(staged.getPath());
-                        if (!existedBefore) {
-                            newlyPromoted.add(dest);
+                    } else {
+                        boolean existedBefore = dest.exists();
+                        long stagedLen = staged.length();
+                        if (!isVerifiedSrsFast(dest, sha) || dest.length() != stagedLen) {
+                            if (!promoteStagedFile(staged, dest) || !dest.isFile() || dest.length() != stagedLen) {
+                                if (!existedBefore) {
+                                    dest.delete();
+                                    VERIFIED_SRS_CACHE.remove(dest.getPath());
+                                }
+                                cleanupPromotedFiles(newlyPromoted);
+                                return false;
+                            }
+                            VERIFIED_SRS_CACHE.remove(staged.getPath());
+                            if (!existedBefore) {
+                                newlyPromoted.add(dest);
+                            }
                         }
                     }
+                    promotedFiles.put(tag, dest);
                 }
-                promotedFiles.put(tag, dest);
-            }
 
-            SharedPreferences state = prefs();
-            String prevVersion = state.getString(KEY_V2_VERSION, null);
-            String prevFilesJson = state.getString(KEY_V2_FILES, null);
-            long prevTime = state.getLong(KEY_V2_UPDATED_AT, Long.MIN_VALUE);
-            int prevEntries = state.getInt(KEY_V2_ENTRIES, Integer.MIN_VALUE);
-            String prevSource = state.getString(KEY_V2_SOURCE, null);
-            int prevPackages = state.getInt(KEY_V2_PACKAGES, Integer.MIN_VALUE);
-            String prevCommit = state.getString(KEY_V2_COMMIT, null);
-            String prevUpstream = state.getString(KEY_UPSTREAM, null);
-            String prevSha = state.getString(KEY_SHA, null);
-            long prevLegacyTime = state.getLong(KEY_UPDATED_AT, Long.MIN_VALUE);
-            int prevLegacyEntries = state.getInt(KEY_ENTRIES, Integer.MIN_VALUE);
-            String prevError = state.getString(KEY_ERROR, null);
-            Map<String, String> previousMap = readV2TagMap();
+                SharedPreferences state = prefs();
+                String prevVersion = state.getString(KEY_V2_VERSION, null);
+                String prevFilesJson = state.getString(KEY_V2_FILES, null);
+                long prevTime = state.getLong(KEY_V2_UPDATED_AT, Long.MIN_VALUE);
+                int prevEntries = state.getInt(KEY_V2_ENTRIES, Integer.MIN_VALUE);
+                String prevSource = state.getString(KEY_V2_SOURCE, null);
+                int prevPackages = state.getInt(KEY_V2_PACKAGES, Integer.MIN_VALUE);
+                String prevCommit = state.getString(KEY_V2_COMMIT, null);
+                String prevUpstream = state.getString(KEY_UPSTREAM, null);
+                String prevSha = state.getString(KEY_SHA, null);
+                long prevLegacyTime = state.getLong(KEY_UPDATED_AT, Long.MIN_VALUE);
+                int prevLegacyEntries = state.getInt(KEY_ENTRIES, Integer.MIN_VALUE);
+                String prevError = state.getString(KEY_ERROR, null);
+                Map<String, String> previousMap = readV2TagMap();
 
-            String filesJson = new JSONObject(pending.tagToSha256).toString();
-            boolean saved = state.edit()
-                    .putString(KEY_V2_VERSION, pending.version)
-                    .putString(KEY_V2_FILES, filesJson)
-                    .putLong(KEY_V2_UPDATED_AT, System.currentTimeMillis())
-                    .putInt(KEY_V2_ENTRIES, pending.totalEntries)
-                    .putString(KEY_V2_SOURCE, pending.sourceSummary)
-                    .putInt(KEY_V2_PACKAGES, pending.files.size())
-                    .putString(KEY_V2_COMMIT, pending.sourceCommit == null ? "" : pending.sourceCommit)
-                    .remove(KEY_UPSTREAM)
-                    .remove(KEY_SHA)
-                    .remove(KEY_UPDATED_AT)
-                    .remove(KEY_ENTRIES)
-                    .putString(KEY_ERROR, "")
-                    .commit();
-            if (!saved) {
-                SharedPreferences.Editor rollback = state.edit();
-                restoreString(rollback, KEY_V2_VERSION, prevVersion);
-                restoreString(rollback, KEY_V2_FILES, prevFilesJson);
-                restoreLong(rollback, KEY_V2_UPDATED_AT, prevTime);
-                restoreInt(rollback, KEY_V2_ENTRIES, prevEntries);
-                restoreString(rollback, KEY_V2_SOURCE, prevSource);
-                restoreInt(rollback, KEY_V2_PACKAGES, prevPackages);
-                restoreString(rollback, KEY_V2_COMMIT, prevCommit);
-                restoreString(rollback, KEY_UPSTREAM, prevUpstream);
-                restoreString(rollback, KEY_SHA, prevSha);
-                restoreLong(rollback, KEY_UPDATED_AT, prevLegacyTime);
-                restoreInt(rollback, KEY_ENTRIES, prevLegacyEntries);
-                restoreString(rollback, KEY_ERROR, prevError);
-                rollback.commit();
-                cleanupPromotedFiles(newlyPromoted);
-                return false;
+                String filesJson = new JSONObject(pending.tagToSha256).toString();
+                boolean saved = state.edit()
+                        .putString(KEY_V2_VERSION, pending.version)
+                        .putString(KEY_V2_FILES, filesJson)
+                        .putLong(KEY_V2_UPDATED_AT, System.currentTimeMillis())
+                        .putInt(KEY_V2_ENTRIES, pending.totalEntries)
+                        .putString(KEY_V2_SOURCE, pending.sourceSummary)
+                        .putInt(KEY_V2_PACKAGES, pending.files.size())
+                        .putString(KEY_V2_COMMIT, pending.sourceCommit == null ? "" : pending.sourceCommit)
+                        .remove(KEY_UPSTREAM)
+                        .remove(KEY_SHA)
+                        .remove(KEY_UPDATED_AT)
+                        .remove(KEY_ENTRIES)
+                        .putString(KEY_ERROR, "")
+                        .commit();
+                if (!saved) {
+                    SharedPreferences.Editor rollback = state.edit();
+                    restoreString(rollback, KEY_V2_VERSION, prevVersion);
+                    restoreString(rollback, KEY_V2_FILES, prevFilesJson);
+                    restoreLong(rollback, KEY_V2_UPDATED_AT, prevTime);
+                    restoreInt(rollback, KEY_V2_ENTRIES, prevEntries);
+                    restoreString(rollback, KEY_V2_SOURCE, prevSource);
+                    restoreInt(rollback, KEY_V2_PACKAGES, prevPackages);
+                    restoreString(rollback, KEY_V2_COMMIT, prevCommit);
+                    restoreString(rollback, KEY_UPSTREAM, prevUpstream);
+                    restoreString(rollback, KEY_SHA, prevSha);
+                    restoreLong(rollback, KEY_UPDATED_AT, prevLegacyTime);
+                    restoreInt(rollback, KEY_ENTRIES, prevLegacyEntries);
+                    restoreString(rollback, KEY_ERROR, prevError);
+                    rollback.commit();
+                    cleanupPromotedFiles(newlyPromoted);
+                    return false;
+                }
+                for (Map.Entry<String, File> entry : promotedFiles.entrySet()) {
+                    markVerifiedSrs(entry.getValue(), pending.tagToSha256.get(entry.getKey()));
+                }
+                pruneSrsArtifacts(pending.tagToSha256, previousMap);
+                cleanLegacyJsonArtifacts();
+                return true;
             }
-            for (Map.Entry<String, File> entry : promotedFiles.entrySet()) {
-                markVerifiedSrs(entry.getValue(), pending.tagToSha256.get(entry.getKey()));
-            }
-            pruneSrsArtifacts(pending.tagToSha256, previousMap);
-            cleanLegacyJsonArtifacts();
-            return true;
         } finally {
             discardSrsBundle(pending);
         }
@@ -1478,6 +1508,20 @@ public final class ProxyRulesStore {
         }
     }
 
+    /**
+     * 仅删除不再被当前核心 V2 规则或增强广告规则引用的旧增强规则 {@code .srs} 文件，
+     * 避免影响上一代核心回滚（LKG）{@code .srs} 文件。调用方须持有 {@link #STORE_LOCK}。
+     */
+    private void deleteUnreferencedAdsArtifactLocked(String prevSha) {
+        if (!ProxyRules.isSha256Hex(prevSha)) return;
+        String activeAdsSha = prefs().getString(KEY_DNS_ADS_SHA, "");
+        if (prevSha.equals(activeAdsSha)) return;
+        if (readV2TagMap().containsValue(prevSha)) return;
+        File prevFile = srsArtifact(prevSha);
+        prevFile.delete();
+        VERIFIED_SRS_CACHE.remove(prevFile.getPath());
+    }
+
     // ---------------------------------------------------------------- 本地 DNS 过滤与防追踪
 
     public boolean isDnsFilterEnabled() {
@@ -1531,17 +1575,22 @@ public final class ProxyRulesStore {
     public int downloadAdsRuleSet(CandidateValidator validator) throws IOException {
         String commit = resolveLatestMetaSingCommit();
         ValidatedSrsPayload payload = fetchSrsFromMirrors(ADS_SRS_SPEC, commit);
-        if (payload.data.length > MAX_ADS_SRS_BYTES) {
+        return commitAdsRuleSetPayload(payload.data, payload.sha256, payload.entryCount, validator);
+    }
+
+    /** 暂存、校验并在 {@link #STORE_LOCK} 下原子晋升广告/追踪 {@code .srs} 增强包（包内可见供并发单测直接调用）。 */
+    int commitAdsRuleSetPayload(byte[] data, String sha, int entryCount, CandidateValidator validator)
+            throws IOException {
+        if (data == null || data.length > MAX_ADS_SRS_BYTES) {
             throw new IOException("增强规则包体积超过 4 MiB 上限，已跳过");
         }
-        if (payload.entryCount < ADS_SRS_SPEC.minEntries) {
+        if (entryCount < ADS_SRS_SPEC.minEntries) {
             throw new IOException("增强规则包条目异常");
         }
-        String sha = payload.sha256;
         File stagingDir = createStagingDir();
         try {
             File staged = new File(stagingDir, sha + ".srs");
-            if (!ProxyRules.writeAtomic(staged, payload.data)) {
+            if (!ProxyRules.writeAtomic(staged, data)) {
                 throw new IOException("增强规则暂存文件写入失败");
             }
             markVerifiedSrs(staged, sha);
@@ -1555,64 +1604,69 @@ public final class ProxyRulesStore {
                     throw new IOException("增强规则包未通过内核校验，已保留原配置");
                 }
             }
-            File target = srsArtifact(sha);
-            boolean existedBefore = target.exists();
-            boolean promotedNew = false;
-            if (!isVerifiedSrsFast(target, sha) || target.length() != payload.data.length) {
-                if (!promoteStagedFile(staged, target) || !target.isFile() || target.length() != payload.data.length) {
-                    if (!existedBefore) {
+            synchronized (STORE_LOCK) {
+                File target = srsArtifact(sha);
+                boolean existedBefore = target.exists();
+                boolean promotedNew = false;
+                if (!isVerifiedSrsFast(target, sha) || target.length() != data.length) {
+                    if (!promoteStagedFile(staged, target) || !target.isFile() || target.length() != data.length) {
+                        if (!existedBefore) {
+                            target.delete();
+                            VERIFIED_SRS_CACHE.remove(target.getPath());
+                        }
+                        throw new IOException("增强规则文件写入失败");
+                    }
+                    VERIFIED_SRS_CACHE.remove(staged.getPath());
+                    promotedNew = !existedBefore;
+                }
+                SharedPreferences state = prefs();
+                String prevSha = state.getString(KEY_DNS_ADS_SHA, null);
+                int prevEntries = state.getInt(KEY_DNS_ADS_ENTRIES, Integer.MIN_VALUE);
+                long prevUpdatedAt = state.getLong(KEY_DNS_ADS_UPDATED_AT, Long.MIN_VALUE);
+                long prevBytes = state.getLong(KEY_DNS_ADS_BYTES, Long.MIN_VALUE);
+                boolean saved = state.edit()
+                        .putString(KEY_DNS_ADS_SHA, sha)
+                        .putInt(KEY_DNS_ADS_ENTRIES, entryCount)
+                        .putLong(KEY_DNS_ADS_UPDATED_AT, System.currentTimeMillis())
+                        .putLong(KEY_DNS_ADS_BYTES, data.length)
+                        .commit();
+                if (!saved) {
+                    SharedPreferences.Editor rollback = state.edit();
+                    restoreString(rollback, KEY_DNS_ADS_SHA, prevSha);
+                    restoreInt(rollback, KEY_DNS_ADS_ENTRIES, prevEntries);
+                    restoreLong(rollback, KEY_DNS_ADS_UPDATED_AT, prevUpdatedAt);
+                    restoreLong(rollback, KEY_DNS_ADS_BYTES, prevBytes);
+                    rollback.commit();
+                    if (promotedNew) {
                         target.delete();
                         VERIFIED_SRS_CACHE.remove(target.getPath());
                     }
-                    throw new IOException("增强规则文件写入失败");
+                    throw new IOException("增强规则状态保存失败");
                 }
-                VERIFIED_SRS_CACHE.remove(staged.getPath());
-                promotedNew = !existedBefore;
-            }
-            SharedPreferences state = prefs();
-            String prevSha = state.getString(KEY_DNS_ADS_SHA, null);
-            int prevEntries = state.getInt(KEY_DNS_ADS_ENTRIES, Integer.MIN_VALUE);
-            long prevUpdatedAt = state.getLong(KEY_DNS_ADS_UPDATED_AT, Long.MIN_VALUE);
-            long prevBytes = state.getLong(KEY_DNS_ADS_BYTES, Long.MIN_VALUE);
-            boolean saved = state.edit()
-                    .putString(KEY_DNS_ADS_SHA, sha)
-                    .putInt(KEY_DNS_ADS_ENTRIES, payload.entryCount)
-                    .putLong(KEY_DNS_ADS_UPDATED_AT, System.currentTimeMillis())
-                    .putLong(KEY_DNS_ADS_BYTES, payload.data.length)
-                    .commit();
-            if (!saved) {
-                SharedPreferences.Editor rollback = state.edit();
-                restoreString(rollback, KEY_DNS_ADS_SHA, prevSha);
-                restoreInt(rollback, KEY_DNS_ADS_ENTRIES, prevEntries);
-                restoreLong(rollback, KEY_DNS_ADS_UPDATED_AT, prevUpdatedAt);
-                restoreLong(rollback, KEY_DNS_ADS_BYTES, prevBytes);
-                rollback.commit();
-                if (promotedNew) {
-                    target.delete();
-                    VERIFIED_SRS_CACHE.remove(target.getPath());
+                markVerifiedSrs(target, sha);
+                if (prevSha != null && !prevSha.equals(sha)) {
+                    deleteUnreferencedAdsArtifactLocked(prevSha);
                 }
-                throw new IOException("增强规则状态保存失败");
             }
-            markVerifiedSrs(target, sha);
-            if (prevSha != null && ProxyRules.isSha256Hex(prevSha) && !prevSha.equals(sha)) {
-                pruneSrsArtifacts(readV2TagMap(), Collections.emptyMap());
-            }
-            return payload.entryCount;
+            return entryCount;
         } finally {
             deleteRecursively(stagingDir);
         }
     }
 
     public void clearAdsRuleSet() {
-        String prevSha = prefs().getString(KEY_DNS_ADS_SHA, "");
-        prefs().edit()
-                .remove(KEY_DNS_ADS_SHA)
-                .remove(KEY_DNS_ADS_ENTRIES)
-                .remove(KEY_DNS_ADS_UPDATED_AT)
-                .remove(KEY_DNS_ADS_BYTES)
-                .commit();
-        if (ProxyRules.isSha256Hex(prevSha)) {
-            pruneSrsArtifacts(readV2TagMap(), Collections.emptyMap());
+        synchronized (STORE_LOCK) {
+            SharedPreferences state = prefs();
+            String prevSha = state.getString(KEY_DNS_ADS_SHA, "");
+            boolean cleared = state.edit()
+                    .remove(KEY_DNS_ADS_SHA)
+                    .remove(KEY_DNS_ADS_ENTRIES)
+                    .remove(KEY_DNS_ADS_UPDATED_AT)
+                    .remove(KEY_DNS_ADS_BYTES)
+                    .commit();
+            if (cleared) {
+                deleteUnreferencedAdsArtifactLocked(prevSha);
+            }
         }
     }
 

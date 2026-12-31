@@ -688,6 +688,7 @@ public final class MediaConvertBatchEngine {
         MediaExtractor audioExtractor = null;
         MediaCodec decoder = null;
         MediaCodec encoder = null;
+        Surface encoderInputSurface = null;
         MediaMuxer muxer = null;
 
         try {
@@ -737,10 +738,6 @@ public final class MediaConvertBatchEngine {
             int bitrate = VideoTool.targetBitrate(outW, outH, options.videoBitrateIndex);
             int fps = VideoTool.frameRate(srcVideoFormat);
 
-            decoder = MediaCodec.createDecoderByType(videoInfo.mime);
-            decoder.configure(srcVideoFormat, null, null, 0);
-            decoder.start();
-
             MediaFormat encFormat = MediaFormat.createVideoFormat(plan.targetVideoMime, outW, outH);
             encFormat.setInteger(MediaFormat.KEY_COLOR_FORMAT,
                     MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
@@ -750,9 +747,12 @@ public final class MediaConvertBatchEngine {
 
             encoder = MediaCodec.createEncoderByType(plan.targetVideoMime);
             encoder.configure(encFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
-            Surface surface = encoder.createInputSurface();
+            encoderInputSurface = encoder.createInputSurface();
             encoder.start();
-            decoder.setOutputSurface(surface);
+
+            decoder = MediaCodec.createDecoderByType(videoInfo.mime);
+            decoder.configure(srcVideoFormat, encoderInputSurface, null, 0);
+            decoder.start();
 
             muxer = createMuxer(out, plan.container);
             if (rotation != 0) {
@@ -801,8 +801,8 @@ public final class MediaConvertBatchEngine {
 
                 int encIndex = encoder.dequeueOutputBuffer(info, CODEC_TIMEOUT_US);
                 if (encIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                    dstVideoTrack = muxer.addTrack(encoder.getOutputFormat());
                     if (!muxerStarted) {
+                        dstVideoTrack = muxer.addTrack(encoder.getOutputFormat());
                         muxer.start();
                         muxerStarted = true;
                     }
@@ -856,6 +856,7 @@ public final class MediaConvertBatchEngine {
             }
         } finally {
             releaseCodecQuietly(decoder);
+            releaseSurfaceQuietly(encoderInputSurface);
             releaseCodecQuietly(encoder);
             releaseMuxerQuietly(muxer);
             videoExtractor.release();
@@ -1375,6 +1376,16 @@ public final class MediaConvertBatchEngine {
             }
             try {
                 codec.release();
+            } catch (Exception ignored) {
+                // Best-effort cleanup.
+            }
+        }
+    }
+
+    private static void releaseSurfaceQuietly(Surface surface) {
+        if (surface != null) {
+            try {
+                surface.release();
             } catch (Exception ignored) {
                 // Best-effort cleanup.
             }
