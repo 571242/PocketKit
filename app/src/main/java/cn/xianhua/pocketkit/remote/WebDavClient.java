@@ -55,30 +55,52 @@ public final class WebDavClient implements RemoteClient {
 
     public WebDavClient(RemoteSession session, String password) throws IOException {
         this.session = session;
+        this.rootUrl = resolveRootUrl(session);
+        this.rootPath = pathOfUrl(rootUrl);
+        this.http = createHttpClient(session, password);
+    }
+
+    /** Resolves the normalized WebDAV root URL from a {@link RemoteSession}. */
+    public static String resolveRootUrl(RemoteSession session) throws IOException {
+        if (session == null) throw new IOException("没有填写服务器地址");
         String host = session.host == null ? "" : session.host.trim();
         if (host.isEmpty()) throw new IOException("没有填写服务器地址");
         String scheme = session.secure ? "https" : "http";
         if (host.startsWith("http://") || host.startsWith("https://")) {
             // Accept a pasted URL as-is; the scheme in it wins over the checkbox.
-            this.rootUrl = trimSlash(host);
-        } else {
-            int port = session.port > 0 ? session.port : (session.secure ? 443 : 80);
-            String base = session.basePath == null || session.basePath.isEmpty() ? "/" : session.basePath;
-            if (!base.startsWith("/")) base = "/" + base;
-            this.rootUrl = trimSlash(scheme + "://" + host + ":" + port + base);
+            return trimSlash(host);
         }
-        this.rootPath = pathOfUrl(rootUrl);
+        int port = session.port > 0 ? session.port : (session.secure ? 443 : 80);
+        String base = session.basePath == null || session.basePath.isEmpty() ? "/" : session.basePath;
+        if (!base.startsWith("/")) base = "/" + base;
+        return trimSlash(scheme + "://" + host + ":" + port + base);
+    }
+
+    /** Builds the standard PocketKit WebDAV {@link OkHttpClient} with optional Basic auth. */
+    public static OkHttpClient createHttpClient(RemoteSession session, String password) {
         String secret = password == null ? "" : password;
         OkHttpClient.Builder builder = new OkHttpClient.Builder()
                 .connectTimeout(20, TimeUnit.SECONDS)
                 .readTimeout(30, TimeUnit.SECONDS)
                 .writeTimeout(30, TimeUnit.SECONDS);
-        if (session.username != null && !session.username.isEmpty()) {
+        if (session != null && session.username != null && !session.username.isEmpty()) {
             final String header = Credentials.basic(session.username, secret);
             builder.addInterceptor(chain -> chain.proceed(
                     chain.request().newBuilder().header("Authorization", header).build()));
         }
-        this.http = builder.build();
+        return builder.build();
+    }
+
+    /** Creates a namespace-aware, XXE-hardened {@link javax.xml.parsers.DocumentBuilderFactory}. */
+    public static javax.xml.parsers.DocumentBuilderFactory newXxeSafeDocumentBuilderFactory()
+            throws javax.xml.parsers.ParserConfigurationException {
+        javax.xml.parsers.DocumentBuilderFactory factory =
+                javax.xml.parsers.DocumentBuilderFactory.newInstance();
+        factory.setNamespaceAware(true);
+        // A remote server must not be able to make the parser fetch anything external.
+        factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+        factory.setExpandEntityReferences(false);
+        return factory;
     }
 
     @Override public String label() { return "WebDAV"; }
@@ -110,12 +132,7 @@ public final class WebDavClient implements RemoteClient {
     private List<Entry> parse(InputStream in, String requestedPath) throws IOException {
         List<Entry> out = new ArrayList<>();
         try {
-            javax.xml.parsers.DocumentBuilderFactory factory =
-                    javax.xml.parsers.DocumentBuilderFactory.newInstance();
-            factory.setNamespaceAware(true);
-            // A remote server must not be able to make the parser fetch anything external.
-            factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
-            factory.setExpandEntityReferences(false);
+            javax.xml.parsers.DocumentBuilderFactory factory = newXxeSafeDocumentBuilderFactory();
             org.w3c.dom.Document doc = factory.newDocumentBuilder().parse(in);
             NodeList responses = doc.getElementsByTagNameNS("DAV:", "response");
             String selfPath = requestedPath == null ? "" : requestedPath;
@@ -261,7 +278,7 @@ public final class WebDavClient implements RemoteClient {
     }
 
     /** OkHttp 3.0.0 predates Response implementing Closeable, so closing is explicit. */
-    private static void closeResponse(Response response) {
+    public static void closeResponse(Response response) {
         if (response == null) return;
         try {
             ResponseBody body = response.body();
@@ -284,6 +301,11 @@ public final class WebDavClient implements RemoteClient {
 
     /** Joins the session root with a server path into a full URL. */
     String urlFor(String path) {
+        return urlFor(rootUrl, path);
+    }
+
+    /** Joins a normalized WebDAV root URL with a server path into a full URL. */
+    public static String urlFor(String rootUrl, String path) {
         String clean = path == null || path.isEmpty() ? "/" : path;
         if (clean.startsWith("http://") || clean.startsWith("https://")) return clean;
         if (!clean.startsWith("/")) clean = "/" + clean;
@@ -305,6 +327,11 @@ public final class WebDavClient implements RemoteClient {
 
     /** Converts an href the server returned back into a path this client accepts. */
     String pathOf(String href) {
+        return pathOf(rootPath, href);
+    }
+
+    /** Converts an href returned by a WebDAV server back into a path relative to {@code rootPath}. */
+    public static String pathOf(String rootPath, String href) {
         String value = decode(rawPathOf(href));
         if (rootPath != null && !rootPath.isEmpty() && !"/".equals(rootPath)) {
             if (value.equals(rootPath)) {
@@ -316,7 +343,7 @@ public final class WebDavClient implements RemoteClient {
         return value.startsWith("/") ? value : "/" + value;
     }
 
-    static String pathOfUrl(String url) {
+    public static String pathOfUrl(String url) {
         if (url == null || url.isEmpty()) return "";
         try {
             String path = new java.net.URL(url).getPath();
@@ -359,7 +386,7 @@ public final class WebDavClient implements RemoteClient {
         }
     }
 
-    static String nameOf(String href) {
+    public static String nameOf(String href) {
         String value = rawPathOf(href);
         while (value.endsWith("/")) value = value.substring(0, value.length() - 1);
         int slash = value.lastIndexOf('/');
@@ -374,7 +401,7 @@ public final class WebDavClient implements RemoteClient {
         return value == null ? null : value.trim();
     }
 
-    private static long parseLong(String value) {
+    public static long parseLong(String value) {
         if (value == null || value.isEmpty()) return -1;
         try {
             return Long.parseLong(value);
@@ -383,7 +410,7 @@ public final class WebDavClient implements RemoteClient {
         }
     }
 
-    private static long parseDate(String value) {
+    public static long parseDate(String value) {
         if (value == null || value.isEmpty()) return 0;
         for (String pattern : new String[]{"EEE, dd MMM yyyy HH:mm:ss zzz", "yyyy-MM-dd'T'HH:mm:ss'Z'"}) {
             try {
@@ -403,7 +430,7 @@ public final class WebDavClient implements RemoteClient {
         return out;
     }
 
-    static String normalize(String value) {
+    public static String normalize(String value) {
         if (value == null || value.isEmpty()) return "/";
         String out = value.startsWith("/") ? value : "/" + value;
         while (out.endsWith("/") && out.length() > 1) out = out.substring(0, out.length() - 1);
