@@ -73,10 +73,6 @@ public final class RemovedToolNotice {
                 "该工具需将图片上传至第三方外部识番接口，存在隐私外传与外部接口不稳定风险。",
                 "请通过浏览器或专门的识图应用自行选择上传。",
                 null);
-        register(map, "072", "尺子",
-                "该工具已从默认目录精简下线，以聚焦高频实用工具。",
-                "如需测量距离或物体尺寸，可使用「相机测距（D01）」。",
-                "D01");
         REGISTRY = Collections.unmodifiableMap(map);
     }
 

@@ -41,7 +41,7 @@ def main():
     if not supported: raise AssertionError('coverage has no supportedIds; compiled reflection evidence is required')
     assert supported == ids, f'compiled support mismatch missing={sorted(ids-supported)} extra={sorted(supported-ids)}'
     assert coverage.get('source') == 'compiled-reflection', 'coverage is not compiled reflection evidence'
-    removed = {'009','093','098','099','110','112','049','010','022','072','095','097','106','111','113'}
+    removed = {'009','093','098','099','110','112','049','010','022','095','097','106','111','113'}
     assert not (ids & removed), f'removed IDs still in source catalog: {sorted(ids & removed)}'
     assert '034' in ids, '034 (OCR) must be present in final catalog'
     with zipfile.ZipFile(args.apk) as z, args.apk.open('rb') as stream:

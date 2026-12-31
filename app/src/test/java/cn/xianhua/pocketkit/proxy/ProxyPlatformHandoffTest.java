@@ -401,6 +401,31 @@ public final class ProxyPlatformHandoffTest {
                 syncBlockCount > 0);
     }
 
+    @Test
+    public void proxyPlatformGuardsNullConnectivityInFindConnectionOwnerAndGetInterfaces() throws Exception {
+        String source = readProxyPlatformSource();
+
+        int findStart = source.indexOf("public ConnectionOwner findConnectionOwner(");
+        int findEnd = source.indexOf("static final class CapabilitySnapshot", findStart);
+        assertTrue("findConnectionOwner must exist", findStart >= 0 && findEnd > findStart);
+        String findBody = source.substring(findStart, findEnd);
+        int nullCheckIdx = findBody.indexOf("if (connectivity == null)");
+        int derefIdx = findBody.indexOf("connectivity.getConnectionOwnerUid(");
+        assertTrue("findConnectionOwner must guard null connectivity before getConnectionOwnerUid",
+                nullCheckIdx >= 0 && derefIdx > nullCheckIdx);
+        assertTrue("findConnectionOwner must throw IOException when connectivity is null",
+                findBody.substring(nullCheckIdx, derefIdx).contains("IOException"));
+
+        int ifacesStart = source.indexOf("public NetworkInterfaceIterator getInterfaces()");
+        int ifacesEnd = source.indexOf("static StringIterator strings(", ifacesStart);
+        assertTrue("getInterfaces must exist", ifacesStart >= 0 && ifacesEnd > ifacesStart);
+        String ifacesBody = source.substring(ifacesStart, ifacesEnd);
+        int allNetworksGuardIdx = ifacesBody.indexOf("connectivity == null ? null : connectivity.getAllNetworks()");
+        assertTrue("getInterfaces must guard null connectivity before getAllNetworks", allNetworksGuardIdx >= 0);
+        assertTrue("getInterfaces must guard null array returned by getAllNetworks",
+                ifacesBody.contains("if (networks != null)"));
+    }
+
     private static String readProxyPlatformSource() throws Exception {
         Path rel = Path.of("app/src/main/java/cn/xianhua/pocketkit/proxy/ProxyPlatform.java");
         Path file = Files.isRegularFile(rel)
