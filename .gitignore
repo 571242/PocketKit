@@ -28,3 +28,4 @@ app/libs/libbox-1.14.3.aar
 *.idsig
 *.pyc
 __pycache__/
+node_modules/
