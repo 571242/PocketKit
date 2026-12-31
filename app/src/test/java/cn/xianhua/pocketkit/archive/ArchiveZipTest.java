@@ -8,6 +8,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.StandardOpenOption;
 import java.security.SecureRandom;
 import java.util.ArrayList;
@@ -16,6 +17,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import org.junit.Test;
 
 /**
  * ZIP 这条路的纯 JVM 实测：真的建包、真的解包、真的按字节比对内容。
@@ -32,8 +34,25 @@ public final class ArchiveZipTest {
     private static final List<String> failures = new ArrayList<>();
     private static File root;
 
+    @Test
+    public void verifyZipExtractorAndPacker() throws Exception {
+        File work = Files.createTempDirectory("pocketkit-archive-zip-test").toFile();
+        try {
+            runChecks(work);
+        } finally {
+            deleteTree(work);
+        }
+    }
+
     public static void main(String[] args) throws Exception {
-        root = new File(args.length > 0 ? args[0] : "archive-zip-test");
+        File work = args.length > 0 ? new File(args[0]) : Files.createTempDirectory("pocketkit-archive-zip-test").toFile();
+        runChecks(work);
+    }
+
+    private static void runChecks(File work) throws Exception {
+        checks = 0;
+        failures.clear();
+        root = work;
         deleteTree(root);
         if (!root.mkdirs() && !root.isDirectory()) throw new IOException("测试目录建不出来：" + root);
 
@@ -54,9 +73,7 @@ public final class ArchiveZipTest {
         packEmptyFolderListing();
 
         if (!failures.isEmpty()) {
-            System.out.println("FAILED " + failures.size() + " / " + checks);
-            for (String failure : failures) System.out.println("  - " + failure);
-            System.exit(1);
+            throw new AssertionError("ArchiveZipTest failed (" + failures.size() + " / " + checks + "): " + failures);
         }
         System.out.println("ArchiveZipTest OK: " + checks + " checks");
     }

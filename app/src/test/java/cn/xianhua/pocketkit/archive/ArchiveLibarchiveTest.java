@@ -8,11 +8,13 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import org.junit.Test;
 
 /**
  * libarchive 那条路（7z / RAR / tar）的纯 JVM 实测。
@@ -29,8 +31,25 @@ public final class ArchiveLibarchiveTest {
     private static final List<String> failures = new ArrayList<>();
     private static File root;
 
+    @Test
+    public void verifyLibarchiveExtractor() throws Exception {
+        File work = Files.createTempDirectory("pocketkit-archive-lib-test").toFile();
+        try {
+            runChecks(work);
+        } finally {
+            deleteTree(work);
+        }
+    }
+
     public static void main(String[] args) throws Exception {
-        root = new File(args.length > 0 ? args[0] : "archive-lib-test");
+        File work = args.length > 0 ? new File(args[0]) : Files.createTempDirectory("pocketkit-archive-lib-test").toFile();
+        runChecks(work);
+    }
+
+    private static void runChecks(File work) throws Exception {
+        checks = 0;
+        failures.clear();
+        root = work;
         deleteTree(root);
         if (!root.mkdirs() && !root.isDirectory()) throw new IOException("测试目录建不出来：" + root);
 
@@ -50,9 +69,7 @@ public final class ArchiveLibarchiveTest {
         formatTable();
 
         if (!failures.isEmpty()) {
-            System.out.println("FAILED " + failures.size() + " / " + checks);
-            for (String failure : failures) System.out.println("  - " + failure);
-            System.exit(1);
+            throw new AssertionError("ArchiveLibarchiveTest failed (" + failures.size() + " / " + checks + "): " + failures);
         }
         System.out.println("ArchiveLibarchiveTest OK: " + checks + " checks");
     }

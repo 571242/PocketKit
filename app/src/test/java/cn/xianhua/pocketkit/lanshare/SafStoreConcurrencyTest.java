@@ -24,6 +24,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import org.junit.Test;
 
 /**
  * 纯 JVM 的 SafStore 缓存与并发基准测试。
@@ -46,7 +47,14 @@ public final class SafStoreConcurrencyTest {
     private static int checks;
     private static final List<String> failures = new ArrayList<>();
 
+    @Test
+    public void verifySafStoreConcurrency() throws Exception {
+        main(new String[0]);
+    }
+
     public static void main(String[] args) throws Exception {
+        checks = 0;
+        failures.clear();
         checkCountingOutputStream();
         checkBaselineVsCachedBenchmark();
         checkFallbackAndOrdering();
@@ -59,7 +67,7 @@ public final class SafStoreConcurrencyTest {
             System.out.println("  - " + failure);
         }
         if (!failures.isEmpty()) {
-            System.exit(1);
+            throw new AssertionError("SafStoreConcurrencyTest failures: " + failures);
         }
     }
 

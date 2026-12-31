@@ -27,6 +27,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import org.junit.Test;
 
 /**
  * Host-side JVM self-test for whole-file {@link RemoteClient#upload(String, File)} across FTP,
@@ -44,6 +45,7 @@ public final class RemoteUploadTest {
         System.out.println("RemoteUploadTest: all 5 tests passed");
     }
 
+    @Test
     public void ftpUploadClosesDataSocketAndReads226BeforeList() throws Exception {
         byte[] payload = patternBytes(200 * 1024 + 137);
         File source = writeTempFile("ftp-upload", payload);
@@ -89,6 +91,7 @@ public final class RemoteUploadTest {
         }
     }
 
+    @Test
     public void ftpUploadRejectsMissingSourceWithoutSendingStor() throws Exception {
         List<String> events = Collections.synchronizedList(new ArrayList<>());
         Map<String, byte[]> stored = new ConcurrentHashMap<>();
@@ -125,6 +128,7 @@ public final class RemoteUploadTest {
         }
     }
 
+    @Test
     public void webDavUploadSendsDirectPutWithoutTempFilesAndRefreshesList() throws Exception {
         byte[] payload = patternBytes(200 * 1024 + 59);
         File source = writeTempFile("dav-upload", payload);
@@ -163,6 +167,7 @@ public final class RemoteUploadTest {
         }
     }
 
+    @Test
     public void webDavUploadAbortsWithoutPartialPutOnInvalidSource() throws Exception {
         byte[] original = "original-remote-content".getBytes(StandardCharsets.UTF_8);
         Map<String, byte[]> files = new ConcurrentHashMap<>();
@@ -209,6 +214,7 @@ public final class RemoteUploadTest {
         }
     }
 
+    @Test
     public void sharedCopyWritesBulkChunksAndHandlesZeroReads() throws Exception {
         byte[] payload = patternBytes(200 * 1024 + 31);
         InputStream stuttering = new InputStream() {

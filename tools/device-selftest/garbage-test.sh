@@ -1,6 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
-mkdir -p .scratch/garbage-test/classes
-JDK=/f/mlbuild/tools/jdk-17.0.20.1+1/bin
-"$JDK/javac.exe" -encoding UTF-8 -d .scratch/garbage-test/classes app/src/main/java/cn/xianhua/pocketkit/device/GarbageCatalog.java tools/device-selftest/GarbageCatalogTest.java
-"$JDK/java.exe" -Dfile.encoding=UTF-8 -cp .scratch/garbage-test/classes cn.xianhua.pocketkit.device.GarbageCatalogTest
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=../selftest-env.sh
+source "$SCRIPT_DIR/../selftest-env.sh"
+
+cd "$PROJ"
+OUT="$PROJ/.scratch/garbage-test/classes"
+rm -rf "$OUT"
+mkdir -p "$OUT"
+"$JAVAC" -encoding UTF-8 -d "$(win_path "$OUT")" \
+  app/src/main/java/cn/xianhua/pocketkit/device/GarbageCatalog.java \
+  tools/device-selftest/GarbageCatalogTest.java
+"$JAVA" -Dfile.encoding=UTF-8 -cp "$(win_path "$OUT")" cn.xianhua.pocketkit.device.GarbageCatalogTest
