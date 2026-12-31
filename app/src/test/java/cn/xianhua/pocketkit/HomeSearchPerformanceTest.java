@@ -57,13 +57,13 @@ public final class HomeSearchPerformanceTest {
     public static void main(String[] args) throws Exception {
         Path root = args.length == 0 ? TestPaths.repoRoot() : Path.of(args[0]);
         List<ToolRegistry.Entry> entries = loadEntries(root);
-        require(entries.size() == 118, "Expected 118 catalog tools (+K01), got " + entries.size());
+        require(entries.size() == 125, "Expected 125 catalog tools (+K01), got " + entries.size());
 
         List<ToolRegistry.Entry> visible = new ArrayList<>();
         for (ToolRegistry.Entry e : entries) {
             if (ToolCatalog.visible(e.id)) visible.add(e);
         }
-        require(visible.size() == 63, "Expected 63 visible tools in unified catalog (+K01), got " + visible.size());
+        require(visible.size() == 70, "Expected 70 visible tools in unified catalog (+K01), got " + visible.size());
 
         verifySearchEquivalence(visible);
         benchmarkSearch(visible);

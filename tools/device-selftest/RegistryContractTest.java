@@ -37,8 +37,8 @@ public final class RegistryContractTest {
     private static final String[] EXPECTED_READY = {
             "067", "068", "069", "070", "072", "073",
             "074", "075", "076", "077", "078", "079", "081",
-            "083", "084", "086", "087", "088", "089",
-            "094", "096", "104", "105",
+            "083", "084", "086", "087", "088", "089", "097",
+            "094", "095", "096", "104", "105", "106", "111", "113",
     };
 
     public static void main(String[] args) throws Exception {
