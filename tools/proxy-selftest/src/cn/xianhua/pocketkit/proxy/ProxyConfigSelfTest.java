@@ -314,21 +314,30 @@ public final class ProxyConfigSelfTest {
             check(mode.equals(clashApi.getString("default_mode")), mode + ": clash default_mode");
             JSONObject cacheFile = exp.getJSONObject("cache_file");
             check(cacheFile.getBoolean("enabled") && cacheFile.getBoolean("store_fakeip"), mode + ": cache_file + store_fakeip");
+            check(cacheFile.getBoolean("store_dns"), mode + ": cache_file.store_dns enabled");
             check(!cacheFile.has("store_rdrc"), mode + ": deprecated store_rdrc omitted for sing-box 1.14");
 
             JSONObject dns = root.getJSONObject("dns");
+            check(dns.getBoolean("optimistic"), mode + ": dns.optimistic enabled");
             check(!dns.has("independent_cache"), mode + ": deprecated independent_cache omitted for sing-box 1.14");
             check("ipv4_only".equals(dns.getString("strategy")),
                     mode + ": do not give apps unreachable proxy IPv6 destinations");
             JSONArray servers = dns.getJSONArray("servers");
-            check(servers.length() == 3, mode + ": proxy-dns + direct-dns + fakeip-dns");
+            check(servers.length() == 4, mode + ": proxy-dns + direct-dns + fakeip-dns + local-dns");
             check("https".equals(servers.getJSONObject(0).getString("type")), mode + ": proxy DNS uses DoH HTTPS");
             check("udp".equals(servers.getJSONObject(1).getString("type")), mode + ": direct DNS uses UDP");
             check("fakeip".equals(servers.getJSONObject(2).getString("type")), mode + ": fakeip server present");
+            check("local".equals(servers.getJSONObject(3).getString("type"))
+                    && "local-dns".equals(servers.getJSONObject(3).getString("tag")),
+                    mode + ": local-dns server present");
             check("1.1.1.1".equals(servers.getJSONObject(0).getString("server")), mode + ": proxy dns address");
             check("proxy".equals(servers.getJSONObject(0).getString("detour")), mode + ": proxy dns detour");
             check("223.5.5.5".equals(servers.getJSONObject(1).getString("server")), mode + ": direct dns address");
             check(!servers.getJSONObject(1).has("detour"), mode + ": direct dns must omit empty direct detour");
+
+            JSONArray dnsRules = dns.getJSONArray("rules");
+            checkBypassDnsSplit(dnsRules, mode);
+            checkTrailingHttpsNoErrorAndFakeIp(dnsRules, mode);
 
             JSONObject route = root.getJSONObject("route");
             check("direct-dns".equals(route.getString("default_domain_resolver")), mode + ": no DNS loop");
@@ -395,23 +404,34 @@ public final class ProxyConfigSelfTest {
                 "srs route[7]=geoip-cn direct without blocking direct-dns resolve");
 
         JSONArray dnsRules = cfg.getJSONObject("dns").getJSONArray("rules");
-        check(dnsRules.length() >= 4, "srs dns.rules has bypass + private + cn + fakeip rules");
-        check("fakeip-dns".equals(dnsRules.getJSONObject(dnsRules.length() - 1).getString("server")),
-                "srs dns.rules ends with A/AAAA fakeip-dns");
+        check(dnsRules.length() >= 6, "srs dns.rules has local bypass + direct bypass + private + cn + HTTPS/SVCB + fakeip rules");
+        checkBypassDnsSplit(dnsRules, "srs-rule");
+        boolean foundPrivateLocal = false;
+        boolean foundCnDirect = false;
         for (int i = 0; i < dnsRules.length(); i++) {
-            JSONArray rs = dnsRules.getJSONObject(i).optJSONArray("rule_set");
+            JSONObject dr = dnsRules.getJSONObject(i);
+            JSONArray rs = dr.optJSONArray("rule_set");
             if (rs == null) continue;
+            if (containsTag(rs, ProxyRules.TAG_GEOSITE_PRIVATE)) {
+                check("local-dns".equals(dr.optString("server")), "geosite-private routes to local-dns");
+                foundPrivateLocal = true;
+            }
+            if (containsTag(rs, ProxyRules.TAG_GEOSITE_CN)) {
+                check("direct-dns".equals(dr.optString("server")), "geosite-cn routes to direct-dns");
+                foundCnDirect = true;
+            }
             for (int j = 0; j < rs.length(); j++) {
                 check(!rs.getString(j).startsWith("geoip-"), "dns.rules never references geoip-*");
             }
         }
+        check(foundPrivateLocal, "srs dns.rules routes geosite-private to local-dns");
+        check(foundCnDirect, "srs dns.rules routes geosite-cn to direct-dns");
+        checkTrailingHttpsNoErrorAndFakeIp(dnsRules, "srs-rule");
 
-        // Global 模式绝不挂载任何 rule_set，但仍保留 Fake-IP 加速 DNS
+        // Global 模式绝不挂载任何 rule_set，但仍保留 Fake-IP 与 HTTPS/SVCB NOERROR 加速 DNS
         JSONObject globalCfg = new JSONObject(ProxyConfig.buildRuntimeConfig(outbound, "Global", "sec", srsRules));
         check(!globalCfg.getJSONObject("route").has("rule_set"), "global ignores rule_set");
-        check("fakeip-dns".equals(globalCfg.getJSONObject("dns").getJSONArray("rules")
-                .getJSONObject(globalCfg.getJSONObject("dns").getJSONArray("rules").length() - 1).getString("server")),
-                "global keeps fakeip DNS rule");
+        checkTrailingHttpsNoErrorAndFakeIp(globalCfg.getJSONObject("dns").getJSONArray("rules"), "srs-global");
     }
 
     /** 验证统一热切换配置：selector("proxy") + urltest("auto") + clash_mode 路由与 DNS 分流。 */
@@ -452,6 +472,26 @@ public final class ProxyConfigSelfTest {
                 "unified keeps Direct bypassing QUIC reject and Global rejecting QUIC");
         check(cnIdx > globalIdx && ruleQuicRejectIdx > cnIdx,
                 "unified fallback rejects QUIC only after .cn direct rule");
+
+        // 验证 unifiedSelector 的 fallback / binary / legacy 三条分支均按顺序输出 Global DNS 兜底链
+        checkUnifiedGlobalDnsOrder(unified.getJSONObject("dns").getJSONArray("rules"), "unified-fallback", ".cn");
+
+        Path rulesDir = Path.of(root, "app/src/main/assets/rules");
+        Map<String, File> srsMap = new LinkedHashMap<>();
+        for (String tag : ProxyRules.CORE_TAGS) {
+            srsMap.put(tag, rulesDir.resolve(tag + ".srs").toFile());
+        }
+        ProxyRules srsRules = ProxyRules.fromSrsFiles(srsMap, "a".repeat(64), true, "MetaCubeX/meta-rules-dat@sing");
+        JSONObject unifiedBinary = new JSONObject(ProxyConfig.buildUnifiedRuntimeConfig(
+                pool, ProxyConfig.AUTO_SELECT_TAG, "Global", "sec", srsRules, 19093));
+        checkUnifiedGlobalDnsOrder(unifiedBinary.getJSONObject("dns").getJSONArray("rules"), "unified-binary", ProxyRules.TAG_GEOSITE_CN);
+
+        ProxyRules legacyRules = ProxyRules.parse("{\"schemaVersion\":1,\"rules\":{"
+                + "\"direct\":{\"domain\":[\"probe.douyin.com\"],\"domain_suffix\":[\".qq.com\"]},"
+                + "\"proxy\":{\"domain\":[\"openai.com\"]}}}");
+        JSONObject unifiedLegacy = new JSONObject(ProxyConfig.buildUnifiedRuntimeConfig(
+                pool, "node_0", "Rule", "sec", legacyRules, 19094));
+        checkUnifiedGlobalDnsOrder(unifiedLegacy.getJSONObject("dns").getJSONArray("rules"), "unified-legacy", "probe.douyin.com");
     }
 
     /** 验证六参 buildRuntimeConfigWithPool：自定义 Clash API 端口、端口回退与坏候选节点容错。 */
@@ -482,7 +522,27 @@ public final class ProxyConfigSelfTest {
     private static void runtimeConfigDirect() throws Exception {
         JSONObject root = new JSONObject(ProxyConfig.buildRuntimeConfig(null, "Direct", null));
         check("direct".equals(root.getJSONObject("route").getString("final")), "direct: final direct");
-        check("prefer_ipv4".equals(root.getJSONObject("dns").getString("strategy")), "direct: native IPv6 remains available");
+        JSONObject dns = root.getJSONObject("dns");
+        check("prefer_ipv4".equals(dns.getString("strategy")), "direct: native IPv6 remains available");
+        check(dns.getBoolean("optimistic"), "direct: dns.optimistic enabled");
+        check(!dns.has("independent_cache"), "direct: deprecated independent_cache omitted");
+        JSONArray servers = dns.getJSONArray("servers");
+        check(servers.length() == 2, "direct: direct-dns + local-dns");
+        check("udp".equals(servers.getJSONObject(0).getString("type"))
+                && "direct-dns".equals(servers.getJSONObject(0).getString("tag")), "direct: direct-dns present");
+        check("local".equals(servers.getJSONObject(1).getString("type"))
+                && "local-dns".equals(servers.getJSONObject(1).getString("tag")), "direct: local-dns present");
+        JSONArray dnsRules = dns.getJSONArray("rules");
+        check(dnsRules.length() >= 1 && "local-dns".equals(dnsRules.getJSONObject(0).optString("server")),
+                "direct: local suffixes route to local-dns");
+        check(containsTag(dnsRules.getJSONObject(0).getJSONArray("domain_suffix"), ".lan")
+                && containsTag(dnsRules.getJSONObject(0).getJSONArray("domain_suffix"), ".local")
+                && containsTag(dnsRules.getJSONObject(0).getJSONArray("domain_suffix"), "captive.apple.com"),
+                "direct: .lan/.local/captive.apple.com routed to local-dns");
+        JSONObject cacheFile = root.getJSONObject("experimental").getJSONObject("cache_file");
+        check(cacheFile.getBoolean("enabled") && cacheFile.getBoolean("store_dns"),
+                "direct: cache_file + store_dns enabled");
+        check(!cacheFile.has("store_rdrc"), "direct: deprecated store_rdrc omitted");
         check(root.getJSONArray("outbounds").length() == 1, "direct: no proxy outbound");
         check(root.getJSONObject("route").getJSONArray("rules").length() == 2, "direct: only sniff+hijack");
         check(root.getJSONObject("experimental").getJSONObject("clash_api").getString("secret").isEmpty(),
@@ -527,6 +587,77 @@ public final class ProxyConfigSelfTest {
                 "Rule: populated cloud DNS reverse_mapping remains disabled");
         check(!emptyCloud.getJSONObject("dns").optBoolean("reverse_mapping", false),
                 "Rule: empty cloud DNS reverse_mapping remains disabled");
+    }
+
+    private static void checkBypassDnsSplit(JSONArray dnsRules, String label) {
+        check(dnsRules.length() >= 2, label + ": at least two bypass DNS rules");
+        JSONObject localRule = dnsRules.getJSONObject(0);
+        check("local-dns".equals(localRule.optString("server")), label + ": first DNS rule routes to local-dns");
+        JSONArray localSuffixes = localRule.getJSONArray("domain_suffix");
+        for (String expected : new String[]{".lan", ".local", "msftconnecttest.com", "msftncsi.com", "captive.apple.com"}) {
+            check(containsTag(localSuffixes, expected), label + ": local-dns includes " + expected);
+        }
+        JSONObject directRule = dnsRules.getJSONObject(1);
+        check("direct-dns".equals(directRule.optString("server")), label + ": second DNS rule routes to direct-dns");
+        JSONArray directSuffixes = directRule.getJSONArray("domain_suffix");
+        for (String expected : new String[]{".ntp.org", "time.apple.com", "time.windows.com", "time.cloudflare.com",
+                "weixin.qq.com", "wechat.com", "qpic.cn", "servicewechat.com"}) {
+            check(containsTag(directSuffixes, expected), label + ": direct-dns includes " + expected);
+        }
+    }
+
+    private static void checkTrailingHttpsNoErrorAndFakeIp(JSONArray dnsRules, String label) {
+        check(dnsRules.length() >= 2, label + ": enough DNS rules for trailing HTTPS/SVCB + fakeip");
+        JSONObject httpsRule = dnsRules.getJSONObject(dnsRules.length() - 2);
+        JSONArray httpsTypes = httpsRule.optJSONArray("query_type");
+        check(httpsTypes != null && containsTag(httpsTypes, "HTTPS") && containsTag(httpsTypes, "SVCB"),
+                label + ": penultimate DNS rule matches HTTPS and SVCB");
+        check("predefined".equals(httpsRule.optString("action")) && "NOERROR".equals(httpsRule.optString("rcode")),
+                label + ": penultimate DNS rule returns predefined NOERROR");
+        JSONObject fakeipRule = dnsRules.getJSONObject(dnsRules.length() - 1);
+        JSONArray fakeipTypes = fakeipRule.optJSONArray("query_type");
+        check(fakeipTypes != null && containsTag(fakeipTypes, "A") && containsTag(fakeipTypes, "AAAA")
+                        && "fakeip-dns".equals(fakeipRule.optString("server")),
+                label + ": final DNS rule routes A/AAAA to fakeip-dns");
+    }
+
+    private static void checkUnifiedGlobalDnsOrder(JSONArray dnsRules, String label, String domesticMarker) {
+        checkBypassDnsSplit(dnsRules, label);
+        checkTrailingHttpsNoErrorAndFakeIp(dnsRules, label);
+        int globalFakeipIdx = -1;
+        int globalHttpsIdx = -1;
+        int globalCatchAllIdx = -1;
+        int domesticIdx = -1;
+        for (int i = 0; i < dnsRules.length(); i++) {
+            JSONObject r = dnsRules.getJSONObject(i);
+            if ("Global".equals(r.optString("clash_mode"))) {
+                JSONArray qt = r.optJSONArray("query_type");
+                if (qt != null && containsTag(qt, "A") && containsTag(qt, "AAAA")
+                        && "fakeip-dns".equals(r.optString("server"))) {
+                    globalFakeipIdx = i;
+                } else if (qt != null && containsTag(qt, "HTTPS") && containsTag(qt, "SVCB")
+                        && "predefined".equals(r.optString("action")) && "NOERROR".equals(r.optString("rcode"))) {
+                    globalHttpsIdx = i;
+                } else if (qt == null && "route".equals(r.optString("action"))
+                        && "proxy-dns".equals(r.optString("server"))) {
+                    globalCatchAllIdx = i;
+                }
+            }
+            if (domesticIdx < 0 && "direct-dns".equals(r.optString("server"))) {
+                JSONArray rs = r.optJSONArray("rule_set");
+                JSONArray ds = r.optJSONArray("domain_suffix");
+                JSONArray dom = r.optJSONArray("domain");
+                if ((rs != null && containsTag(rs, domesticMarker))
+                        || (ds != null && containsTag(ds, domesticMarker))
+                        || (dom != null && containsTag(dom, domesticMarker))) {
+                    domesticIdx = i;
+                }
+            }
+        }
+        check(globalFakeipIdx >= 0 && globalHttpsIdx == globalFakeipIdx + 1 && globalCatchAllIdx == globalHttpsIdx + 1,
+                label + ": Global DNS rules ordered fakeip -> HTTPS/SVCB NOERROR -> proxy-dns catch-all");
+        check(domesticIdx > globalCatchAllIdx,
+                label + ": Global catch-all precedes domestic rule (" + domesticMarker + ")");
     }
 
     private static boolean containsTag(JSONArray arr, String tag) {
