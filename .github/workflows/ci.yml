@@ -39,6 +39,13 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: tools/web-a11y-selftest/package-lock.json
+
       - name: Ensure Android SDK 36 and build-tools 36.0.0
         shell: bash
         run: |
@@ -182,6 +189,14 @@ jobs:
           bash tools/proxy-bypass-selftest/run.sh
           pwsh -NoLogo -NoProfile -File tools/proxy-selftest/run.ps1
           pwsh -NoLogo -NoProfile -File tools/proxy-bypass-selftest/run.ps1
+
+      - name: Run web UI and accessibility self-tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm --prefix tools/web-a11y-selftest ci
+          node tools/mock-location-ui-selftest.js
+          node tools/web-a11y-selftest.js
 
       - name: Run APK release verification gates
         shell: bash

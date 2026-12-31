@@ -62,6 +62,23 @@ run_java -cp "$(join_cp "$OUT" "$SNAKEYAML" "$JSON" "$ANDROID_JAR")" cn.xianhua.
 # --- 5. 云端 V1/V2 (.srs) 传输与同源校验自测
 "$PYTHON" -B "$ROOT/tools/proxy-selftest/transport-selftest.py"
 
+# --- 5b. 有界并发 .srs 拉取、单次解析验证、防篡改与基准自测
+PARALLEL_OUT="$ROOT/.scratch/proxy-repair/parallel-srs-selftest-classes"
+STUB_ANDROID="$ROOT/tools/proxy-selftest/stub-android"
+mkdir -p "$PARALLEL_OUT"
+"$JAVAC" -encoding UTF-8 -nowarn -cp "$JSON" -d "$PARALLEL_OUT" \
+  "$STUB_ANDROID/android/content/SharedPreferences.java" \
+  "$STUB_ANDROID/android/content/res/AssetManager.java" \
+  "$STUB_ANDROID/android/content/Context.java" \
+  "$STUB_ANDROID/android/net/Network.java" \
+  "$STUB_ANDROID/android/net/NetworkCapabilities.java" \
+  "$STUB_ANDROID/android/net/ConnectivityManager.java" \
+  "$PROXY_SRC/SrsRuleSet.java" \
+  "$PROXY_SRC/ProxyRules.java" \
+  "$PROXY_SRC/ProxyRulesStore.java" \
+  "$TEST_SRC/ParallelSrsSyncSelfTest.java"
+run_java -cp "$PARALLEL_OUT;$JSON" cn.xianhua.pocketkit.proxy.ParallelSrsSyncSelfTest "$ROOT"
+
 # --- 6. 导出真实运行配置并通过 sing-box schema（及可选原生 sing-box check）验证
 "$JAVAC" -encoding UTF-8 -nowarn -cp "$(join_cp "$SNAKEYAML" "$JSON")" -d "$(win_path "$OUT")" \
   "$(win_path "$PROXY_SRC/SrsRuleSet.java")" \

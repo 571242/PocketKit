@@ -261,7 +261,7 @@ public final class ReaderParsingTest {
 
         ReaderDocument.Section section = new ReaderDocument.Section("第一章", "<p>正文</p>", "正文");
         String page = ReaderPage.render(template, section, true, 21);
-        check(page.contains("<div class=\"doc\"><p>正文</p></div>"), "section body goes into the document");
+        check(page.contains("<main class=\"doc\"><p>正文</p></main>"), "section body goes into the document");
         check(page.contains("font-size: 21px"), "font size applied");
         check(page.contains("color-scheme: dark") && page.contains("#101B2B"), "dark theme applied");
         check(page.contains("text-decoration: underline") && page.contains("text-decoration-color: currentColor"),

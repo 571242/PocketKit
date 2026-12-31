@@ -12,6 +12,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
 import java.util.zip.InflaterInputStream;
@@ -66,6 +67,8 @@ public final class SrsRuleSet {
     private static final int ITEM_PACKAGE_NAME_REGEX = 23;
     private static final int ITEM_FINAL = 0xFF;
 
+    private static final AtomicLong PARSE_COUNT = new AtomicLong();
+
     private final int version;
     private final List<HeadlessRule> rules;
     private final int entryCount;
@@ -95,6 +98,7 @@ public final class SrsRuleSet {
 
     /** 从内存字节数组解析 .srs 规则集并验证完整结构。 */
     public static SrsRuleSet parse(byte[] data) throws IOException {
+        PARSE_COUNT.incrementAndGet();
         if (data == null || data.length < 4) {
             throw new IOException("规则集数据过短");
         }
@@ -136,6 +140,14 @@ public final class SrsRuleSet {
 
     public int version() {
         return version;
+    }
+
+    static long parseInvocationCount() {
+        return PARSE_COUNT.get();
+    }
+
+    static void resetParseInvocationCount() {
+        PARSE_COUNT.set(0L);
     }
 
     public int ruleCount() {
