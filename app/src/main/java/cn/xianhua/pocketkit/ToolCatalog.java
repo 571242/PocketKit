@@ -23,8 +23,8 @@ public final class ToolCatalog {
     }
 
     public static final List<String> CATEGORIES = Collections.unmodifiableList(Arrays.asList(
-            "图片编辑", "文档扫描", "影音变声", "文字处理", "计算换算", "时间效率",
-            "生活查询", "文件管理", "网络工具", "设备测量", "自动化"));
+            "影音工作台", "图片处理", "文档与 PDF", "网络与代理", "文件与存储",
+            "安全与隐私", "开发与文本", "设备与系统", "日常效率"));
     private static final Map<String, String> GROUPS = new LinkedHashMap<>();
     private static final Map<String, String> CANONICAL = new LinkedHashMap<>();
     private static final Map<String, String> TAB_KEYS = new LinkedHashMap<>();
@@ -34,17 +34,15 @@ public final class ToolCatalog {
     private static final Map<String, String> AGGREGATED_KEYWORDS = new LinkedHashMap<>();
 
     static {
-        group("图片编辑", "002 003 004 005 007 008 010 011 012 013 014 015 018 019 022 023 024 025 026 027 029 030 032 033 I01 I02 I03 I04");
-        group("文档扫描", "020 031 034 A01 A02 A03 A04 R01");
-        group("影音变声", "048 080 A08 V01 V02 V03");
-        group("文字处理", "035 036 038 039 040 042 043 044 046 094 096 104 D02 D03 D05");
-        group("计算换算", "037 050 051 052 053 059 060 063 066 B02");
-        group("时间效率", "057 062 064 065 087");
-        group("生活查询", "054 056 061 095 097 105 106 111 113 B05");
-        group("文件管理", "074 075 076 078 079 M01 M02 M03 M04 M05 M06 F01 F02 F03");
-        group("网络工具", "081 083 084 086 088 089 N01 N02 N03 N04 N05 N06 P01");
-        group("设备测量", "067 068 069 070 072 073 077 L01 L02 D01 D04 U01");
-        group("自动化", "071 C01 C02");
+        group("影音工作台", "048 080 A08 V01 V02 V03");
+        group("图片处理", "002 003 004 005 007 008 010 011 012 013 014 015 018 019 022 023 024 025 026 027 029 030 032 033 I01 I02 I03 I04");
+        group("文档与 PDF", "020 031 034 A01 A02 A03 R01");
+        group("网络与代理", "081 083 084 086 088 089 N01 N03 N04 N05 N06 P01");
+        group("文件与存储", "074 075 076 078 079 M01 M02 M03 M04 M05 M06 F01 F02 F03");
+        group("安全与隐私", "A04 D03 D05 N02");
+        group("开发与文本", "035 036 038 039 040 042 043 044 046 094 096 104 D02");
+        group("设备与系统", "067 068 069 070 072 073 077 L01 L02 D01 D04 U01 071 C01 C02");
+        group("日常效率", "037 050 051 052 053 059 060 063 066 B02 057 062 064 065 087 054 056 061 095 097 105 106 111 113 B05");
 
         // 既有合并别名（沿用同一单页工作台）
         alias("048", "V01", "V01", "文字转语音");
