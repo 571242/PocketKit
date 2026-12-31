@@ -7,14 +7,19 @@ import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
 import java.io.File;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -225,5 +230,201 @@ public class TotpVaultTest {
         assertEquals("backup.json.pkv1", VaultSafTransfer.normalizeExportFileName("backup.json"));
         assertFalse(VaultSafTransfer.normalizeExportFileName("../evil/vault").contains("/"));
         assertFalse(VaultSafTransfer.normalizeExportFileName("../evil/vault").contains(".."));
+    }
+
+    @Test
+    public void unlockMigratesLegacyTotpCustomFieldEntriesAndIsIdempotentOnSecondUnlock() throws Exception {
+        File dir = tempFolder.newFolder("legacy-totp-migration");
+        File vaultFile = new File(dir, VaultStore.DEFAULT_FILE_NAME);
+        VaultFileBackend delegate = VaultFileBackend.jvmAtomic(vaultFile);
+        AtomicInteger writeCount = new AtomicInteger(0);
+        VaultFileBackend countingBackend = new VaultFileBackend() {
+            @Override
+            public File targetFile() {
+                return delegate.targetFile();
+            }
+
+            @Override
+            public boolean exists() {
+                return delegate.exists();
+            }
+
+            @Override
+            public byte[] read() throws IOException {
+                return delegate.read();
+            }
+
+            @Override
+            public void write(byte[] data) throws IOException {
+                writeCount.incrementAndGet();
+                delegate.write(data);
+            }
+
+            @Override
+            public void delete() throws IOException {
+                delegate.delete();
+            }
+        };
+        VaultStore store = new VaultStore(
+                countingBackend,
+                true,
+                Pkv1Header.MIN_MEMORY_KIB,
+                Pkv1Header.MIN_ITERATIONS,
+                Pkv1Header.MIN_PARALLELISM);
+
+        char[] password = "LegacyMigrationPassword!2026".toCharArray();
+        VaultEntry legacyTotp = VaultEntry.newCredential("GitHub Legacy")
+                .id("legacy-totp-id-1")
+                .username("alice@example.com")
+                .category("totp")
+                .customField("totp_secret", RFC6238_SHA1_SECRET)
+                .customField("totp_issuer", "GitHub")
+                .customField("totp_digits", "6")
+                .customField("totp_period", "30")
+                .customField("totp_algorithm", "SHA1")
+                .customField("env", "prod")
+                .createdAtEpochMs(1_600_000_000_000L)
+                .updatedAtEpochMs(1_600_000_001_000L)
+                .revision(2L)
+                .build();
+        VaultEntry regularCred = VaultEntry.newCredential("Email")
+                .id("cred-regular-1")
+                .username("bob@example.com")
+                .password("RegularPass!1")
+                .category("Personal")
+                .build();
+
+        VaultDocument created = store.create(VaultDocument.of(Arrays.asList(legacyTotp, regularCred)), password);
+        assertEquals(1, writeCount.get());
+        assertTrue("Legacy custom-field entry is invisible to listAuthenticatorItems before migration",
+                created.listAuthenticatorItems().isEmpty());
+
+        // First unlock detects legacy entry, upgrades to Type.TOTP, and persists atomically.
+        VaultDocument unlockedOnce = store.unlock(password);
+        assertEquals("First unlock with legacy entry must persist upgraded document once", 2, writeCount.get());
+        assertTrue("Document revision must advance on migration", unlockedOnce.getRevision() > created.getRevision());
+
+        VaultEntry migrated = unlockedOnce.getEntries().get(0);
+        assertEquals("legacy-totp-id-1", migrated.getId());
+        assertEquals(VaultEntry.Type.TOTP, migrated.getType());
+        assertEquals(1_600_000_000_000L, migrated.getCreatedAtEpochMs());
+        assertEquals(3L, migrated.getRevision());
+        assertTrue(migrated.hasTotp());
+        assertEquals("GitHub", migrated.getIssuer());
+        assertEquals("alice@example.com", migrated.getAccount());
+        assertEquals("prod", migrated.getCustomFields().get("env"));
+        assertFalse(migrated.getCustomFields().containsKey("totp_secret"));
+
+        List<VaultAuthenticatorItem> items = unlockedOnce.listAuthenticatorItems();
+        assertEquals(1, items.size());
+        assertEquals("legacy-totp-id-1", items.get(0).getEntryId());
+        assertEquals("287082", items.get(0).generateCode(59L));
+
+        // Regular credential remains untouched.
+        assertEquals(regularCred, unlockedOnce.getEntries().get(1));
+
+        // Second unlock performs zero disk writes and leaves revision & bytes untouched.
+        byte[] bytesAfterMigration = Files.readAllBytes(vaultFile.toPath());
+        VaultDocument unlockedTwice = store.unlock(password);
+        assertEquals("Second unlock of migrated vault must perform zero disk writes", 2, writeCount.get());
+        assertEquals(unlockedOnce.getRevision(), unlockedTwice.getRevision());
+        assertArrayEquals(bytesAfterMigration, Files.readAllBytes(vaultFile.toPath()));
+        assertSame(unlockedTwice, unlockedTwice.normalizeLegacyTotpEntries());
+    }
+
+    @Test
+    public void unlockCanonicalOnlyVaultPerformsZeroDiskWritesAndKeepsRevision() throws Exception {
+        File dir = tempFolder.newFolder("canonical-only-unlock");
+        File vaultFile = new File(dir, VaultStore.DEFAULT_FILE_NAME);
+        VaultFileBackend delegate = VaultFileBackend.jvmAtomic(vaultFile);
+        AtomicInteger writeCount = new AtomicInteger(0);
+        VaultFileBackend countingBackend = new VaultFileBackend() {
+            @Override
+            public File targetFile() {
+                return delegate.targetFile();
+            }
+
+            @Override
+            public boolean exists() {
+                return delegate.exists();
+            }
+
+            @Override
+            public byte[] read() throws IOException {
+                return delegate.read();
+            }
+
+            @Override
+            public void write(byte[] data) throws IOException {
+                writeCount.incrementAndGet();
+                delegate.write(data);
+            }
+
+            @Override
+            public void delete() throws IOException {
+                delegate.delete();
+            }
+        };
+        VaultStore store = new VaultStore(
+                countingBackend,
+                true,
+                Pkv1Header.MIN_MEMORY_KIB,
+                Pkv1Header.MIN_ITERATIONS,
+                Pkv1Header.MIN_PARALLELISM);
+
+        char[] password = "CanonicalOnlyPassword!2026".toCharArray();
+        VaultEntry canonicalTotp = VaultEntry.newTotp("GitLab", "dev@example.com", TotpConfig.ofDefault(RFC6238_SHA1_SECRET))
+                .id("canonical-totp-1")
+                .build();
+        VaultDocument created = store.create(VaultDocument.of(Arrays.asList(canonicalTotp)), password);
+        assertEquals(1, writeCount.get());
+        byte[] bytesAfterCreate = Files.readAllBytes(vaultFile.toPath());
+
+        VaultDocument unlocked = store.unlock(password);
+        assertEquals("Unlocking canonical-only vault must perform zero disk writes", 1, writeCount.get());
+        assertEquals(created.getRevision(), unlocked.getRevision());
+        assertArrayEquals(bytesAfterCreate, Files.readAllBytes(vaultFile.toPath()));
+    }
+
+    @Test
+    public void withAddedTotpEntryAndWithRemovedTotpSafelyHandlesStandaloneAndCredential2fa() throws Exception {
+        TotpConfig totpA = TotpConfig.ofDefault(RFC6238_SHA1_SECRET);
+        TotpConfig totpB = new TotpConfig(RFC6238_SHA256_SECRET, TotpConfig.Algorithm.SHA256, 8, 30);
+
+        VaultEntry credentialWith2fa = VaultEntry.newCredential("Cloudflare")
+                .id("cred-2fa-1")
+                .username("ops@example.com")
+                .password("SuperSecretPass!99")
+                .totp(totpB)
+                .revision(1L)
+                .build();
+
+        VaultDocument doc = VaultDocument.of(Arrays.asList(credentialWith2fa))
+                .withAddedTotpEntry("GitHub", "alice@example.com", totpA);
+        assertEquals(2, doc.listAuthenticatorItems().size());
+        String standaloneId = doc.getEntries().get(1).getId();
+        assertEquals(VaultEntry.Type.TOTP, doc.getEntries().get(1).getType());
+
+        // Removing TOTP from credential detaches only totp and preserves username & password.
+        long detachTime = 1_700_000_000_000L;
+        VaultDocument afterDetach = doc.withRemovedTotp("cred-2fa-1", detachTime);
+        VaultEntry updatedCred = afterDetach.getEntries().get(0);
+        assertFalse(updatedCred.isDeleted());
+        assertFalse(updatedCred.hasTotp());
+        assertNull(updatedCred.getTotp());
+        assertEquals("ops@example.com", updatedCred.getUsername());
+        assertEquals("SuperSecretPass!99", updatedCred.getPassword());
+        assertEquals(2L, updatedCred.getRevision());
+        assertEquals(detachTime, updatedCred.getUpdatedAtEpochMs());
+        assertEquals(1, afterDetach.listAuthenticatorItems().size());
+
+        // Removing standalone TOTP marks it deleted with incremented revision.
+        long deleteTime = 1_700_000_005_000L;
+        VaultDocument afterDelete = afterDetach.withRemovedTotp(standaloneId, deleteTime);
+        VaultEntry deletedStandalone = afterDelete.getEntries().get(1);
+        assertTrue(deletedStandalone.isDeleted());
+        assertEquals(2L, deletedStandalone.getRevision());
+        assertEquals(deleteTime, deletedStandalone.getUpdatedAtEpochMs());
+        assertTrue(afterDelete.listAuthenticatorItems().isEmpty());
     }
 }
