@@ -1,5 +1,6 @@
 package cn.xianhua.pocketkit.totp;
 
+import java.io.UnsupportedEncodingException;
 import java.net.URI;
 import java.net.URLDecoder;
 import java.nio.ByteBuffer;
@@ -286,7 +287,7 @@ public final class TotpGenerator {
         if (label.startsWith("/")) {
             label = label.substring(1);
         }
-        label = urlDecode(label);
+        label = percentDecodePath(label);
 
         String labelIssuer = "";
         String accountName = label;
@@ -340,8 +341,16 @@ public final class TotpGenerator {
         return map;
     }
 
+    private static String percentDecodePath(String value) {
+        return urlDecode(value.replace("+", "%2B"));
+    }
+
     private static String urlDecode(String value) {
-        return URLDecoder.decode(value, StandardCharsets.UTF_8);
+        try {
+            return URLDecoder.decode(value, StandardCharsets.UTF_8.name());
+        } catch (UnsupportedEncodingException ex) {
+            throw new AssertionError(ex);
+        }
     }
 
     private static int parsePositiveInt(String raw, int defaultValue, String fieldName) {
