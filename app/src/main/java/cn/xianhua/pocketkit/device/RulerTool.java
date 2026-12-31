@@ -6,10 +6,15 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.DashPathEffect;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RectF;
 import android.graphics.drawable.ColorDrawable;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
 import android.os.Build;
 import android.util.DisplayMetrics;
 import android.util.TypedValue;
@@ -23,6 +28,7 @@ import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.widget.Button;
 import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.SeekBar;
 import android.widget.TextView;
@@ -129,8 +135,9 @@ public final class RulerTool {
 
         final TextView calibLabel = (TextView) ui.note(formatCalibText(pxPerMm[0], hwDefault));
 
-        // 顶层操作区：直接进入最实用的「全屏贴边直尺」
-        ui.button("📐 进入全屏贴边直尺（贴紧显示区边缘测量）", () -> {
+        // 顶层操作区：直接进入最实用的「全屏贴边直尺」与「全屏交互量角器」
+        final Runnable openProtractor = () -> showProtractorDialog(dialogHolder, act, ui.accent());
+        ui.button("📐 进入全屏贴边直尺（贴紧显示区边缘测量 + 水平仪）", () -> {
             showEdgeRulerDialog(dialogHolder, act, pxPerMm[0], ui.accent(),
                     scaleMode[0], caliperMode[0], (newScale, newCaliper) -> {
                         scaleMode[0] = newScale;
@@ -140,8 +147,10 @@ public final class RulerTool {
                                 .putString(KEY_SCALE_MODE, newScale.prefValue)
                                 .putBoolean(KEY_CALIPER_MODE, newCaliper)
                                 .apply();
-                    });
+                    }, openProtractor);
         });
+
+        ui.button("🧭 打开全屏交互量角器（拖动射线 / 零位参考 / 重力线）", openProtractor);
 
         // 银行卡完整长边（85.60 mm）全屏校准入口：竖直两参照线，不缩放、不做遮蔽式裁剪
         ui.button("💳 银行卡全屏长轴校准（两线相距 85.60 mm）", () -> {
@@ -437,23 +446,45 @@ public final class RulerTool {
 
     /**
      * 对话框持有者：build() 时只注册一次清理，之后每次打开只替换内部引用。
-     * Activity 销毁（addCleanup）与离开可见（onStopAction）都确保关闭，避免窗口泄漏与残留 Activity 引用。
+     * Activity 销毁（addCleanup）与离开可见（onStopAction）都确保先停止传感器再关闭对话框，
+     * 避免窗口泄漏、残留 Activity 引用或后台继续占用传感器。
      */
     private static final class DialogHolder implements Runnable {
         private Dialog current;
+        private Runnable sensorCleanup;
 
         void hold(Dialog dialog) {
-            this.current = dialog;
+            hold(dialog, null);
         }
 
-        /** 正常 dismiss 后立刻松引用，不把一个已关闭的 Dialog（及其 Activity 上下文）留到下次打开。 */
+        void hold(Dialog dialog, Runnable sensorCleanup) {
+            stopSensor();
+            Dialog prev = this.current;
+            this.current = dialog;
+            this.sensorCleanup = sensorCleanup;
+            if (prev != null && prev != dialog && prev.isShowing()) {
+                prev.dismiss();
+            }
+        }
+
+        /** 正常 dismiss 后立刻松引用并停掉关联传感器，不把已关闭的 Dialog 留到下次打开。 */
         void release(Dialog dialog) {
             if (this.current == dialog) {
+                stopSensor();
                 this.current = null;
             }
         }
 
+        private void stopSensor() {
+            Runnable cleanup = sensorCleanup;
+            sensorCleanup = null;
+            if (cleanup != null) {
+                cleanup.run();
+            }
+        }
+
         @Override public void run() {
+            stopSensor();
             Dialog d = current;
             current = null;
             if (d != null && d.isShowing()) {
@@ -463,7 +494,7 @@ public final class RulerTool {
     }
 
     /**
-     * 弹出全屏沉浸式的贴边直尺对话框。
+     * 弹出全屏沉浸式的贴边直尺对话框（内置可开关实时水平仪 HUD 与全屏量角器入口）。
      *
      * 关键次序（修复 Attempt to invoke WindowInsetsController on null DecorView）：
      * 先 setContentView + show()，DecorView 才 attached 到 Window，getInsetsController() 才安全可调用；
@@ -471,12 +502,16 @@ public final class RulerTool {
      */
     private static void showEdgeRulerDialog(DialogHolder holder, Activity act, float pxPerMm,
                                             int accentColor, ScaleMode initialScale,
-                                            boolean initialCaliper, RulerStateSink stateSink) {
+                                            boolean initialCaliper, RulerStateSink stateSink,
+                                            Runnable onOpenProtractor) {
         final Dialog dialog = new Dialog(act, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
         final EdgeRulerView edgeView = new EdgeRulerView(act, pxPerMm, accentColor,
-                initialScale, initialCaliper, stateSink, dialog::dismiss);
-        holder.hold(dialog);
-        dialog.setOnDismissListener(d -> holder.release(dialog));
+                initialScale, initialCaliper, stateSink, dialog::dismiss, onOpenProtractor);
+        holder.hold(dialog, edgeView::stopSensor);
+        dialog.setOnDismissListener(d -> {
+            edgeView.stopSensor();
+            holder.release(dialog);
+        });
 
         // 尺子画布保持零 padding：刻度与游标线直接画到显示区边界，才有物理意义
         dialog.setContentView(edgeView);
@@ -492,16 +527,48 @@ public final class RulerTool {
         }
 
         // 只有底部控制条避开系统栏/手势区，尺子绘制区（本 View 自身 padding 保持 0）不受影响
-        final int barPadH = dp(act, 10f);
+        final int barPadH = dp(act, 12f);
         final int barPadV = dp(act, 12f);
         edgeView.setOnApplyWindowInsetsListener((v, insets) -> {
             if (v.getPaddingTop() != 0 || v.getPaddingBottom() != 0) {
                 v.setPadding(0, 0, 0, 0);
             }
+            edgeView.applySafeTop(safeTop(insets));
             edgeView.applyBarInsets(barPadH, barPadV, safeBottom(insets));
             return insets;
         });
         edgeView.requestApplyInsets();
+    }
+
+    /**
+     * 弹出全屏交互式量角器对话框：可拖动顶点与两条射线，支持内角/补角实时读数、
+     * 自定义零位参考、5° 角度吸附以及按需开启的重力水平参考线。
+     */
+    private static void showProtractorDialog(DialogHolder holder, Activity act, int accentColor) {
+        final Dialog dialog = new Dialog(act, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
+        final ProtractorDialogView protractorView = new ProtractorDialogView(act, accentColor, dialog::dismiss);
+        holder.hold(dialog, protractorView::stopSensor);
+        dialog.setOnDismissListener(d -> {
+            protractorView.stopSensor();
+            holder.release(dialog);
+        });
+
+        dialog.setContentView(protractorView);
+        dialog.setCanceledOnTouchOutside(false);
+        dialog.show();
+
+        Window window = dialog.getWindow();
+        if (window != null) {
+            window.setBackgroundDrawable(new ColorDrawable(Color.parseColor("#0F1718")));
+            window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+            applyFullscreenAfterAttach(window);
+        }
+
+        protractorView.setOnApplyWindowInsetsListener((v, insets) -> {
+            protractorView.applySafeInsets(safeTop(insets), safeBottom(insets));
+            return insets;
+        });
+        protractorView.requestApplyInsets();
     }
 
     /**
@@ -586,8 +653,12 @@ public final class RulerTool {
         }
     }
 
-    /** 全屏贴边直尺视图：支持公制/英制/双边刻度与单线/双线竖直卡尺测量。 */
+    /** 全屏贴边直尺视图：支持公制/英制/双边刻度、单线/双线竖直卡尺测量与可开关水平仪 HUD。 */
     static final class EdgeRulerView extends FrameLayout {
+        private static final float LEVEL_LOCK_TOLERANCE_DEG = 0.5f;
+        private static final float BUBBLE_MAX_DEG = 15f;
+        private static final float LEVEL_SMOOTH_ALPHA = 0.22f;
+
         private final float pxPerMm;
         private final int accentColor;
         private final RulerStateSink stateSink;
@@ -600,10 +671,16 @@ public final class RulerTool {
         private final Button scaleBtn;
         private final Button caliperBtn;
         private final Button flipBtn;
+        private final Button levelBtn;
+        private final Button zeroBtn;
+        private final SensorSession sensorSession;
+        private final boolean hasLevelSensor;
+        private final boolean usingAccelerometer;
 
         private ScaleMode scaleMode;
         private boolean caliperMode;
         private boolean rightEdge = false;
+        private int safeTopInset = 0;
 
         private float cursorY = 0f;
         private boolean cursorInit = false;
@@ -615,9 +692,18 @@ public final class RulerTool {
         private float dragOffset = 0f;
         private boolean singleDragging = false;
 
+        // 水平仪状态：默认关闭，不注册任何传感器
+        private boolean levelEnabled = false;
+        private boolean levelPrimed = false;
+        private float filteredTiltDeg = 0f;
+        private float zeroOffsetDeg = 0f;
+        private boolean zeroActive = false;
+        private String sensorNotice = null;
+
         EdgeRulerView(Context context, float pxPerMm, int accentColor,
                       ScaleMode initialScale, boolean initialCaliper,
-                      RulerStateSink stateSink, Runnable onClose) {
+                      RulerStateSink stateSink, Runnable onClose,
+                      Runnable onOpenProtractor) {
             super(context);
             this.pxPerMm = Math.max(0.1f, pxPerMm);
             this.accentColor = accentColor;
@@ -630,13 +716,51 @@ public final class RulerTool {
             // 尺子画布自身零 padding：刻度从显示区内容顶部（y=0）起算
             setPadding(0, 0, 0, 0);
 
+            SensorManager sm = Sensors.manager(context);
+            Sensor gravity = Sensors.firstOf(sm, Sensor.TYPE_GRAVITY, Sensor.TYPE_ACCELEROMETER);
+            this.hasLevelSensor = gravity != null;
+            this.usingAccelerometer = gravity != null && gravity.getType() == Sensor.TYPE_ACCELEROMETER;
+            if (!hasLevelSensor) {
+                this.sensorNotice = "本机没有重力或加速度传感器，水平仪已禁用。";
+            }
+
+            SensorEventListener levelListener = new SensorEventListener() {
+                @Override public void onSensorChanged(SensorEvent e) {
+                    if (e.values == null || e.values.length < 2) {
+                        return;
+                    }
+                    float rawDeg = SensorMath.edgeTiltDeg(e.values);
+                    if (!levelPrimed) {
+                        filteredTiltDeg = rawDeg;
+                        levelPrimed = true;
+                    } else {
+                        filteredTiltDeg = SensorMath.smoothSignedAngle(
+                                filteredTiltDeg, rawDeg, LEVEL_SMOOTH_ALPHA);
+                    }
+                    invalidate();
+                }
+
+                @Override public void onAccuracyChanged(Sensor sensor, int accuracy) {
+                }
+            };
+            this.sensorSession = hasLevelSensor ? new SensorSession(sm, levelListener, gravity) : null;
+
             // 控制条放底部：上面留出完整、干净的贴边刻度区
             bar = new LinearLayout(context);
-            bar.setOrientation(LinearLayout.HORIZONTAL);
-            bar.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+            bar.setOrientation(LinearLayout.VERTICAL);
             bar.setBackgroundColor(0xCC0D1719);
             bar.setClickable(true);
-            applyBarInsets(dpInt(10), dpInt(12), 0);
+            applyBarInsets(dpInt(12), dpInt(12), 0);
+
+            HorizontalScrollView scroller = new HorizontalScrollView(context);
+            scroller.setHorizontalScrollBarEnabled(false);
+            scroller.setFillViewport(true);
+
+            LinearLayout btnRow = new LinearLayout(context);
+            btnRow.setOrientation(LinearLayout.HORIZONTAL);
+            btnRow.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+
+            int gap = dpInt(6);
 
             scaleBtn = createBarButton(context, scaleMode.buttonLabel, 0xFF26383B, () -> {
                 scaleMode = scaleMode.next();
@@ -644,7 +768,7 @@ public final class RulerTool {
                 notifyStateChanged();
                 invalidate();
             });
-            bar.addView(scaleBtn, barBtnParams(0));
+            btnRow.addView(scaleBtn, barBtnParams(0));
 
             caliperBtn = createBarButton(context, caliperButtonText(), 0xFF26383B, () -> {
                 caliperMode = !caliperMode;
@@ -654,23 +778,48 @@ public final class RulerTool {
                 notifyStateChanged();
                 invalidate();
             });
-            bar.addView(caliperBtn, barBtnParams(dpInt(6)));
+            btnRow.addView(caliperBtn, barBtnParams(gap));
+
+            levelBtn = createBarButton(context, hasLevelSensor ? "水平仪：关" : "无传感器",
+                    hasLevelSensor ? 0xFF26383B : 0xFF3B4648);
+            levelBtn.setEnabled(hasLevelSensor);
+            levelBtn.setOnClickListener(v -> toggleLevel());
+            btnRow.addView(levelBtn, barBtnParams(gap));
+
+            zeroBtn = createBarButton(context, "归零", 0xFF26383B);
+            zeroBtn.setEnabled(false);
+            zeroBtn.setOnClickListener(v -> toggleZero());
+            btnRow.addView(zeroBtn, barBtnParams(gap));
+
+            Button protractorBtn = createBarButton(context, "量角器", 0xFF26383B, () -> {
+                stopSensor();
+                if (onOpenProtractor != null) {
+                    onOpenProtractor.run();
+                }
+            });
+            btnRow.addView(protractorBtn, barBtnParams(gap));
 
             flipBtn = createBarButton(context, "靠左/靠右", 0xFF26383B, () -> {
                 rightEdge = !rightEdge;
                 clampCursor();
                 invalidate();
             });
-            bar.addView(flipBtn, barBtnParams(dpInt(6)));
+            btnRow.addView(flipBtn, barBtnParams(gap));
 
-            Button closeBtn = createBarButton(context, "✕ 退出", accentColor, onClose);
-            bar.addView(closeBtn, barBtnParams(dpInt(6)));
+            Button closeBtn = createBarButton(context, "✕ 退出", accentColor, () -> {
+                stopSensor();
+                onClose.run();
+            });
+            btnRow.addView(closeBtn, barBtnParams(gap));
+
+            scroller.addView(btnRow, new FrameLayout.LayoutParams(-2, -2));
+            bar.addView(scroller, new LinearLayout.LayoutParams(-1, -2));
 
             syncControls();
             addView(bar, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
         }
 
-        private Button createBarButton(Context context, String text, int bgColor, Runnable action) {
+        private Button createBarButton(Context context, String text, int bgColor) {
             Button b = new Button(context);
             b.setText(text);
             b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
@@ -682,9 +831,14 @@ public final class RulerTool {
             b.setMinimumWidth(0);
             b.setMinHeight(dpInt(36));
             b.setMinimumHeight(dpInt(36));
-            int padH = dpInt(8);
-            int padV = dpInt(4);
+            int padH = dpInt(10);
+            int padV = dpInt(6);
             b.setPadding(padH, padV, padH, padV);
+            return b;
+        }
+
+        private Button createBarButton(Context context, String text, int bgColor, Runnable action) {
+            Button b = createBarButton(context, text, bgColor);
             b.setOnClickListener(v -> action.run());
             return b;
         }
@@ -713,6 +867,70 @@ public final class RulerTool {
             }
         }
 
+        private void toggleLevel() {
+            if (!hasLevelSensor || sensorSession == null) {
+                return;
+            }
+            if (levelEnabled) {
+                stopSensor();
+            } else {
+                levelPrimed = false;
+                if (sensorSession.start()) {
+                    levelEnabled = true;
+                    sensorNotice = usingAccelerometer
+                            ? "已改用加速度计代替重力传感器，静止测量更准。"
+                            : null;
+                    updateLevelButtons();
+                    invalidate();
+                } else {
+                    levelEnabled = false;
+                    sensorNotice = "传感器注册失败，无法启动水平仪。";
+                    updateLevelButtons();
+                    invalidate();
+                }
+            }
+        }
+
+        private void toggleZero() {
+            if (!levelEnabled) {
+                return;
+            }
+            if (zeroActive) {
+                zeroOffsetDeg = 0f;
+                zeroActive = false;
+            } else {
+                zeroOffsetDeg = filteredTiltDeg;
+                zeroActive = true;
+            }
+            updateLevelButtons();
+            invalidate();
+        }
+
+        /** 停止水平仪传感器监听并复位按钮状态；重复调用安全。 */
+        void stopSensor() {
+            if (sensorSession != null) {
+                sensorSession.stop();
+            }
+            levelEnabled = false;
+            levelPrimed = false;
+            updateLevelButtons();
+            invalidate();
+        }
+
+        private void updateLevelButtons() {
+            if (!hasLevelSensor) {
+                levelBtn.setText("无传感器");
+                levelBtn.setEnabled(false);
+                levelBtn.setBackgroundColor(0xFF3B4648);
+                zeroBtn.setEnabled(false);
+                return;
+            }
+            levelBtn.setText(levelEnabled ? "水平仪：开" : "水平仪：关");
+            levelBtn.setBackgroundColor(levelEnabled ? accentColor : 0xFF26383B);
+            zeroBtn.setEnabled(levelEnabled);
+            zeroBtn.setText(zeroActive ? "清零" : "归零");
+            zeroBtn.setBackgroundColor(levelEnabled && zeroActive ? 0xFF3A635E : 0xFF26383B);
+        }
         int dpInt(float value) {
             return dp(getContext(), value);
         }
@@ -723,6 +941,15 @@ public final class RulerTool {
 
         float spPx(float value) {
             return spF(getContext(), value);
+        }
+
+        /** 仅记录顶部安全区高度用于 HUD 避让刘海，不改变直尺 View 自身的零 padding。 */
+        void applySafeTop(int topInset) {
+            int clamped = Math.max(0, topInset);
+            if (safeTopInset != clamped) {
+                safeTopInset = clamped;
+                invalidate();
+            }
         }
 
         /** 系统栏/手势区只在控制条上让位，尺子绘制区不受影响。值未变时不动，避免多余的布局请求。 */
@@ -898,6 +1125,13 @@ public final class RulerTool {
 
             // 3. 读数卡片（自动避让活动游标线）
             drawMeasureCard(canvas, w, usable, measuredMm);
+
+            // 4. 实时水平仪 HUD 或无传感器说明（位于刻度对侧，不遮挡刻度与游标线）
+            if (levelEnabled) {
+                drawLevelHud(canvas, w, usable);
+            } else if (sensorNotice != null) {
+                drawSensorNotice(canvas, w, usable, sensorNotice);
+            }
         }
 
         private void drawMetricScale(Canvas canvas, float w, float usable, boolean onRight, boolean dualMode) {
@@ -959,6 +1193,153 @@ public final class RulerTool {
                     }
                 }
             }
+        }
+
+        private boolean overlapsActiveCursor(float top, float bottom, float pad) {
+            float lo = top - pad;
+            float hi = bottom + pad;
+            if (caliperMode) {
+                return (caliperY1 >= lo && caliperY1 <= hi)
+                        || (caliperY2 >= lo && caliperY2 <= hi);
+            }
+            return cursorY >= lo && cursorY <= hi;
+        }
+
+        private void drawLevelHud(Canvas canvas, float w, float usable) {
+            float displayDeg = zeroActive
+                    ? SensorMath.relativeAngle(filteredTiltDeg, zeroOffsetDeg)
+                    : filteredTiltDeg;
+            boolean locked = SensorMath.isLevelLocked(displayDeg, LEVEL_LOCK_TOLERANCE_DEG);
+            float cardOff = SensorMath.signedOffsetFromCardinal(displayDeg);
+            float bubbleNorm = SensorMath.bubble(cardOff, BUBBLE_MAX_DEG);
+
+            float margin = dpPx(12f);
+            float rulerKeepout = Math.min(w * 0.32f, dpPx(118f));
+            float hudW = Math.min(dpPx(212f), Math.max(dpPx(156f), w - rulerKeepout - margin * 2f));
+            float hudH = dpPx(usingAccelerometer ? 116f : 98f);
+            float hudLeft = (scaleMode == ScaleMode.DUAL)
+                    ? (w - hudW) * 0.5f
+                    : (rightEdge ? margin : (w - hudW - margin));
+            float hudTop = safeTopInset + dpPx(12f);
+
+            // 避免 HUD 挡住活动游标线
+            if (overlapsActiveCursor(hudTop, hudTop + hudH, dpPx(16f))) {
+                float altTop = usable - hudH - dpPx(38f);
+                if (altTop > safeTopInset + dpPx(12f)) {
+                    hudTop = altTop;
+                }
+            }
+
+            RectF rect = new RectF(hudLeft, hudTop, hudLeft + hudW, hudTop + hudH);
+            float cornerR = dpPx(12f);
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(0xE6162427);
+            canvas.drawRoundRect(rect, cornerR, cornerR, paint);
+
+            int lockColor = 0xFF4CD964;
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(dpPx(locked ? 1.8f : 1f));
+            paint.setColor(locked ? lockColor : accentColor);
+            canvas.drawRoundRect(rect, cornerR, cornerR, paint);
+
+            // 顶部标题与锁定状态
+            float cx = hudLeft + hudW / 2f;
+            textPaint.setTextAlign(Paint.Align.LEFT);
+            textPaint.setFakeBoldText(false);
+            textPaint.setTextSize(spPx(11f));
+            textPaint.setColor(0xFF92ABAB);
+            canvas.drawText(zeroActive ? "水平仪（相对零位）" : "水平仪", hudLeft + dpPx(10f), hudTop + dpPx(17f), textPaint);
+
+            String lockBadge;
+            if (locked) {
+                boolean nearNinety = Math.abs(Math.abs(displayDeg) - 90f) <= 45f;
+                lockBadge = nearNinety ? "✓ 90° 锁定" : "✓ 0° 锁定";
+            } else {
+                lockBadge = String.format(Locale.US, "偏 %.1f°", SensorMath.distanceToCardinal(displayDeg));
+            }
+            textPaint.setTextAlign(Paint.Align.RIGHT);
+            textPaint.setColor(locked ? lockColor : 0xFFFFD166);
+            textPaint.setFakeBoldText(locked);
+            canvas.drawText(lockBadge, hudLeft + hudW - dpPx(10f), hudTop + dpPx(17f), textPaint);
+
+            // 主角度数字读数
+            textPaint.setTextAlign(Paint.Align.CENTER);
+            textPaint.setTextSize(spPx(22f));
+            textPaint.setFakeBoldText(true);
+            textPaint.setColor(locked ? lockColor : Color.WHITE);
+            String degText = levelPrimed
+                    ? String.format(Locale.US, "%+.1f°", displayDeg)
+                    : "读取中…";
+            canvas.drawText(degText, cx, hudTop + dpPx(46f), textPaint);
+
+            // 水平气泡条
+            float trackLeft = hudLeft + dpPx(14f);
+            float trackRight = hudLeft + hudW - dpPx(14f);
+            float trackCy = hudTop + dpPx(72f);
+            float trackH = dpPx(14f);
+            RectF track = new RectF(trackLeft, trackCy - trackH / 2f, trackRight, trackCy + trackH / 2f);
+
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(0xFF0D1719);
+            canvas.drawRoundRect(track, trackH / 2f, trackH / 2f, paint);
+
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(dpPx(0.8f));
+            paint.setColor(0xFF3B5559);
+            canvas.drawRoundRect(track, trackH / 2f, trackH / 2f, paint);
+
+            // 中央 ±0.5° 锁定标记线
+            float centerGap = dpPx(9f);
+            paint.setColor(locked ? lockColor : 0xFF65CEC1);
+            paint.setStrokeWidth(dpPx(1f));
+            canvas.drawLine(cx - centerGap, trackCy - trackH / 2f, cx - centerGap, trackCy + trackH / 2f, paint);
+            canvas.drawLine(cx + centerGap, trackCy - trackH / 2f, cx + centerGap, trackCy + trackH / 2f, paint);
+
+            // 气泡圆点
+            float bubbleR = trackH * 0.42f;
+            float travel = Math.max(0f, (trackRight - trackLeft) / 2f - bubbleR - dpPx(2f));
+            float bx = cx + bubbleNorm * travel;
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(locked ? lockColor : 0xFFFFD166);
+            canvas.drawCircle(bx, trackCy, bubbleR, paint);
+
+            if (usingAccelerometer) {
+                textPaint.setTextAlign(Paint.Align.CENTER);
+                textPaint.setFakeBoldText(false);
+                textPaint.setTextSize(spPx(10f));
+                textPaint.setColor(0xFF92ABAB);
+                canvas.drawText("加速度计模式：静止测量更准", cx, hudTop + hudH - dpPx(8f), textPaint);
+            }
+        }
+
+        private void drawSensorNotice(Canvas canvas, float w, float usable, String note) {
+            float margin = dpPx(12f);
+            float rulerKeepout = Math.min(w * 0.28f, dpPx(100f));
+            textPaint.setTextAlign(Paint.Align.CENTER);
+            textPaint.setFakeBoldText(false);
+            textPaint.setTextSize(spPx(10f));
+            float maxW = Math.max(dpPx(140f), w - rulerKeepout - margin * 2f);
+            float boxW = Math.min(maxW, Math.max(dpPx(150f), textPaint.measureText(note) + dpPx(20f)));
+            float boxH = dpPx(34f);
+            float left = (scaleMode == ScaleMode.DUAL)
+                    ? (w - boxW) * 0.5f
+                    : (rightEdge ? margin : (w - boxW - margin));
+            float top = safeTopInset + dpPx(12f);
+            if (overlapsActiveCursor(top, top + boxH, dpPx(12f))) {
+                top = Math.max(safeTopInset + dpPx(12f), usable - boxH - dpPx(38f));
+            }
+            RectF rect = new RectF(left, top, left + boxW, top + boxH);
+            float cornerR = dpPx(8f);
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(0xCC1B2B2E);
+            canvas.drawRoundRect(rect, cornerR, cornerR, paint);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(dpPx(0.8f));
+            paint.setColor(0xFF5B6E72);
+            canvas.drawRoundRect(rect, cornerR, cornerR, paint);
+
+            textPaint.setColor(0xFFC3D6D4);
+            canvas.drawText(note, left + boxW / 2f, top + boxH * 0.65f, textPaint);
         }
 
         private void drawImperialScale(Canvas canvas, float w, float usable, boolean onRight, boolean dualMode) {
@@ -1149,6 +1530,685 @@ public final class RulerTool {
                 textPaint.setTextSize(Math.max(spPx(9f), desiredSizePx * scale));
             }
             canvas.drawText(text, cx, baselineY, textPaint);
+        }
+    }
+
+    /** 全屏交互式量角器视图：顶部读数区 + 可拖动顶点与双射线画布 + 底部控制条。 */
+    static final class ProtractorDialogView extends LinearLayout {
+        private static final float GRAVITY_SMOOTH_ALPHA = 0.22f;
+
+        private final int accentColor;
+        private final LinearLayout topHud;
+        private final TextView angleReadout;
+        private final TextView detailReadout;
+        private final TextView sensorNoteView;
+        private final ProtractorCanvasView canvasView;
+        private final LinearLayout bottomBar;
+        private final Button zeroRefBtn;
+        private final Button snapBtn;
+        private final Button gravityBtn;
+
+        private final SensorSession sensorSession;
+        private final boolean hasGravitySensor;
+        private final boolean usingAccelerometer;
+        private boolean gravityEnabled = false;
+        private boolean gravityPrimed = false;
+        private float gravityTiltDeg = 0f;
+
+        ProtractorDialogView(Context context, int accentColor, Runnable onClose) {
+            super(context);
+            this.accentColor = accentColor;
+            setOrientation(VERTICAL);
+            setBackgroundColor(Color.parseColor("#0D1719"));
+
+            SensorManager sm = Sensors.manager(context);
+            Sensor gravity = Sensors.firstOf(sm, Sensor.TYPE_GRAVITY, Sensor.TYPE_ACCELEROMETER);
+            this.hasGravitySensor = gravity != null;
+            this.usingAccelerometer = gravity != null && gravity.getType() == Sensor.TYPE_ACCELEROMETER;
+
+            SensorEventListener gravityListener = new SensorEventListener() {
+                @Override public void onSensorChanged(SensorEvent e) {
+                    if (e.values == null || e.values.length < 2) {
+                        return;
+                    }
+                    float raw = SensorMath.edgeTiltDeg(e.values);
+                    if (!gravityPrimed) {
+                        gravityTiltDeg = raw;
+                        gravityPrimed = true;
+                    } else {
+                        gravityTiltDeg = SensorMath.smoothSignedAngle(
+                                gravityTiltDeg, raw, GRAVITY_SMOOTH_ALPHA);
+                    }
+                    canvasView.setGravityReference(true, gravityTiltDeg);
+                    refreshReadouts();
+                }
+
+                @Override public void onAccuracyChanged(Sensor sensor, int accuracy) {
+                }
+            };
+            this.sensorSession = hasGravitySensor ? new SensorSession(sm, gravityListener, gravity) : null;
+
+            // 顶部读数 HUD（安全区由 applySafeInsets 负责）
+            topHud = new LinearLayout(context);
+            topHud.setOrientation(VERTICAL);
+            topHud.setBackgroundColor(Color.parseColor("#132023"));
+            int padH = dp(context, 14);
+            int padV = dp(context, 10);
+            topHud.setPadding(padH, padV, padH, padV);
+
+            angleReadout = new TextView(context);
+            angleReadout.setTextSize(20);
+            angleReadout.setTextColor(Color.WHITE);
+            topHud.addView(angleReadout, new LinearLayout.LayoutParams(-1, -2));
+
+            detailReadout = new TextView(context);
+            detailReadout.setTextSize(12);
+            detailReadout.setTextColor(Color.parseColor("#92ABAB"));
+            topHud.addView(detailReadout, new LinearLayout.LayoutParams(-1, -2));
+
+            sensorNoteView = new TextView(context);
+            sensorNoteView.setTextSize(11);
+            sensorNoteView.setTextColor(Color.parseColor("#FFD166"));
+            sensorNoteView.setVisibility(View.GONE);
+            topHud.addView(sensorNoteView, new LinearLayout.LayoutParams(-1, -2));
+
+            addView(topHud, new LinearLayout.LayoutParams(-1, -2));
+
+            // 交互式量角器画布
+            canvasView = new ProtractorCanvasView(context, accentColor, this::refreshReadouts);
+            addView(canvasView, new LinearLayout.LayoutParams(-1, 0, 1f));
+
+            // 底部控制条
+            bottomBar = new LinearLayout(context);
+            bottomBar.setOrientation(VERTICAL);
+            bottomBar.setBackgroundColor(Color.parseColor("#CC0D1719"));
+            bottomBar.setPadding(dp(context, 10), dp(context, 10), dp(context, 10), dp(context, 10));
+
+            HorizontalScrollView scroller = new HorizontalScrollView(context);
+            scroller.setHorizontalScrollBarEnabled(false);
+            scroller.setFillViewport(true);
+
+            LinearLayout row = new LinearLayout(context);
+            row.setOrientation(HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            int gap = dp(context, 8);
+
+            zeroRefBtn = createActionBtn(context, "设边1为零位", Color.parseColor("#26383B"));
+            zeroRefBtn.setOnClickListener(v -> {
+                canvasView.toggleZeroReference();
+                updateControls();
+                refreshReadouts();
+            });
+            row.addView(zeroRefBtn, btnLp(0));
+
+            snapBtn = createActionBtn(context, "5°吸附：关", Color.parseColor("#26383B"));
+            snapBtn.setOnClickListener(v -> {
+                canvasView.toggleSnap();
+                updateControls();
+                refreshReadouts();
+            });
+            row.addView(snapBtn, btnLp(gap));
+
+            gravityBtn = createActionBtn(context, hasGravitySensor ? "重力线：关" : "无重力传感器",
+                    hasGravitySensor ? Color.parseColor("#26383B") : Color.parseColor("#3B4648"));
+            gravityBtn.setEnabled(hasGravitySensor);
+            gravityBtn.setOnClickListener(v -> toggleGravityRef());
+            row.addView(gravityBtn, btnLp(gap));
+
+            Button resetBtn = createActionBtn(context, "重置", Color.parseColor("#26383B"));
+            resetBtn.setOnClickListener(v -> {
+                canvasView.resetGeometry();
+                updateControls();
+                refreshReadouts();
+            });
+            row.addView(resetBtn, btnLp(gap));
+
+            Button closeBtn = createActionBtn(context, "✕ 退出", accentColor);
+            closeBtn.setOnClickListener(v -> {
+                stopSensor();
+                onClose.run();
+            });
+            row.addView(closeBtn, btnLp(gap));
+
+            scroller.addView(row, new FrameLayout.LayoutParams(-2, -2));
+            bottomBar.addView(scroller, new LinearLayout.LayoutParams(-1, -2));
+            addView(bottomBar, new LinearLayout.LayoutParams(-1, -2));
+
+            if (!hasGravitySensor) {
+                sensorNoteView.setText("本机没有重力或加速度传感器，重力水平参考线已禁用。");
+                sensorNoteView.setVisibility(View.VISIBLE);
+            }
+            updateControls();
+            refreshReadouts();
+        }
+
+        private Button createActionBtn(Context context, String label, int bgColor) {
+            Button b = new Button(context);
+            b.setText(label);
+            b.setTextSize(12);
+            b.setTextColor(Color.WHITE);
+            b.setBackgroundColor(bgColor);
+            b.setAllCaps(false);
+            b.setMinWidth(0);
+            b.setMinimumWidth(0);
+            int ph = dp(context, 12);
+            int pv = dp(context, 8);
+            b.setPadding(ph, pv, ph, pv);
+            return b;
+        }
+
+        private LinearLayout.LayoutParams btnLp(int leftMargin) {
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+            lp.leftMargin = leftMargin;
+            return lp;
+        }
+
+        void applySafeInsets(int topInset, int bottomInset) {
+            int ph = dp(getContext(), 14);
+            int pt = dp(getContext(), 10) + Math.max(0, topInset);
+            int pbTop = dp(getContext(), 10);
+            if (topHud.getPaddingTop() != pt) {
+                topHud.setPadding(ph, pt, ph, pbTop);
+            }
+            int bh = dp(getContext(), 10);
+            int bb = dp(getContext(), 10) + Math.max(0, bottomInset);
+            if (bottomBar.getPaddingBottom() != bb) {
+                bottomBar.setPadding(bh, bh, bh, bb);
+            }
+        }
+
+        private void toggleGravityRef() {
+            if (!hasGravitySensor || sensorSession == null) {
+                return;
+            }
+            if (gravityEnabled) {
+                stopSensor();
+            } else {
+                gravityPrimed = false;
+                if (sensorSession.start()) {
+                    gravityEnabled = true;
+                    canvasView.setGravityReference(true, gravityTiltDeg);
+                    if (usingAccelerometer) {
+                        sensorNoteView.setText("已改用加速度计代替重力传感器，静止测量更准。");
+                        sensorNoteView.setVisibility(View.VISIBLE);
+                    } else {
+                        sensorNoteView.setVisibility(View.GONE);
+                    }
+                    updateControls();
+                    refreshReadouts();
+                } else {
+                    gravityEnabled = false;
+                    sensorNoteView.setText("传感器注册失败，无法开启重力参考线。");
+                    sensorNoteView.setVisibility(View.VISIBLE);
+                    updateControls();
+                }
+            }
+        }
+
+        void stopSensor() {
+            if (sensorSession != null) {
+                sensorSession.stop();
+            }
+            gravityEnabled = false;
+            gravityPrimed = false;
+            canvasView.setGravityReference(false, 0f);
+            if (hasGravitySensor) {
+                sensorNoteView.setVisibility(View.GONE);
+            }
+            updateControls();
+            refreshReadouts();
+        }
+
+        private void updateControls() {
+            boolean zeroOn = canvasView.isZeroRefActive();
+            zeroRefBtn.setText(zeroOn ? "清除零位" : "设边1为零位");
+            zeroRefBtn.setBackgroundColor(zeroOn ? Color.parseColor("#3A635E") : Color.parseColor("#26383B"));
+
+            boolean snapOn = canvasView.isSnapEnabled();
+            snapBtn.setText(snapOn ? "5°吸附：开" : "5°吸附：关");
+            snapBtn.setBackgroundColor(snapOn ? Color.parseColor("#3A635E") : Color.parseColor("#26383B"));
+
+            if (hasGravitySensor) {
+                gravityBtn.setText(gravityEnabled ? "重力线：开" : "重力线：关");
+                gravityBtn.setBackgroundColor(gravityEnabled ? accentColor : Color.parseColor("#26383B"));
+            }
+        }
+
+        private void refreshReadouts() {
+            float interior = canvasView.interiorAngleDeg();
+            float supplementary = SensorMath.supplementaryAngle(interior);
+            angleReadout.setText(String.format(Locale.US, "夹角 %.1f°   ｜   补角 %.1f°", interior, supplementary));
+
+            float rayA = canvasView.rayARelativeDeg();
+            float rayB = canvasView.rayBRelativeDeg();
+            StringBuilder detail = new StringBuilder();
+            detail.append(String.format(Locale.US, "边1 %.1f° · 边2 %.1f°", rayA, rayB));
+            if (canvasView.isZeroRefActive()) {
+                detail.append(" · 自定义零位");
+            }
+            if (canvasView.isSnapEnabled()) {
+                detail.append(" · 5°吸附");
+            }
+            if (gravityEnabled) {
+                detail.append(gravityPrimed
+                        ? String.format(Locale.US, " · 重力倾角 %+.1f°", gravityTiltDeg)
+                        : " · 重力读取中…");
+            }
+            detailReadout.setText(detail.toString());
+        }
+    }
+
+    /**
+     * 全屏交互量角器画布：支持拖动顶点 V 与两条射线手柄 A、B，绘制 360° 刻度盘、
+     * 夹角扇形与可选重力水平参考线。
+     */
+    static final class ProtractorCanvasView extends View {
+        private static final int DRAG_NONE = 0;
+        private static final int DRAG_VERTEX = 1;
+        private static final int DRAG_RAY_A = 2;
+        private static final int DRAG_RAY_B = 3;
+        private static final float SNAP_STEP_DEG = 5f;
+
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint dashedPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final int accentColor;
+        private final Runnable onChange;
+
+        private boolean initialized = false;
+        private float vx, vy;
+        private float ax, ay;
+        private float bx, by;
+        private int activeDrag = DRAG_NONE;
+
+        private float zeroRefDeg = 0f;
+        private boolean zeroRefActive = false;
+        private boolean snapEnabled = false;
+        private boolean gravityRefActive = false;
+        private float gravityTiltDeg = 0f;
+
+        ProtractorCanvasView(Context context, int accentColor, Runnable onChange) {
+            super(context);
+            this.accentColor = accentColor;
+            this.onChange = onChange;
+            paint.setStrokeCap(Paint.Cap.ROUND);
+            dashedPaint.setStyle(Paint.Style.STROKE);
+            dashedPaint.setStrokeWidth(3f);
+            dashedPaint.setColor(Color.parseColor("#4CD964"));
+            dashedPaint.setPathEffect(new DashPathEffect(new float[]{18f, 12f}, 0f));
+        }
+
+        boolean isZeroRefActive() {
+            return zeroRefActive;
+        }
+
+        boolean isSnapEnabled() {
+            return snapEnabled;
+        }
+
+        void toggleZeroReference() {
+            if (zeroRefActive) {
+                zeroRefDeg = 0f;
+                zeroRefActive = false;
+            } else {
+                zeroRefDeg = SensorMath.rayAngleDeg(vx, vy, ax, ay);
+                zeroRefActive = true;
+            }
+            invalidate();
+        }
+
+        void toggleSnap() {
+            snapEnabled = !snapEnabled;
+            if (snapEnabled && initialized) {
+                snapHandleToStep(true);
+                snapHandleToStep(false);
+            }
+            invalidate();
+        }
+
+        void setGravityReference(boolean active, float tiltDeg) {
+            this.gravityRefActive = active;
+            this.gravityTiltDeg = tiltDeg;
+            invalidate();
+        }
+
+        void resetGeometry() {
+            zeroRefDeg = 0f;
+            zeroRefActive = false;
+            initialized = false;
+            initGeometryIfNeeded(getWidth(), getHeight());
+            if (snapEnabled && initialized) {
+                snapHandleToStep(true);
+                snapHandleToStep(false);
+            }
+            invalidate();
+        }
+
+        float interiorAngleDeg() {
+            if (!initialized) {
+                return 45f;
+            }
+            return SensorMath.angleBetweenPoints(vx, vy, ax, ay, bx, by);
+        }
+
+        float rayARelativeDeg() {
+            if (!initialized) {
+                return 0f;
+            }
+            return SensorMath.normalizeHeading(SensorMath.rayAngleDeg(vx, vy, ax, ay) - zeroRefDeg);
+        }
+
+        float rayBRelativeDeg() {
+            if (!initialized) {
+                return 45f;
+            }
+            return SensorMath.normalizeHeading(SensorMath.rayAngleDeg(vx, vy, bx, by) - zeroRefDeg);
+        }
+
+        private void initGeometryIfNeeded(int w, int h) {
+            if (w <= 0 || h <= 0) {
+                return;
+            }
+            float margin = dp(getContext(), 28f);
+            if (!initialized) {
+                vx = w * 0.5f;
+                vy = h * 0.55f;
+                float r = Math.max(dp(getContext(), 90f), Math.min(w, h) * 0.34f);
+                ax = clampX(vx + r, w, margin);
+                ay = clampY(vy, h, margin);
+                double radB = Math.toRadians(-45d);
+                bx = clampX(vx + (float) (Math.cos(radB) * r), w, margin);
+                by = clampY(vy + (float) (Math.sin(radB) * r), h, margin);
+                initialized = true;
+            } else {
+                vx = clampX(vx, w, margin);
+                vy = clampY(vy, h, margin);
+                ax = clampX(ax, w, margin);
+                ay = clampY(ay, h, margin);
+                bx = clampX(bx, w, margin);
+                by = clampY(by, h, margin);
+            }
+        }
+
+        private void snapHandleToStep(boolean isA) {
+            float hx = isA ? ax : bx;
+            float hy = isA ? ay : by;
+            float dist = (float) Math.hypot(hx - vx, hy - vy);
+            float minDist = dp(getContext(), 48f);
+            if (dist < minDist) {
+                dist = minDist;
+            }
+            float rawDeg = SensorMath.rayAngleDeg(vx, vy, hx, hy);
+            float snappedDeg = SensorMath.snapAngleDeg(rawDeg - zeroRefDeg, SNAP_STEP_DEG) + zeroRefDeg;
+            double rad = Math.toRadians(snappedDeg);
+            float margin = dp(getContext(), 24f);
+            float nx = clampX(vx + (float) (Math.cos(rad) * dist), getWidth(), margin);
+            float ny = clampY(vy + (float) (Math.sin(rad) * dist), getHeight(), margin);
+            if (isA) {
+                ax = nx;
+                ay = ny;
+            } else {
+                bx = nx;
+                by = ny;
+            }
+        }
+
+        private static float clampX(float x, float w, float margin) {
+            return Math.max(margin, Math.min(Math.max(margin, w - margin), x));
+        }
+
+        private static float clampY(float y, float h, float margin) {
+            return Math.max(margin, Math.min(Math.max(margin, h - margin), y));
+        }
+
+        @Override protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+            super.onSizeChanged(w, h, oldw, oldh);
+            initGeometryIfNeeded(w, h);
+            if (onChange != null) {
+                onChange.run();
+            }
+        }
+
+        @Override public boolean onTouchEvent(MotionEvent event) {
+            if (!initialized) {
+                return super.onTouchEvent(event);
+            }
+            float x = event.getX();
+            float y = event.getY();
+            float margin = dp(getContext(), 24f);
+            float hitRadius = dp(getContext(), 42f);
+
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN: {
+                    float dV = (float) Math.hypot(x - vx, y - vy);
+                    float dA = (float) Math.hypot(x - ax, y - ay);
+                    float dB = (float) Math.hypot(x - bx, y - by);
+                    if (dV <= hitRadius && dV <= dA && dV <= dB) {
+                        activeDrag = DRAG_VERTEX;
+                    } else if (dA <= hitRadius && dA <= dB) {
+                        activeDrag = DRAG_RAY_A;
+                    } else if (dB <= hitRadius) {
+                        activeDrag = DRAG_RAY_B;
+                    } else {
+                        // 点在空白处时就近吸附最近的一条射线，便于单手快速测角
+                        activeDrag = (dA <= dB) ? DRAG_RAY_A : DRAG_RAY_B;
+                        updateRayPosition(activeDrag == DRAG_RAY_A, x, y, margin);
+                    }
+                    ViewParent parent = getParent();
+                    if (parent != null) {
+                        parent.requestDisallowInterceptTouchEvent(true);
+                    }
+                    if (onChange != null) {
+                        onChange.run();
+                    }
+                    invalidate();
+                    return true;
+                }
+                case MotionEvent.ACTION_MOVE: {
+                    if (activeDrag == DRAG_VERTEX) {
+                        float nx = clampX(x, getWidth(), margin);
+                        float ny = clampY(y, getHeight(), margin);
+                        float dx = nx - vx;
+                        float dy = ny - vy;
+                        vx = nx;
+                        vy = ny;
+                        ax = clampX(ax + dx, getWidth(), margin);
+                        ay = clampY(ay + dy, getHeight(), margin);
+                        bx = clampX(bx + dx, getWidth(), margin);
+                        by = clampY(by + dy, getHeight(), margin);
+                    } else if (activeDrag == DRAG_RAY_A) {
+                        updateRayPosition(true, x, y, margin);
+                    } else if (activeDrag == DRAG_RAY_B) {
+                        updateRayPosition(false, x, y, margin);
+                    }
+                    if (onChange != null) {
+                        onChange.run();
+                    }
+                    invalidate();
+                    return true;
+                }
+                case MotionEvent.ACTION_UP:
+                    activeDrag = DRAG_NONE;
+                    performClick();
+                    invalidate();
+                    return true;
+                case MotionEvent.ACTION_CANCEL:
+                    activeDrag = DRAG_NONE;
+                    invalidate();
+                    return true;
+                default:
+                    return super.onTouchEvent(event);
+            }
+        }
+
+        private void updateRayPosition(boolean isA, float tx, float ty, float margin) {
+            float clampedX = clampX(tx, getWidth(), margin);
+            float clampedY = clampY(ty, getHeight(), margin);
+            if (snapEnabled) {
+                float dist = Math.max(dp(getContext(), 48f), (float) Math.hypot(clampedX - vx, clampedY - vy));
+                float rawDeg = SensorMath.rayAngleDeg(vx, vy, clampedX, clampedY);
+                float snapped = SensorMath.snapAngleDeg(rawDeg - zeroRefDeg, SNAP_STEP_DEG) + zeroRefDeg;
+                double rad = Math.toRadians(snapped);
+                clampedX = clampX(vx + (float) (Math.cos(rad) * dist), getWidth(), margin);
+                clampedY = clampY(vy + (float) (Math.sin(rad) * dist), getHeight(), margin);
+            }
+            if (isA) {
+                ax = clampedX;
+                ay = clampedY;
+            } else {
+                bx = clampedX;
+                by = clampedY;
+            }
+        }
+
+        @Override public boolean performClick() {
+            return super.performClick();
+        }
+
+        @Override protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            int w = getWidth();
+            int h = getHeight();
+            if (w <= 0 || h <= 0) {
+                return;
+            }
+            initGeometryIfNeeded(w, h);
+
+            float dialRadius = Math.max(dp(getContext(), 88f), Math.min(w, h) * 0.36f);
+
+            // 1. 360° 刻度盘（跟随零位参考旋转）
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(2f);
+            paint.setColor(Color.parseColor("#2B4246"));
+            canvas.drawCircle(vx, vy, dialRadius, paint);
+            canvas.drawCircle(vx, vy, dialRadius * 0.55f, paint);
+
+            textPaint.setTextAlign(Paint.Align.CENTER);
+            textPaint.setFakeBoldText(false);
+            textPaint.setTextSize(dp(getContext(), 10f));
+            for (int deg = 0; deg < 360; deg += 5) {
+                double rad = Math.toRadians(deg + zeroRefDeg);
+                boolean isMajor = deg % 30 == 0;
+                boolean isMid = deg % 10 == 0;
+                float tickLen = isMajor ? dp(getContext(), 14f)
+                        : (isMid ? dp(getContext(), 9f) : dp(getContext(), 5f));
+                paint.setStrokeWidth(isMajor ? 2.4f : 1.2f);
+                paint.setColor(deg == 0 ? accentColor : (isMajor ? Color.parseColor("#87A6A4") : Color.parseColor("#3E585C")));
+                float cos = (float) Math.cos(rad);
+                float sin = (float) Math.sin(rad);
+                canvas.drawLine(vx + cos * (dialRadius - tickLen), vy + sin * (dialRadius - tickLen),
+                        vx + cos * dialRadius, vy + sin * dialRadius, paint);
+
+                if (isMajor) {
+                    float labelR = dialRadius + dp(getContext(), 14f);
+                    textPaint.setColor(deg == 0 ? accentColor : Color.parseColor("#92ABAB"));
+                    canvas.drawText(deg + "°", vx + cos * labelR,
+                            vy + sin * labelR + dp(getContext(), 3.5f), textPaint);
+                }
+            }
+
+            // 零位基准线
+            double zeroRad = Math.toRadians(zeroRefDeg);
+            paint.setStrokeWidth(1.6f);
+            paint.setColor(Color.parseColor("#4D65CEC1"));
+            canvas.drawLine(vx - (float) Math.cos(zeroRad) * dialRadius,
+                    vy - (float) Math.sin(zeroRad) * dialRadius,
+                    vx + (float) Math.cos(zeroRad) * dialRadius,
+                    vy + (float) Math.sin(zeroRad) * dialRadius, paint);
+
+            // 2. 可选重力水平参考线（穿过顶点，实时随手机姿态水平）
+            if (gravityRefActive) {
+                double gRad = Math.toRadians(gravityTiltDeg);
+                float span = Math.max(w, h);
+                float gx = (float) Math.cos(gRad) * span;
+                float gy = (float) Math.sin(gRad) * span;
+                canvas.drawLine(vx - gx, vy - gy, vx + gx, vy + gy, dashedPaint);
+
+                textPaint.setTextAlign(Paint.Align.LEFT);
+                textPaint.setColor(Color.parseColor("#4CD964"));
+                textPaint.setTextSize(dp(getContext(), 11f));
+                canvas.drawText("重力水平线", vx + (float) Math.cos(gRad) * (dialRadius * 0.62f),
+                        vy + (float) Math.sin(gRad) * (dialRadius * 0.62f) - dp(getContext(), 6f), textPaint);
+            }
+
+            // 3. 两条射线之间的内角扇形弧
+            float angleA = SensorMath.rayAngleDeg(vx, vy, ax, ay);
+            float angleB = SensorMath.rayAngleDeg(vx, vy, bx, by);
+            float sweep = SensorMath.wrapSignedAngle(angleB - angleA);
+            float arcR = dialRadius * 0.42f;
+            RectF arcOval = new RectF(vx - arcR, vy - arcR, vx + arcR, vy + arcR);
+
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(Color.parseColor("#3365CEC1"));
+            canvas.drawArc(arcOval, angleA, sweep, true, paint);
+
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(3f);
+            paint.setColor(accentColor);
+            canvas.drawArc(arcOval, angleA, sweep, false, paint);
+
+            // 扇形中点标出当前夹角
+            double midRad = Math.toRadians(angleA + sweep / 2f);
+            float textR = arcR + dp(getContext(), 22f);
+            textPaint.setTextAlign(Paint.Align.CENTER);
+            textPaint.setFakeBoldText(true);
+            textPaint.setTextSize(dp(getContext(), 15f));
+            textPaint.setColor(Color.WHITE);
+            canvas.drawText(String.format(Locale.US, "%.1f°", interiorAngleDeg()),
+                    vx + (float) Math.cos(midRad) * textR,
+                    vy + (float) Math.sin(midRad) * textR + dp(getContext(), 5f), textPaint);
+
+            // 4. 两条射线与拖拽手柄
+            drawRay(canvas, ax, ay, Color.parseColor("#FFD166"), "边1", activeDrag == DRAG_RAY_A);
+            drawRay(canvas, bx, by, Color.parseColor("#65CEC1"), "边2", activeDrag == DRAG_RAY_B);
+
+            // 5. 可拖动顶点
+            float vR = dp(getContext(), 11f);
+            if (activeDrag == DRAG_VERTEX) {
+                paint.setStyle(Paint.Style.STROKE);
+                paint.setStrokeWidth(3f);
+                paint.setColor(Color.parseColor("#80FFFFFF"));
+                canvas.drawCircle(vx, vy, vR + dp(getContext(), 8f), paint);
+            }
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(Color.WHITE);
+            canvas.drawCircle(vx, vy, vR, paint);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(3f);
+            paint.setColor(accentColor);
+            canvas.drawCircle(vx, vy, vR, paint);
+
+            // 底部交互提示
+            textPaint.setTextAlign(Paint.Align.CENTER);
+            textPaint.setFakeBoldText(false);
+            textPaint.setTextSize(dp(getContext(), 11f));
+            textPaint.setColor(Color.parseColor("#6F8D90"));
+            canvas.drawText("拖动白色顶点移动圆心，拖动边1/边2手柄对齐物体夹角",
+                    w / 2f, h - dp(getContext(), 10f), textPaint);
+        }
+
+        private void drawRay(Canvas canvas, float hx, float hy, int color, String label, boolean active) {
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(active ? 5f : 3.5f);
+            paint.setColor(color);
+            canvas.drawLine(vx, vy, hx, hy, paint);
+
+            float handleR = dp(getContext(), 14f);
+            if (active) {
+                paint.setStyle(Paint.Style.STROKE);
+                paint.setStrokeWidth(3f);
+                paint.setColor(color);
+                canvas.drawCircle(hx, hy, handleR + dp(getContext(), 8f), paint);
+            }
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(color);
+            canvas.drawCircle(hx, hy, handleR, paint);
+
+            textPaint.setTextAlign(Paint.Align.CENTER);
+            textPaint.setFakeBoldText(true);
+            textPaint.setTextSize(dp(getContext(), 10f));
+            textPaint.setColor(Color.parseColor("#0D1719"));
+            canvas.drawText(label, hx, hy + dp(getContext(), 3.5f), textPaint);
         }
     }
 
@@ -1710,16 +2770,8 @@ public final class RulerTool {
         }
 
         private float angleBetween() {
-            double ax = points[2] - points[0];
-            double ay = points[3] - points[1];
-            double bx = points[4] - points[0];
-            double by = points[5] - points[1];
-            double na = Math.hypot(ax, ay);
-            double nb = Math.hypot(bx, by);
-            if (na == 0 || nb == 0) return 0f;
-            double cos = (ax * bx + ay * by) / (na * nb);
-            cos = Math.max(-1d, Math.min(1d, cos));
-            return (float) Math.toDegrees(Math.acos(cos));
+            return SensorMath.angleBetweenPoints(
+                    points[0], points[1], points[2], points[3], points[4], points[5]);
         }
     }
 }
