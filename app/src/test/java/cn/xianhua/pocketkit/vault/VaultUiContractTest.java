@@ -2,8 +2,6 @@ package cn.xianhua.pocketkit.vault;
 
 import org.junit.Test;
 
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Path;
 
 import cn.xianhua.pocketkit.TestPaths;
@@ -32,13 +30,13 @@ public class VaultUiContractTest {
         assertTrue(ToolCatalog.keywords("K01").contains("vault"));
 
         Path root = TestPaths.repoRoot();
-        String manifest = Files.readString(root.resolve("app/src/main/AndroidManifest.xml"), StandardCharsets.UTF_8);
+        String manifest = TestPaths.readUtf8(root.resolve("app/src/main/AndroidManifest.xml"));
         assertTrue("VaultActivity must be registered in AndroidManifest.xml",
                 manifest.contains("android:name=\".VaultActivity\""));
         assertTrue("VaultActivity must be non-exported",
                 manifest.contains("android:name=\".VaultActivity\" android:label=\"拾用·离线密码保险库\" android:exported=\"false\""));
 
-        String catalogJson = Files.readString(root.resolve("app/src/main/assets/selected-tools.json"), StandardCharsets.UTF_8);
+        String catalogJson = TestPaths.readUtf8(root.resolve("app/src/main/assets/selected-tools.json"));
         assertTrue(catalogJson.contains("\"id\": \"K01\""));
         assertTrue(catalogJson.contains("\"module\": \"VaultActivity\""));
     }
@@ -46,8 +44,8 @@ public class VaultUiContractTest {
     @Test
     public void vaultActivityEnforcesFlagSecureAndZeroPlaintextLogging() throws Exception {
         Path root = TestPaths.repoRoot();
-        String activitySrc = Files.readString(
-                root.resolve("app/src/main/java/cn/xianhua/pocketkit/VaultActivity.java"), StandardCharsets.UTF_8);
+        String activitySrc = TestPaths.readUtf8(
+                root.resolve("app/src/main/java/cn/xianhua/pocketkit/VaultActivity.java"));
 
         assertTrue("VaultActivity must apply FLAG_SECURE to Activity window",
                 activitySrc.contains("getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE)"));
