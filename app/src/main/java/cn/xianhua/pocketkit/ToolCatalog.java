@@ -85,6 +85,7 @@ public final class ToolCatalog {
             case "M06": return "哈希 校验 hash MD5 SHA1 SHA256 SHA512 CRC32 校验和 一致性";
             // 原有专项工具
             case "V01": return "文字转语音 朗读 TTS 录音变声 音频变声转换 048 V02";
+            case "V03": return "悬浮球 录音 变声 语音 悬浮窗 后台录音 overlay voice changer";
             case "R01": return "阅读 Markdown MD TXT HTML EPUB PDF DOCX XLSX PPTX 文档 电子书 代码 预览";
             case "I01": return "截图 贴屏 悬浮图 参考图 钉图 对照";
             case "I02": return "图片修字 修图 去字 消字 补字 复制 取样 修补";
@@ -120,7 +121,17 @@ public final class ToolCatalog {
             case "018": return "朋友圈 九宫格 切图 grid";
             case "019": return "ASCII 字符画 像素画";
             case "020": return "二维码 条形码 QR barcode WiFi 扫码 生成";
+            case "022": return "识图 搜图 找原图 相似图片 图搜 reverse image search soutu";
             case "023": return "裁剪 旋转 翻转 JPEG PNG WebP 格式转换";
+            case "024": return "表情包 斗图 贴纸 梗图 meme emoji sticker biaoqing";
+            case "025": return "文字卡片 长文配图 文案配图 排版生成图片 text to image card";
+            case "026": return "图像识别 识物 物体识别 场景识别 标签 ai image recognition shibie";
+            case "027": return "换脸 人脸合成 融脸 face swap merge blend renlian";
+            case "029": return "高清 修复 锐化 去模糊 画质增强 sharpen enhance clarity qingxi";
+            case "030": return "畸变 比例修复 变形还原 矫正 stretch fix aspect ratio lashen";
+            case "031": return "表格 识别 转表格 CSV Excel table ocr biaoge";
+            case "032": return "超分 放大 无损放大 高清放大 upscale super resolution fenbianlv";
+            case "033": return "数数 物体计数 数量统计 点数 count counter objects jishu";
             case "034": return "OCR 识字 离线文字识别 扫描提取";
             case "035": return "摘要 提炼 summary";
             case "036": return "二进制 八进制 十进制 十六进制 hex bin oct dec radix";
@@ -128,7 +139,10 @@ public final class ToolCatalog {
             case "038": return "拼音 声调 pinyin";
             case "039": return "Base64 编码 解码 decode encode";
             case "040": return "记事本 纯文本 编辑 notepad txt";
+            case "042": return "花体 小字 上标英文 特殊字体 昵称 mini tiny text font yingwen";
             case "043": return "摩斯 电码 morse";
+            case "044": return "上标 下标 指数 化学式 superscript subscript shangxiabiao";
+            case "046": return "分词 大爆炸 炸词 选词 复制 split words tokenize fenci";
             case "050": return "BMI 体重指数 健康";
             case "051": return "科学计算 表达式 calc";
             case "052": return "汇率 美元 欧元 日元 人民币 currency";
@@ -137,7 +151,10 @@ public final class ToolCatalog {
             case "056": return "转盘 抽签 抛硬币 随机决定";
             case "057": return "倒数日 纪念日 生日";
             case "059": return "随机数 抽号 random";
+            case "060": return "亲属 关系 称谓 过年 拜年 辈分 relative kinship qinqi";
+            case "061": return "计分 得分 比赛 比分 计分板 scoreboard score jifen";
             case "062": return "翻页时钟 桌面时钟 全屏时间 clock";
+            case "063": return "时分秒 工时 时长 时间差 换算 duration time calc shijian";
             case "064": return "倒计时 定时 timer";
             case "065": return "番茄钟 专注 计时 pomodoro";
             case "066": return "长度 面积 体积 重量 温度 速度 存储 单位换算 unit";
@@ -164,8 +181,12 @@ public final class ToolCatalog {
             case "089": return "HTML 源码 抓包 查看网页 source curl";
             case "094": return "字典 汉字 拼音 释义";
             case "095": return "新闻 RSS 60秒 资讯";
+            case "096": return "春联 横批 对子 诗词 过年 couplet duilian";
             case "097": return "快递 物流 运单 查询";
+            case "104": return "近义词 反义词 同义词 词语 词典 synonym antonym jinyici";
             case "105": return "邮编 邮政编码 区号";
+            case "106": return "历史 事件 百科 往年今日 history today lishi";
+            case "111": return "QQ 临时会话 聊天 跳转 好友 qq chat session huihua";
             case "113": return "搜番 二次元 识图 anime";
             case "A01": return "PDF 合并 拆分 旋转 删页";
             case "A02": return "图片转PDF PDF转图片";

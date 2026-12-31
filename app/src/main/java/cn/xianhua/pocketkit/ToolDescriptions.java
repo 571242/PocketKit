@@ -1,7 +1,9 @@
 package cn.xianhua.pocketkit;
 
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Set;
 
 /** Verified one-line user descriptions; limitations stay inside tools. */
 public final class ToolDescriptions {
@@ -30,6 +32,7 @@ public final class ToolDescriptions {
         COPY.put("M06", "计算与核对文件 MD5、SHA-1、SHA-256、SHA-512 与 CRC32");
         COPY.put("P01", "多订阅代理、HTTP 204 并发测速、实时带宽仪表盘与分流诊断");
         COPY.put("N04", "网卡全景、TCP Ping、并发端口扫描、局域网雷达与 TLS 证书检查");
+        COPY.put("N05", "持久登录态极简浏览器，内置脚本支持后台挂机与视频助手");
         COPY.put("N06", "Wake-on-LAN 局域网唤醒、设备档案与 IPv4/IPv6 CIDR 子网计算拆分");
         COPY.put("D02", "时间戳、JWT 离线验签、JSON/URL 拆解、正则高亮与全量文本哈希");
         COPY.put("D03", "加密随机口令与信息熵评估、UUID v7 生成、分享链接去追踪净化");
@@ -38,9 +41,7 @@ public final class ToolDescriptions {
         COPY.put("104", "查询词语的近义词和反义词");
         COPY.put("105", "查询地区邮政编码");
         COPY.put("106", "查询历史上的当天事件");
-        COPY.put("110", "查询京东优惠券信息");
         COPY.put("111", "打开 QQ 指定会话");
-        COPY.put("112", "查询淘宝优惠券信息");
         COPY.put("113", "使用图片搜索番剧信息");
         COPY.put("002", "转换 HEX、RGB 等常见颜色格式");
         COPY.put("003", "根据基础颜色生成配色方案");
@@ -48,7 +49,6 @@ public final class ToolDescriptions {
         COPY.put("005", "在画布上自由绘图");
         COPY.put("007", "合成 GIF 或拆分动画帧");
         COPY.put("008", "生成渐变效果图片");
-        COPY.put("009", "生成手机壁纸图片");
         COPY.put("010", "将图片上传并生成链接");
         COPY.put("011", "调整图片尺寸或压缩质量");
         COPY.put("012", "查看照片 EXIF 信息并清除隐私元数据");
@@ -118,13 +118,10 @@ public final class ToolDescriptions {
         COPY.put("087", "在本机创建一条通知提醒");
         COPY.put("088", "生成短链接或还原短链接");
         COPY.put("089", "获取网页源代码文本");
-        COPY.put("093", "按号码查询归属地区");
         COPY.put("094", "查询汉字读音和释义");
         COPY.put("095", "查看每日世界资讯摘要");
         COPY.put("096", "生成一副对联");
         COPY.put("097", "查询快递物流信息");
-        COPY.put("098", "按名称查询垃圾分类");
-        COPY.put("099", "查询成语释义和用法");
         COPY.put("A01", "合并、拆分、旋转或删除 PDF 页面");
         COPY.put("A02", "在图片与 PDF 页面之间转换");
         COPY.put("A03", "扫描文档并校正边缘和阴影");
@@ -136,11 +133,18 @@ public final class ToolDescriptions {
         COPY.put("D04", "全屏坏点灰阶检测、多点触控轨迹网格与键鼠手柄外设输入测试");
         COPY.put("L01", "把系统定位改到地图上选定的地点");
         COPY.put("L02", "沿一条自定路线匀速移动，模拟走出的足迹");
+        COPY.put("U01", "连接 USB HDMI 采集卡低延迟预览画面、音频透传与一键截屏");
     }
     private ToolDescriptions() {}
     public static String get(ToolRegistry.Entry entry) {
         String value = COPY.get(entry.id);
         return value == null ? entry.name : value;
+    }
+    static boolean has(String id) {
+        return COPY.containsKey(id);
+    }
+    static Set<String> definedIds() {
+        return Collections.unmodifiableSet(COPY.keySet());
     }
 }
 

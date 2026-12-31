@@ -2,13 +2,14 @@ package cn.xianhua.pocketkit;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Set;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
+import org.json.JSONArray;
+import org.json.JSONObject;
 import org.junit.Test;
 
-/** Pure JVM assertions for catalog coverage and old voice-shortcut compatibility. */
+/** Pure JVM assertions for catalog coverage, metadata completeness, and legacy alias compatibility. */
 public final class ToolCatalogTest {
     @Test
     public void verifyToolCatalog() throws Exception {
@@ -21,13 +22,43 @@ public final class ToolCatalogTest {
 
     private static void verify(Path root) throws Exception {
         String json = new String(Files.readAllBytes(root.resolve("app/src/main/assets/selected-tools.json")), java.nio.charset.StandardCharsets.UTF_8);
-        Matcher ids = Pattern.compile("\"id\"\\s*:\\s*\"([^\"]+)\"").matcher(json);
-        Set<String> found = new HashSet<>(); int hidden = 0;
-        while (ids.find()) {
-            String id = ids.group(1);
+        JSONArray array = new JSONArray(json);
+        Set<String> found = new HashSet<>();
+        int hidden = 0;
+        for (int i = 0; i < array.length(); i++) {
+            JSONObject obj = array.getJSONObject(i);
+            String id = obj.getString("id");
+            String rawName = obj.getString("name");
+            String rawCategory = obj.getString("category");
             require(found.add(id), "duplicate id: " + id);
-            require(ToolCatalog.CATEGORIES.contains(ToolCatalog.category(id, "UNMAPPED")), "unmapped tool: " + id);
-            if (!ToolCatalog.visible(id)) hidden++;
+
+            String activeCategory = ToolCatalog.category(id, "UNMAPPED");
+            require(ToolCatalog.CATEGORIES.contains(activeCategory), "unmapped tool: " + id);
+            require(activeCategory.equals(rawCategory),
+                    "stale raw category in selected-tools.json for " + id + ": expected " + activeCategory + ", got " + rawCategory);
+
+            ToolRegistry.Entry entry = new ToolRegistry.Entry(obj);
+            if (!ToolCatalog.visible(id)) {
+                hidden++;
+                String canonical = ToolCatalog.canonicalId(id);
+                require(!canonical.equals(id), "hidden tool must redirect to canonical id: " + id);
+                require(!ToolCatalog.keywords(canonical).trim().isEmpty(),
+                        "canonical target missing keywords for hidden alias " + id + " -> " + canonical);
+            } else {
+                require(ToolDescriptions.has(id), "missing description in ToolDescriptions.COPY for visible tool: " + id);
+                String desc = ToolDescriptions.get(entry).trim();
+                require(!desc.isEmpty(), "empty description for visible tool: " + id);
+                require(!desc.equals(entry.name) && !desc.equals(rawName),
+                        "description duplicates title for visible tool: " + id + " (" + desc + ")");
+                require(!ToolCatalog.keywords(id).trim().isEmpty(),
+                        "missing search keywords in ToolCatalog.keywords() for visible tool: " + id);
+            }
+        }
+        for (String describedId : ToolDescriptions.definedIds()) {
+            require(found.contains(describedId), "orphaned id in ToolDescriptions.COPY absent from selected-tools.json: " + describedId);
+        }
+        for (String removedId : Arrays.asList("009", "093", "098", "099", "110", "112")) {
+            require(!ToolDescriptions.has(removedId), "removed tool id must not remain in ToolDescriptions.COPY: " + removedId);
         }
         require(found.size() > 80, "catalog did not load");
         require(hidden == 3, "only merged voice and watermark aliases should be hidden");
@@ -46,6 +77,7 @@ public final class ToolCatalogTest {
         require(found.contains("S01") && ToolCatalog.category("S01", "").equals("文字处理"), "encrypted vault entry");
         require(found.contains("S02") && ToolCatalog.category("S02", "").equals("文字处理"), "TOTP authenticator shortcut entry");
         require(ToolCatalog.keywords("S02").contains("totp") && ToolCatalog.keywords("S02").contains("动态口令"), "TOTP shortcut searchable");
+        require(ToolDescriptions.has("N05") && ToolDescriptions.has("U01"), "flagship tools N05 and U01 have explicit descriptions");
         String manifest = new String(Files.readAllBytes(root.resolve("app/src/main/AndroidManifest.xml")), java.nio.charset.StandardCharsets.UTF_8);
         require(manifest.contains("android:name=\".PatchEditorActivity\""), "picture text repair activity registered");
         require(manifest.contains("android:name=\".ScreenTestActivity\""), "screen test activity registered");
