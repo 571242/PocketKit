@@ -14,7 +14,6 @@ import java.util.ArrayList;
 import java.util.List;
 
 import cn.xianhua.pocketkit.device.AppInfoTool;
-import cn.xianhua.pocketkit.device.AnimeSearchTool;
 import cn.xianhua.pocketkit.device.CompassTool;
 import cn.xianhua.pocketkit.device.DeviceInfoTool;
 import cn.xianhua.pocketkit.device.DuilianTool;
@@ -111,6 +110,11 @@ public class DeviceToolsActivity extends BaseToolActivity implements Ui {
     }
 
     private void dispatch(String id) {
+        if (RemovedToolNotice.isRemoved(id)) {
+            note("该工具已下线。");
+            show(limitation(id));
+            return;
+        }
         switch (id) {
             case "067": CompassTool.build(this); return;
             case "068": LevelTool.build(this); return;
@@ -127,11 +131,10 @@ public class DeviceToolsActivity extends BaseToolActivity implements Ui {
             case "077": DeviceInfoTool.build(this); return;
             case "081": FtpShareTool.build(this); return;
             case "096": DuilianTool.build(this); return;
-            case "113": AnimeSearchTool.build(this); return;
             case "N04": NetDiagTool.build(this); return;
             case "N06": WolSubnetTool.build(this); return;
             default:
-                if (WebQueryTools.supports(id)) {
+                if (SUPPORTED.contains(id) && WebQueryTools.supports(id)) {
                     WebQueryTools.build(this, id);
                     return;
                 }
@@ -154,13 +157,9 @@ public class DeviceToolsActivity extends BaseToolActivity implements Ui {
             // 文件与设备
             "074", "075", "076", "077", "078", "079", "081",
             // 联网查询
-            "083", "084", "086", "088", "089", "094", "097", "104", "105", "106",
+            "083", "084", "086", "088", "089", "094", "104", "105",
             // 本地工具
-            "087", "096", "111",
-            // 读新闻网站 RSS（已实测 HTTPS 可达）
-            "095",
-            // 依赖第三方、需用户确认后才上传（已实现）
-            "113",
+            "087", "096",
             // 本机网络诊断仪与局域网唤醒/子网计算
             "N04", "N06"
     ));
@@ -174,6 +173,10 @@ public class DeviceToolsActivity extends BaseToolActivity implements Ui {
     public static String limitation(String id) {
         if (id == null) {
             return "";
+        }
+        RemovedToolNotice.Entry retired = RemovedToolNotice.get(id);
+        if (retired != null) {
+            return retired.dialogMessage();
         }
         if (!SUPPORTED.contains(id)) {
             return WebQueryTools.limitation(id);

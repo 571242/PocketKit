@@ -11,6 +11,7 @@ import android.media.MediaExtractor;
 import android.media.MediaFormat;
 import android.media.MediaMuxer;
 import android.net.Uri;
+import android.opengl.EGLSurface;
 import android.os.Build;
 import android.os.Environment;
 import android.provider.MediaStore;
@@ -26,6 +27,10 @@ import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.Locale;
+
+import cn.xianhua.pocketkit.media.video.EglCore;
+import cn.xianhua.pocketkit.media.video.SurfaceTextureRenderer;
+import cn.xianhua.pocketkit.media.video.VideoTransformMath;
 
 /**
  * Unified pure-Java 17 offline media engine built strictly on Android platform APIs
@@ -484,11 +489,14 @@ public final class MediaConvertBatchEngine {
             muxer.start();
 
             MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
-            ByteBuffer buffer = ByteBuffer.allocate(512 * 1024);
+            String trackMime = format.getString(MediaFormat.KEY_MIME);
+            SampleBuffer sampleBuffer = (trackMime != null && trackMime.startsWith("video/"))
+                    ? SampleBuffer.forVideo(format)
+                    : SampleBuffer.forAudio(format);
             long written = 0L;
             while (true) {
                 cancel.check();
-                int size = extractor.readSampleData(buffer, 0);
+                int size = sampleBuffer.readSample(extractor);
                 if (size < 0) {
                     break;
                 }
@@ -497,7 +505,7 @@ public final class MediaConvertBatchEngine {
                 info.size = size;
                 info.presentationTimeUs = Math.max(0L, pts);
                 info.flags = SampleFlags.forMuxer(extractor.getSampleFlags());
-                muxer.writeSampleData(dstTrack, buffer, info);
+                muxer.writeSampleData(dstTrack, sampleBuffer.buffer(), info);
                 written += size;
                 extractor.advance();
             }
@@ -531,6 +539,7 @@ public final class MediaConvertBatchEngine {
 
             int srcAudio = -1;
             int dstAudio = -1;
+            MediaFormat audioFormat = null;
             if (audioExtractor != null) {
                 audioExtractor.setDataSource(context, audioUri, null);
                 for (int i = 0; i < audioExtractor.getTrackCount(); i++) {
@@ -538,6 +547,7 @@ public final class MediaConvertBatchEngine {
                     String m = f.getString(MediaFormat.KEY_MIME);
                     if (m != null && m.startsWith("audio/")) {
                         srcAudio = i;
+                        audioFormat = f;
                         dstAudio = muxer.addTrack(f);
                         break;
                     }
@@ -545,14 +555,14 @@ public final class MediaConvertBatchEngine {
             }
 
             muxer.start();
-            ByteBuffer buffer = ByteBuffer.allocate(1024 * 1024);
+            SampleBuffer sampleBuffer = SampleBuffer.forVideo(videoFormat, audioFormat);
             MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
 
             videoExtractor.selectTrack(videoTrackIndex);
             long videoWritten = 0L;
             while (true) {
                 cancel.check();
-                int size = videoExtractor.readSampleData(buffer, 0);
+                int size = sampleBuffer.readSample(videoExtractor);
                 if (size < 0) {
                     break;
                 }
@@ -560,7 +570,7 @@ public final class MediaConvertBatchEngine {
                 info.size = size;
                 info.presentationTimeUs = Math.max(0L, videoExtractor.getSampleTime());
                 info.flags = SampleFlags.forMuxer(videoExtractor.getSampleFlags());
-                muxer.writeSampleData(dstVideo, buffer, info);
+                muxer.writeSampleData(dstVideo, sampleBuffer.buffer(), info);
                 videoWritten += size;
                 videoExtractor.advance();
             }
@@ -572,7 +582,7 @@ public final class MediaConvertBatchEngine {
                 audioExtractor.selectTrack(srcAudio);
                 while (true) {
                     cancel.check();
-                    int size = audioExtractor.readSampleData(buffer, 0);
+                    int size = sampleBuffer.readSample(audioExtractor);
                     if (size < 0) {
                         break;
                     }
@@ -580,7 +590,7 @@ public final class MediaConvertBatchEngine {
                     info.size = size;
                     info.presentationTimeUs = Math.max(0L, audioExtractor.getSampleTime());
                     info.flags = SampleFlags.forMuxer(audioExtractor.getSampleFlags());
-                    muxer.writeSampleData(dstAudio, buffer, info);
+                    muxer.writeSampleData(dstAudio, sampleBuffer.buffer(), info);
                     audioExtractor.advance();
                 }
             }
@@ -688,6 +698,10 @@ public final class MediaConvertBatchEngine {
         MediaExtractor audioExtractor = null;
         MediaCodec decoder = null;
         MediaCodec encoder = null;
+        Surface encoderInputSurface = null;
+        EglCore eglCore = null;
+        EGLSurface eglSurface = null;
+        SurfaceTextureRenderer renderer = null;
         MediaMuxer muxer = null;
 
         try {
@@ -737,10 +751,6 @@ public final class MediaConvertBatchEngine {
             int bitrate = VideoTool.targetBitrate(outW, outH, options.videoBitrateIndex);
             int fps = VideoTool.frameRate(srcVideoFormat);
 
-            decoder = MediaCodec.createDecoderByType(videoInfo.mime);
-            decoder.configure(srcVideoFormat, null, null, 0);
-            decoder.start();
-
             MediaFormat encFormat = MediaFormat.createVideoFormat(plan.targetVideoMime, outW, outH);
             encFormat.setInteger(MediaFormat.KEY_COLOR_FORMAT,
                     MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
@@ -750,9 +760,23 @@ public final class MediaConvertBatchEngine {
 
             encoder = MediaCodec.createEncoderByType(plan.targetVideoMime);
             encoder.configure(encFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
-            Surface surface = encoder.createInputSurface();
+            encoderInputSurface = encoder.createInputSurface();
             encoder.start();
-            decoder.setOutputSurface(surface);
+
+            boolean needsScaling = outW != srcW || outH != srcH;
+            float[] identityMvp = needsScaling ? VideoTransformMath.identity() : null;
+            float[] identityTex = needsScaling ? VideoTransformMath.identity() : null;
+            decoder = MediaCodec.createDecoderByType(videoInfo.mime);
+            if (needsScaling) {
+                eglCore = new EglCore();
+                eglSurface = eglCore.createWindowSurface(encoderInputSurface);
+                eglCore.makeCurrent(eglSurface);
+                renderer = new SurfaceTextureRenderer(outW, outH);
+                decoder.configure(srcVideoFormat, renderer.getDecoderSurface(), null, 0);
+            } else {
+                decoder.configure(srcVideoFormat, encoderInputSurface, null, 0);
+            }
+            decoder.start();
 
             muxer = createMuxer(out, plan.container);
             if (rotation != 0) {
@@ -764,6 +788,7 @@ public final class MediaConvertBatchEngine {
 
             videoExtractor.selectTrack(videoInfo.index);
             boolean inputDone = false;
+            boolean decoderOutputDone = false;
             boolean outputDone = false;
             int idle = 0;
             MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
@@ -775,34 +800,48 @@ public final class MediaConvertBatchEngine {
                     int inIndex = decoder.dequeueInputBuffer(CODEC_TIMEOUT_US);
                     if (inIndex >= 0) {
                         ByteBuffer inBuf = decoder.getInputBuffer(inIndex);
-                        int sampleSize = videoExtractor.readSampleData(inBuf, 0);
-                        long sampleTime = videoExtractor.getSampleTime();
-                        if (sampleSize < 0) {
-                            decoder.queueInputBuffer(inIndex, 0, 0, 0,
-                                    MediaCodec.BUFFER_FLAG_END_OF_STREAM);
-                            inputDone = true;
-                        } else {
-                            decoder.queueInputBuffer(inIndex, 0, sampleSize, Math.max(0L, sampleTime),
-                                    SampleFlags.forDecoderInput(videoExtractor.getSampleFlags()));
-                            videoExtractor.advance();
+                        if (inBuf != null) {
+                            int sampleSize = videoExtractor.readSampleData(inBuf, 0);
+                            long sampleTime = videoExtractor.getSampleTime();
+                            if (sampleSize < 0) {
+                                decoder.queueInputBuffer(inIndex, 0, 0, 0,
+                                        MediaCodec.BUFFER_FLAG_END_OF_STREAM);
+                                inputDone = true;
+                            } else {
+                                decoder.queueInputBuffer(inIndex, 0, sampleSize, Math.max(0L, sampleTime),
+                                        SampleFlags.forDecoderInput(videoExtractor.getSampleFlags()));
+                                videoExtractor.advance();
+                            }
+                            progressed = true;
+                        }
+                    }
+                }
+
+                if (!decoderOutputDone) {
+                    int outIndex = decoder.dequeueOutputBuffer(info, CODEC_TIMEOUT_US);
+                    if (outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                        progressed = true;
+                    } else if (outIndex >= 0) {
+                        boolean render = info.size != 0;
+                        decoder.releaseOutputBuffer(outIndex, render);
+                        if (render && renderer != null) {
+                            renderer.awaitNewImage(cancel);
+                            renderer.drawFrame(identityMvp, identityTex);
+                            eglCore.setPresentationTime(eglSurface, Math.max(0L, info.presentationTimeUs) * 1000L);
+                            eglCore.swapBuffers(eglSurface);
+                        }
+                        if ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                            decoderOutputDone = true;
+                            encoder.signalEndOfInputStream();
                         }
                         progressed = true;
                     }
                 }
 
-                int outIndex = decoder.dequeueOutputBuffer(info, CODEC_TIMEOUT_US);
-                if (outIndex >= 0) {
-                    decoder.releaseOutputBuffer(outIndex, true);
-                    if ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
-                        encoder.signalEndOfInputStream();
-                    }
-                    progressed = true;
-                }
-
                 int encIndex = encoder.dequeueOutputBuffer(info, CODEC_TIMEOUT_US);
                 if (encIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                    dstVideoTrack = muxer.addTrack(encoder.getOutputFormat());
                     if (!muxerStarted) {
+                        dstVideoTrack = muxer.addTrack(encoder.getOutputFormat());
                         muxer.start();
                         muxerStarted = true;
                     }
@@ -833,11 +872,11 @@ public final class MediaConvertBatchEngine {
 
             if (audioExtractor != null && preparedAudioTrack >= 0 && dstAudioTrack >= 0) {
                 audioExtractor.selectTrack(preparedAudioTrack);
-                ByteBuffer audioBuf = ByteBuffer.allocate(256 * 1024);
+                SampleBuffer audioBuf = SampleBuffer.forAudio(preparedAudioFormat);
                 MediaCodec.BufferInfo audioBufInfo = new MediaCodec.BufferInfo();
                 while (true) {
                     cancel.check();
-                    int sizeRead = audioExtractor.readSampleData(audioBuf, 0);
+                    int sizeRead = audioBuf.readSample(audioExtractor);
                     if (sizeRead < 0) {
                         break;
                     }
@@ -845,7 +884,7 @@ public final class MediaConvertBatchEngine {
                     audioBufInfo.size = sizeRead;
                     audioBufInfo.presentationTimeUs = Math.max(0L, audioExtractor.getSampleTime());
                     audioBufInfo.flags = SampleFlags.forMuxer(audioExtractor.getSampleFlags());
-                    muxer.writeSampleData(dstAudioTrack, audioBuf, audioBufInfo);
+                    muxer.writeSampleData(dstAudioTrack, audioBuf.buffer(), audioBufInfo);
                     audioExtractor.advance();
                 }
             }
@@ -856,6 +895,28 @@ public final class MediaConvertBatchEngine {
             }
         } finally {
             releaseCodecQuietly(decoder);
+            if (renderer != null) {
+                try {
+                    renderer.release();
+                } catch (Exception ignored) {
+                    // Best-effort cleanup.
+                }
+            }
+            if (eglCore != null && eglSurface != null) {
+                try {
+                    eglCore.releaseSurface(eglSurface);
+                } catch (Exception ignored) {
+                    // Best-effort cleanup.
+                }
+            }
+            if (eglCore != null) {
+                try {
+                    eglCore.release();
+                } catch (Exception ignored) {
+                    // Best-effort cleanup.
+                }
+            }
+            releaseSurfaceQuietly(encoderInputSurface);
             releaseCodecQuietly(encoder);
             releaseMuxerQuietly(muxer);
             videoExtractor.release();
@@ -1375,6 +1436,16 @@ public final class MediaConvertBatchEngine {
             }
             try {
                 codec.release();
+            } catch (Exception ignored) {
+                // Best-effort cleanup.
+            }
+        }
+    }
+
+    private static void releaseSurfaceQuietly(Surface surface) {
+        if (surface != null) {
+            try {
+                surface.release();
             } catch (Exception ignored) {
                 // Best-effort cleanup.
             }

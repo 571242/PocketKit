@@ -6,9 +6,13 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /** 按用途组织的导航分组、合并工作台映射、显示名与搜索同义词词典（独立于具体实现 Activity）。 */
 public final class ToolCatalog {
+    /** 已退役的归档过滤集合（保留公开常量签名以兼容调用方，当前统一主目录为空集合）。 */
+    public static final Set<String> ARCHIVED = Collections.emptySet();
+
     /** 合并工作台内的子功能标签定义（纯 Java，无 Android 依赖，供宿主机测试与运行时共用）。 */
     public static final class TabSpec {
         public final String id;
@@ -35,14 +39,14 @@ public final class ToolCatalog {
 
     static {
         group("影音工作台", "048 080 A08 V01 V02 V03");
-        group("图片处理", "002 003 004 005 007 008 010 011 012 013 014 015 018 019 022 023 024 025 026 027 029 030 032 033 I01 I02 I03 I04");
+        group("图片处理", "002 003 004 005 007 008 011 012 013 014 015 018 019 023 024 025 026 027 029 030 032 033 I01 I02 I03 I04");
         group("文档与 PDF", "020 031 034 A01 A02 A03 R01");
         group("网络与代理", "081 083 084 086 088 089 N01 N03 N04 N05 N06 P01");
         group("文件与存储", "074 075 076 078 079 M01 M02 M03 M04 M05 M06 F01 F02 F03");
         group("安全与隐私", "A04 D03 N02");
-        group("开发与文本", "035 036 038 039 040 042 043 044 046 094 096 104 D02");
+        group("开发与文本", "035 036 038 039 040 042 043 044 046 094 096 104 D02 D05");
         group("设备与系统", "067 068 069 070 072 073 077 L01 L02 D01 D04 U01 071 C01 C02");
-        group("日常效率", "037 050 051 052 053 059 060 063 066 B02 057 062 064 065 087 054 056 061 095 097 105 106 111 113 B05");
+        group("日常效率", "037 050 051 052 053 059 060 063 066 B02 057 062 064 065 087 054 056 061 105 B05");
 
         // 既有合并别名（沿用同一单页工作台）
         alias("048", "V01", "V01", "文字转语音");
@@ -158,17 +162,15 @@ public final class ToolCatalog {
         alias("079", "076", "079", "空文件清理");
         alias("F01", "076", "F01", "重复文件查找");
 
-        // 13. 开发者编码工作台 (D02): 合并 036, 039, 043, D03
+        // 13. 开发者编码工作台 (D02): 合并 036, 039, 043
         workbench("D02", Arrays.asList(
                 tab("D02", "编码工作台", "LocalToolsActivity"),
-                tab("D03", "密钥与净化", "LocalToolsActivity"),
                 tab("036", "进制转换", "LocalToolsActivity"),
                 tab("039", "Base64", "LocalToolsActivity"),
                 tab("043", "摩斯电码", "LocalToolsActivity")));
         alias("036", "D02", "036", "进制转换");
         alias("039", "D02", "039", "Base64编码转换");
         alias("043", "D02", "043", "摩斯电码");
-        alias("D03", "D02", "D03", "密钥生成与链接净化");
 
         // 14. 汉语词典 (094): 合并 104
         workbench("094", Arrays.asList(
@@ -257,7 +259,6 @@ public final class ToolCatalog {
     private static TabSpec tab(String id, String label, String module) {
         return new TabSpec(id, label, module);
     }
-
     private static void workbench(String anchorId, List<TabSpec> tabs) {
         WORKBENCH_TABS.put(anchorId, Collections.unmodifiableList(new ArrayList<>(tabs)));
     }
@@ -284,7 +285,15 @@ public final class ToolCatalog {
         return CANONICAL.getOrDefault(id, id);
     }
 
-    public static boolean visible(String id) { return canonicalId(id).equals(id); }
+    public static boolean isAlias(String id) { return id != null && !canonicalId(id).equals(id); }
+
+    public static boolean archived(String id) { return id != null && ARCHIVED.contains(id); }
+
+    public static boolean visible(String id) { return id != null && canonicalId(id).equals(id); }
+
+    public static boolean visibleInSearch(String id, boolean includeLabs) {
+        return id != null && canonicalId(id).equals(id);
+    }
 
     /** 返回工具所属合并工作台的全部子标签；若该工具未参与多标签合并则返回空列表。 */
     public static List<TabSpec> tabsFor(String toolId) {
@@ -312,7 +321,6 @@ public final class ToolCatalog {
         List<String> children = MERGED_CHILDREN.get(anchorId);
         return children == null ? Collections.emptyList() : Collections.unmodifiableList(children);
     }
-
     public static int order(String category) {
         int position = CATEGORIES.indexOf(category);
         return position < 0 ? CATEGORIES.size() : position;
@@ -340,7 +348,6 @@ public final class ToolCatalog {
             case "064": return "时间与专注";
             case "L01": return "模拟定位与足迹";
             case "N01": return "局域网互传";
-            case "111": return "QQ 会话跳转";
             case "P01": return "网络代理与测速";
             case "N04": return "网络诊断工具箱";
             case "N05": return "脚本浏览器";
@@ -348,6 +355,7 @@ public final class ToolCatalog {
             case "D02": return "开发者编码工作台";
             case "D03": return "密钥生成与链接净化";
             case "D04": return "屏幕与硬件测试";
+            case "D05": return "AI 对话与 API 测试";
             case "C01": return "自动化连点";
             default: return fallback;
         }
@@ -366,6 +374,7 @@ public final class ToolCatalog {
             case "N06": return "wol wake wake-on-lan magic packet 魔术包 唤醒 局域网唤醒 远程开机 mac cidr subnet 子网 子网掩码 网段 广播地址 子网拆分 ipv4 ipv6";
             case "D02": return "开发者 编码 时间戳 timestamp unix 时区 JWT 验签 JSON 格式化 美化 压缩 URL 解码 正则 regex 哈希 hash md5 sha256 sha512 crc32 hmac";
             case "D03": return "密码 密钥 生成器 password SecureRandom 熵 UUID v4 v7 hex token 链接净化 去追踪 utm spm vd_source 分享链接 隐私";
+            case "D05": return "ai chat llm openai api 聊天 对话 大模型 流式 sse 连通性 测试 延迟 temperature top_p max_tokens system prompt markdown ollama deepseek";
             case "M01": return "MT 管理器 双窗 双窗口 文件管理 压缩包 免解压 APK AXML 代码编辑 语法高亮 Hex 十六进制 Diff 对比 权限 chmod SFTP SMB WebDAV Termux";
             case "M02": return "MT 压缩包 ZIP 7z RAR TAR APK 虚拟浏览 免解压 提取 增删改 加密密码";
             case "M03": return "APK 提取 导出 签名 证书 V1 V2 V3 AXML AndroidManifest 应用备份";
@@ -401,7 +410,6 @@ public final class ToolCatalog {
             case "005": return "涂鸦 手绘 签名 画布 canvas draw";
             case "007": return "动图 GIF 拆帧 合成";
             case "008": return "渐变 背景壁纸 gradient";
-            case "010": return "图床 图片外链 upload";
             case "011": return "图片缩放 压缩 体积 kb mb compress resize";
             case "012": return "EXIF 照片元数据 GPS 隐私清除 拍摄参数";
             case "013": return "长截图 拼图 横拼 竖拼 stitch";
@@ -410,7 +418,6 @@ public final class ToolCatalog {
             case "018": return "朋友圈 九宫格 切图 grid";
             case "019": return "ASCII 字符画 像素画";
             case "020": return "二维码 条形码 QR barcode WiFi 扫码 生成";
-            case "022": return "识图 搜图 找原图 相似图片 图搜 reverse image search soutu";
             case "023": return "裁剪 旋转 翻转 JPEG PNG WebP 格式转换";
             case "024": return "表情包 斗图 贴纸 梗图 meme emoji sticker biaoqing";
             case "025": return "文字转图 长图 文字卡片 长文配图 文案配图 排版生成图片 text to image card";
@@ -469,14 +476,9 @@ public final class ToolCatalog {
             case "088": return "短链 短网址 还原 重定向 追踪 redirect tinyurl";
             case "089": return "HTML 源码 抓包 查看网页 source curl";
             case "094": return "字典 汉字 拼音 释义";
-            case "095": return "新闻 RSS 60秒 资讯";
             case "096": return "春联 横批 对子 诗词 过年 couplet duilian";
-            case "097": return "快递 物流 运单 查询";
             case "104": return "近义词 反义词 同义词 词语 词典 synonym antonym jinyici";
             case "105": return "邮编 邮政编码 区号";
-            case "106": return "历史上的今天 维基百科 历史 事件 百科 往年今日 history today lishi";
-            case "111": return "QQ 临时会话 聊天 跳转 好友 qq chat session huihua";
-            case "113": return "搜番 二次元 识图 anime";
             case "A01": return "PDF 合并 拆分 旋转 删页";
             case "A02": return "图片转PDF PDF转图片";
             case "A03": return "扫描 切边 透视 畸变 去阴影";

@@ -22,11 +22,15 @@ import java.util.ArrayList;
 import java.util.List;
 
 import cn.xianhua.pocketkit.media.Cancel;
+import cn.xianhua.pocketkit.media.MediaConvertBatchEngine;
+import cn.xianhua.pocketkit.media.MediaRouting;
 import cn.xianhua.pocketkit.media.video.EglCore;
 import cn.xianhua.pocketkit.media.video.LosslessRemuxer;
 import cn.xianhua.pocketkit.media.video.SubtitleParser;
 import cn.xianhua.pocketkit.media.video.VideoEditSpec;
 import cn.xianhua.pocketkit.media.video.VideoTranscoder;
+import cn.xianhua.pocketkit.voice.AndroidAudioIo;
+import cn.xianhua.pocketkit.voice.PcmFrameSource;
 
 /**
  * End-to-end instrumented regression suite for {@link LosslessRemuxer} and {@link VideoTranscoder}
@@ -108,6 +112,37 @@ final class VideoPipelineRegressionSuite {
                 }
             }
             require(stopped, "cancellation throws Cancel.Stop cleanly");
+
+            // 5. MediaConvertBatchEngine video conversion succeeds with valid video and audio tracks.
+            MediaConvertBatchEngine.ConversionOptions mp4Opts =
+                    new MediaConvertBatchEngine.ConversionOptions(
+                            MediaRouting.ConversionPreset.MP4_H264,
+                            128_000,
+                            0,
+                            0,
+                            1);
+            MediaConvertBatchEngine.EngineOutput converted =
+                    MediaConvertBatchEngine.convertMedia(ctx, fixtureUri, mp4Opts, new Cancel());
+            tempFiles.add(converted.file);
+            verifyConvertedMp4(converted.file);
+
+            // 6. AndroidAudioIo.exportM4a finalizes container before returning exact non-zero length.
+            File exportedM4a = new File(workDir, "exported-sine.m4a");
+            tempFiles.add(exportedM4a);
+            PcmFrameSource sineSource = syntheticSineSource(44100, 1, 22050L);
+            long reportedBytes = AndroidAudioIo.exportM4a(exportedM4a, sineSource, null, null);
+            require(reportedBytes > 0L, "AndroidAudioIo.exportM4a returns non-zero byte count");
+            require(reportedBytes == exportedM4a.length(),
+                    "AndroidAudioIo.exportM4a returned length matches finalized file length");
+            verifyAudioReadable(exportedM4a, "AndroidAudioIo.exportM4a");
+
+            // 7. LosslessRemuxer.extractAudio succeeds with dynamic SampleBuffer helper.
+            File extractedAudio = new File(workDir, "extracted-audio.m4a");
+            tempFiles.add(extractedAudio);
+            String extractedMime = LosslessRemuxer.extractAudio(ctx, fixtureUri, extractedAudio, new Cancel(), null);
+            require(extractedMime != null && extractedMime.startsWith("audio/"),
+                    "LosslessRemuxer.extractAudio reports audio MIME");
+            verifyAudioReadable(extractedAudio, "LosslessRemuxer.extractAudio");
 
             result.putString("stream", "PASS " + passed.size() + " video checks\n"
                     + String.join("\n", passed) + "\n");
@@ -394,6 +429,84 @@ final class VideoPipelineRegressionSuite {
             } catch (Exception ignored) {
             }
         }
+    }
+
+    private void verifyConvertedMp4(File file) throws IOException {
+        require(file != null && file.length() > 0L, "MediaConvertBatchEngine MP4 output is non-empty");
+        MediaExtractor ex = new MediaExtractor();
+        try {
+            ex.setDataSource(file.getAbsolutePath());
+            boolean hasVideo = false;
+            boolean hasAudio = false;
+            for (int i = 0; i < ex.getTrackCount(); i++) {
+                String mime = ex.getTrackFormat(i).getString(MediaFormat.KEY_MIME);
+                if (mime != null && mime.startsWith("video/")) {
+                    hasVideo = true;
+                } else if (mime != null && mime.startsWith("audio/")) {
+                    hasAudio = true;
+                }
+            }
+            require(hasVideo && hasAudio, "MediaConvertBatchEngine MP4 output has video and audio tracks");
+        } finally {
+            ex.release();
+        }
+    }
+
+    private void verifyAudioReadable(File file, String label) throws IOException {
+        require(file != null && file.length() > 0L, label + " output file is non-empty");
+        MediaExtractor ex = new MediaExtractor();
+        try {
+            ex.setDataSource(file.getAbsolutePath());
+            int audioTrack = -1;
+            for (int i = 0; i < ex.getTrackCount(); i++) {
+                String mime = ex.getTrackFormat(i).getString(MediaFormat.KEY_MIME);
+                if (mime != null && mime.startsWith("audio/")) {
+                    audioTrack = i;
+                    break;
+                }
+            }
+            require(audioTrack >= 0, label + " output has readable audio track");
+            ex.selectTrack(audioTrack);
+            ByteBuffer sampleBuf = ByteBuffer.allocate(64 * 1024);
+            int firstSample = ex.readSampleData(sampleBuf, 0);
+            require(firstSample > 0, label + " output yields readable audio sample");
+        } finally {
+            ex.release();
+        }
+    }
+
+    private static PcmFrameSource syntheticSineSource(int sampleRate, int channels, long totalFrames) {
+        return new PcmFrameSource() {
+            @Override
+            public int sampleRate() {
+                return sampleRate;
+            }
+
+            @Override
+            public int channels() {
+                return channels;
+            }
+
+            @Override
+            public long totalFrames() {
+                return totalFrames;
+            }
+
+            @Override
+            public int readFrames(long startFrame, float[] interleavedOut, int frameCount) {
+                if (startFrame >= totalFrames || frameCount <= 0) {
+                    return 0;
+                }
+                int count = (int) Math.min(frameCount, totalFrames - startFrame);
+                for (int i = 0; i < count; i++) {
+                    float sample = (float) (Math.sin(2.0 * Math.PI * 440.0 * (startFrame + i) / sampleRate) * 0.4);
+                    for (int ch = 0; ch < channels; ch++) {
+                        interleavedOut[i * channels + ch] = sample;
+                    }
+                }
+                return count;
+            }
+        };
     }
 
     private void require(boolean condition, String message) {

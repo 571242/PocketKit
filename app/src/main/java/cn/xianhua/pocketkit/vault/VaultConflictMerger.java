@@ -131,7 +131,7 @@ public final class VaultConflictMerger {
         return a.getRevision() >= b.getRevision() ? a : b;
     }
 
-    private static boolean sameContent(VaultEntry a, VaultEntry b) {
+    static boolean sameContent(VaultEntry a, VaultEntry b) {
         return a.getType() == b.getType()
                 && Objects.equals(a.getTitle(), b.getTitle())
                 && Objects.equals(a.getUsername(), b.getUsername())
@@ -139,6 +139,10 @@ public final class VaultConflictMerger {
                 && Objects.equals(a.getUrl(), b.getUrl())
                 && Objects.equals(a.getCategory(), b.getCategory())
                 && Objects.equals(a.getNotes(), b.getNotes())
+                && Objects.equals(a.getIssuer(), b.getIssuer())
+                && Objects.equals(a.getAccount(), b.getAccount())
+                && Objects.equals(a.getTotp(), b.getTotp())
+                && a.isDeleted() == b.isDeleted()
                 && Objects.equals(a.getCustomFields(), b.getCustomFields());
     }
 

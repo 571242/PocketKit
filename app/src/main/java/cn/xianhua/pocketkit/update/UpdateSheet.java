@@ -33,6 +33,8 @@ import java.util.concurrent.TimeUnit;
 public final class UpdateSheet {
     private final Activity activity;
     private final int ink, muted, surface, accent;
+    private final Runnable openLabs;
+    private final Runnable openToolPacks;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = new ThreadPoolExecutor(
             0, 1, 30, TimeUnit.SECONDS, new LinkedBlockingQueue<>());
@@ -42,11 +44,22 @@ public final class UpdateSheet {
     private boolean busy;
 
     public UpdateSheet(Activity activity, int ink, int muted, int surface, int accent) {
+        this(activity, ink, muted, surface, accent, null, null);
+    }
+
+    public UpdateSheet(Activity activity, int ink, int muted, int surface, int accent, Runnable openLabs) {
+        this(activity, ink, muted, surface, accent, openLabs, null);
+    }
+
+    public UpdateSheet(Activity activity, int ink, int muted, int surface, int accent,
+                       Runnable openLabs, Runnable openToolPacks) {
         this.activity = activity;
         this.ink = ink;
         this.muted = muted;
         this.surface = surface;
         this.accent = accent;
+        this.openLabs = openLabs;
+        this.openToolPacks = openToolPacks;
     }
 
     public void show() {
@@ -55,6 +68,24 @@ public final class UpdateSheet {
         body.setPadding(dp(20), dp(4), dp(20), dp(8));
 
         body.addView(caption("当前版本 " + BuildConfig.VERSION_NAME + "（" + BuildConfig.VERSION_CODE + "）", ink, 15, true));
+
+        final AlertDialog[] dialogRef = new AlertDialog[1];
+        if (openToolPacks != null) {
+            body.addView(caption("扩展工具包管理", ink, 15, true), gapTop(18));
+            body.addView(caption("按需静默安装或一键卸载可选扩展包，实时查看占用空间，未安装扩展包不会打扰主目录。", muted, 13, false), gapTop(4));
+            body.addView(action("打开扩展工具包管理", surface, accent, v -> {
+                if (dialogRef[0] != null) dialogRef[0].dismiss();
+                openToolPacks.run();
+            }), gapTop(8));
+        }
+        if (openLabs != null) {
+            body.addView(caption("实验室 / 归档工具", ink, 15, true), gapTop(18));
+            body.addView(caption("低频离线小工具已收纳到此处以保持主目录清爽，可随时按需打开或在搜索中启用。", muted, 13, false), gapTop(4));
+            body.addView(action("打开实验室 / 归档工具", surface, accent, v -> {
+                if (dialogRef[0] != null) dialogRef[0].dismiss();
+                openLabs.run();
+            }), gapTop(8));
+        }
 
         body.addView(caption("免责声明", ink, 15, true), gapTop(18));
         body.addView(caption(
@@ -90,8 +121,8 @@ public final class UpdateSheet {
 
         ScrollView scroll = new ScrollView(activity);
         scroll.addView(body);
-        new AlertDialog.Builder(activity)
-                .setTitle("关于与更新")
+        dialogRef[0] = new AlertDialog.Builder(activity)
+                .setTitle("设置、实验室与更新")
                 .setView(scroll)
                 .setPositiveButton("关闭", null)
                 .show();
