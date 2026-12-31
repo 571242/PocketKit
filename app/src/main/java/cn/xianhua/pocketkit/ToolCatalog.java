@@ -13,7 +13,7 @@ public final class ToolCatalog {
             "生活查询", "文件管理", "网络工具", "设备测量", "自动化"));
     private static final Map<String, String> GROUPS = new LinkedHashMap<>();
     static {
-        group("图片编辑", "002 003 004 005 007 008 010 011 012 013 014 015 018 019 022 023 024 025 026 027 029 030 032 033 I01 I02 I03");
+        group("图片编辑", "002 003 004 005 007 008 010 011 012 013 014 015 018 019 022 023 024 025 026 027 029 030 032 033 I01 I02 I03 I04");
         group("文档扫描", "020 031 034 A01 A02 A03 A04 R01");
         group("影音变声", "048 080 A08 V01 V02 V03");
         group("文字处理", "035 036 038 039 040 042 043 044 046 094 096 104 D02 D03");
@@ -21,8 +21,8 @@ public final class ToolCatalog {
         group("时间效率", "057 062 064 065 087");
         group("生活查询", "054 056 061 095 097 105 106 111 113 B05");
         group("文件管理", "074 075 076 078 079 M01 M02 M03 M04 M05 M06 F01 F02 F03");
-        group("网络工具", "081 083 084 086 088 089 N01 N02 N03 N04 N05 P01");
-        group("设备测量", "067 068 069 070 072 073 077 L01 L02 D01 U01");
+        group("网络工具", "081 083 084 086 088 089 N01 N02 N03 N04 N05 N06 P01");
+        group("设备测量", "067 068 069 070 072 073 077 L01 L02 D01 D04 U01");
         group("自动化", "071 C01 C02");
     }
     private ToolCatalog() { }
@@ -32,11 +32,7 @@ public final class ToolCatalog {
         }
     }
     public static String category(String id, String fallback) { return GROUPS.getOrDefault(id, fallback); }
-    public static String canonicalId(String id) {
-        if ("048".equals(id) || "V02".equals(id)) return "V01";
-        if ("015".equals(id)) return "I03";
-        return id;
-    }
+    public static String canonicalId(String id) { return "048".equals(id) || "V02".equals(id) ? "V01" : id; }
     public static boolean visible(String id) { return canonicalId(id).equals(id); }
     public static int order(String category) {
         int position = CATEGORIES.indexOf(category);
@@ -58,8 +54,10 @@ public final class ToolCatalog {
             case "P01": return "网络代理与测速";
             case "N04": return "局域网与端口诊断仪";
             case "N05": return "脚本浏览器";
+            case "N06": return "局域网唤醒与子网计算";
             case "D02": return "开发者编码工作台";
             case "D03": return "密钥生成与链接净化";
+            case "D04": return "屏幕与输入测试";
             default: return fallback;
         }
     }
@@ -68,6 +66,7 @@ public final class ToolCatalog {
             // 新接入与核心旗舰套件
             case "P01": return "代理 VPN 节点 订阅 测速 测速台 带宽 延迟 抖动 分流 规则 sing-box clash vless vmess trojan ss hysteria2 hy2 speedtest ping";
             case "N04": return "局域网 LAN 端口扫描 port scan TCP ping DNS 对比 TLS SSL 证书 HTTPS 网卡 网关 路由 设备雷达 诊断";
+            case "N06": return "wol wake wake-on-lan magic packet 魔术包 唤醒 局域网唤醒 远程开机 mac cidr subnet 子网 子网掩码 网段 广播地址 子网拆分 ipv4 ipv6";
             case "D02": return "开发者 编码 时间戳 timestamp unix 时区 JWT 验签 JSON 格式化 美化 压缩 URL 解码 正则 regex 哈希 hash md5 sha256 sha512 crc32 hmac";
             case "D03": return "密码 密钥 生成器 password SecureRandom 熵 UUID v4 v7 hex token 链接净化 去追踪 utm spm vd_source 分享链接 隐私";
             case "M01": return "MT 管理器 双窗 双窗口 文件管理 压缩包 免解压 APK AXML 代码编辑 语法高亮 Hex 十六进制 Diff 对比 权限 chmod SFTP SMB WebDAV Termux";
@@ -81,7 +80,8 @@ public final class ToolCatalog {
             case "R01": return "阅读 Markdown MD TXT HTML EPUB PDF DOCX XLSX PPTX 文档 电子书 代码 预览";
             case "I01": return "截图 贴屏 悬浮图 参考图 钉图 对照";
             case "I02": return "图片修字 修图 去字 消字 补字 复制 取样 修补";
-            case "I03": return "透明抠章 抠图 抠章 盖章 印章 公章 签名 电子签名 手写签名 去背景 去白底 透明底 水印 版权 防盗图 PDF 加密 解密 密码 权限 AES 提取 移除 验真 合同 015 seal stamp sign cutout watermark pdf encrypt unlock";
+            case "I03": return "透明抠章 抠图 抠章 盖章 印章 公章 签名 电子签名 手写签名 去背景 去白底 透明底 PDF 签名 合同 盖章 seal stamp sign cutout";
+            case "I04": return "证件照 一寸 二寸 小一寸 大一寸 小二寸 护照 签证 身份证 换底色 白底 蓝底 红底 排版 6寸 4R 300dpi id photo passport visa print sheet";
             case "N01": return "局域网 WiFi 热点 浏览器 电脑 文件 文字 无线 互传 LAN share";
             case "N02": return "浏览器 无痕 隐私 网页 网址 搜索 收藏 书签 保存窗口 阅读位置 browser";
             case "N05": return "脚本 浏览器 油猴 UserScript 挂机 后台 自动启动 登录态 视频倍速 续播 保活 签到 via script browser";
@@ -90,6 +90,7 @@ public final class ToolCatalog {
             case "F02": return "批量改名 重命名 文件名 序号 替换 前后缀 rename";
             case "F03": return "ZIP 7z RAR 压缩 解压 打包 密码 AES archive";
             case "D01": return "测距 测高 距离 高度 相机 三角测量 倾角 校准";
+            case "D04": return "屏幕 坏点 烧屏 灰阶 色带 触控 多点触控 轨迹 压感 断触 网格 输入 外设 鼠标 滚轮 手柄 摇杆 扳机 键盘 实体按键 screen display dead pixel burn-in grayscale multitouch touch grid input mouse wheel gamepad controller joystick keyboard keycode";
             case "U01": return "UVC UAC USB HDMI 采集卡 便携显示屏 外接显示器 监视器 监控 投屏 OTG MS2109 MS2130 声音透传 音频透传 capture card portable display monitor external screen";
             case "L01": return "模拟定位 修改位置 虚拟位置 定位 打卡 GPS mock 位置伪装";
             case "L02": return "模拟足迹 轨迹 路线 移动 散步 跑步 路线模拟 位置";
