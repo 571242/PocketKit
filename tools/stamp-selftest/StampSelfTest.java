@@ -1,3 +1,4 @@
+import cn.xianhua.pocketkit.stamp.PdfSecurityCore;
 import cn.xianhua.pocketkit.stamp.StampCutout;
 import cn.xianhua.pocketkit.stamp.StampPdfMath;
 
@@ -42,7 +43,18 @@ public final class StampSelfTest {
         testLightInkOnDarkBg();
         testAutoTrimAndOverrideAndTint();
         testPdfMathAllRotationsAndCropOffset();
+        testPdfSecurityCoreBasics();
         System.out.println("PASS StampSelfTest: " + checks + " checks");
+    }
+
+    private static void testPdfSecurityCoreBasics() {
+        java.util.List<Integer> pages = PdfSecurityCore.parsePageRanges("1,3-4", 5);
+        ok(pages.size() == 3 && pages.get(0) == 0 && pages.get(1) == 2 && pages.get(2) == 3, "page ranges");
+        PdfSecurityCore.EncryptOptions enc = PdfSecurityCore.validateEncryptOptions("abc", "", true, false, false, 256);
+        ok("abc".equals(enc.ownerPassword) && enc.keyLengthBits == 256, "encrypt defaults");
+        PdfSecurityCore.StampMeta meta = new PdfSecurityCore.StampMeta(1, 1000L, java.util.Collections.singletonList("公章"), "测试水印", 1, 1, "deadbeef");
+        PdfSecurityCore.StampMeta decoded = PdfSecurityCore.StampMeta.fromAsciiJson(meta.toAsciiJson());
+        ok(decoded != null && "测试水印".equals(decoded.watermarkText) && decoded.stampLabels.size() == 1, "meta roundtrip");
     }
 
     private static void testRedSealSeparatesFromBlackAndPaper() {

@@ -32,7 +32,11 @@ public final class ToolCatalog {
         }
     }
     public static String category(String id, String fallback) { return GROUPS.getOrDefault(id, fallback); }
-    public static String canonicalId(String id) { return "048".equals(id) || "V02".equals(id) ? "V01" : id; }
+    public static String canonicalId(String id) {
+        if ("048".equals(id) || "V02".equals(id)) return "V01";
+        if ("015".equals(id)) return "I03";
+        return id;
+    }
     public static boolean visible(String id) { return canonicalId(id).equals(id); }
     public static int order(String category) {
         int position = CATEGORIES.indexOf(category);
@@ -80,7 +84,7 @@ public final class ToolCatalog {
             case "R01": return "阅读 Markdown MD TXT HTML EPUB PDF DOCX XLSX PPTX 文档 电子书 代码 预览";
             case "I01": return "截图 贴屏 悬浮图 参考图 钉图 对照";
             case "I02": return "图片修字 修图 去字 消字 补字 复制 取样 修补";
-            case "I03": return "透明抠章 抠图 抠章 盖章 印章 公章 签名 电子签名 手写签名 去背景 去白底 透明底 PDF 签名 合同 盖章 seal stamp sign cutout";
+            case "I03": return "透明抠章 抠图 抠章 盖章 印章 公章 签名 电子签名 手写签名 去背景 去白底 透明底 水印 版权 防盗图 PDF 加密 解密 密码 权限 AES 提取 移除 验真 合同 015 seal stamp sign cutout watermark pdf encrypt unlock";
             case "I04": return "证件照 一寸 二寸 小一寸 大一寸 小二寸 护照 签证 身份证 换底色 白底 蓝底 红底 排版 6寸 4R 300dpi id photo passport visa print sheet";
             case "N01": return "局域网 WiFi 热点 浏览器 电脑 文件 文字 无线 互传 LAN share";
             case "N02": return "浏览器 无痕 隐私 网页 网址 搜索 收藏 书签 保存窗口 阅读位置 browser";

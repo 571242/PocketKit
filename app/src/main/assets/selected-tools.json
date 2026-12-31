@@ -84,7 +84,7 @@
     "id": "015",
     "name": "图片水印",
     "category": "图片与设计",
-    "module": "MediaToolsActivity",
+    "module": "StampStudioActivity",
     "enhancements": []
   },
   {
@@ -853,11 +853,11 @@
   },
   {
     "id": "I03",
-    "name": "透明抠章与盖章",
+    "name": "签章水印与 PDF 安全",
     "category": "图片编辑",
     "module": "StampStudioActivity",
     "enhancements": [
-      "红章/黑字去阴影/指定色/边缘泛洪去背通用透明抠图、手写签名板、本地图章库与 PDF/图片正片叠底盖章"
+      "透明抠章与手写签名、本地图章库、图片/PDF 盖章与斜向文字水印、PDF AES 加密解密，以及内嵌图层提取、标记图层移除与元数据验真"
     ]
   },
   {
