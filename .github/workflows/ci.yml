@@ -39,13 +39,13 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Ensure Android SDK 36 and build-tools 36.0.0
+      - name: Ensure Android SDK 36, build-tools 36.0.0, and NDK 28.0.13004108
         shell: bash
         run: |
           set -euo pipefail
           SDKMANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
           yes | "${SDKMANAGER}" --licenses >/dev/null || true
-          "${SDKMANAGER}" "platforms;android-36" "build-tools;36.0.0"
+          "${SDKMANAGER}" "platforms;android-36" "build-tools;36.0.0" "ndk;28.0.13004108"
 
       - name: Restore cached libbox AAR
         id: cache-libbox
@@ -138,6 +138,14 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Cache UVC native build outputs
+        uses: actions/cache@v4
+        with:
+          path: uvc-native/.cxx
+          key: uvc-native-cxx-${{ runner.os }}-ndk-28.0.13004108-${{ hashFiles('uvc-native/build.gradle', 'uvc-native/src/main/jni/**') }}
+          restore-keys: |
+            uvc-native-cxx-${{ runner.os }}-ndk-28.0.13004108-
+
       - name: Build Debug APK
         shell: bash
         run: |
@@ -179,7 +187,7 @@ jobs:
           python3 tools/release-coverage.py --classes "${CLASSES}" --catalog app/src/main/assets/selected-tools.json --out "${COV}"
           python3 tools/release-verify.py --apk "${APK}" --manifest "${MANIFEST}" --catalog app/src/main/assets/selected-tools.json --coverage "${COV}" --version-name "${VERSION_NAME}" --version-code "${VERSION_CODE}"
           UVC_ARGS=()
-          if compgen -G "app/libs/*[Uu][Vv][Cc]*.aar" > /dev/null || [ -f app/src/main/java/cn/xianhua/pocketkit/UvcMonitorActivity.java ]; then
+          if [ -f uvc-native/build.gradle ] || compgen -G "app/libs/*[Uu][Vv][Cc]*.aar" > /dev/null || [ -f app/src/main/java/cn/xianhua/pocketkit/UvcMonitorActivity.java ]; then
             UVC_ARGS+=(--require-uvc)
           fi
           python3 tools/verify-proxy-apk.py "${UVC_ARGS[@]}" "${APK}"

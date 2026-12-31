@@ -25,7 +25,12 @@ Read [POCKETKIT_UPDATE_ARCHIVE.md](POCKETKIT_UPDATE_ARCHIVE.md) before making no
 
 ## Cloud / Local Build & Verification
 
+- **Mandatory NDK prerequisite**: Local and cloud builds require Android NDK `28.0.13004108` (`sdkmanager "ndk;28.0.13004108"` or Android SDK Manager) so Gradle can compile the `:uvc-native` subproject (`libUVCCamera.so`, `libuvc.so`, `libusb100.so`, `libjpeg-turbo1500.so`) with 16 KiB ELF `PT_LOAD` alignment.
+
 ```bash
+# 0. Ensure Android SDK 36, build-tools 36.0.0, and NDK 28.0.13004108 are installed
+"${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0" "ndk;28.0.13004108"
+
 # 1. Fetch prebuilt libbox-1.14.3.aar (uses existing local file if present)
 python3 tools/fetch-libbox.py
 
@@ -44,7 +49,7 @@ python3 tools/release-coverage.py \
   --classes app/build/intermediates/javac/debug/compileDebugJavaWithJavac/classes \
   --catalog app/src/main/assets/selected-tools.json \
   --out .scratch/ci-coverage.json
-python3 tools/verify-proxy-apk.py app/build/outputs/apk/debug/app-debug.apk
+python3 tools/verify-proxy-apk.py --require-uvc app/build/outputs/apk/debug/app-debug.apk
 python3 tools/verify-manager-release.py \
   --apk app/build/outputs/apk/debug/app-debug.apk \
   --manifest app/build/intermediates/merged_manifest/debug/processDebugMainManifest/AndroidManifest.xml \

@@ -1,0 +1,35 @@
+plugins { id 'com.android.library' }
+
+android {
+    namespace 'com.github.cptskippy.uvccamera.lib'
+    compileSdk 36
+    ndkVersion '28.0.13004108'
+
+    defaultConfig {
+        minSdk 26
+        consumerProguardFiles 'consumer-rules.pro'
+
+        ndk {
+            abiFilters 'arm64-v8a', 'armeabi-v7a'
+            if (project.hasProperty('testX86')) abiFilters 'x86_64'
+        }
+
+        externalNativeBuild {
+            ndkBuild {
+                // Force 16 KiB ELF PT_LOAD alignment on every native target for Android 15+/16.
+                arguments 'APP_LDFLAGS+=-Wl,-z,max-page-size=16384'
+            }
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    externalNativeBuild {
+        ndkBuild {
+            path file('src/main/jni/Android.mk')
+        }
+    }
+}

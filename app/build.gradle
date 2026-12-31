@@ -30,6 +30,7 @@ android {
 
 dependencies {
     coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.5'
+    implementation project(':uvc-native')
     implementation files('libs/libbox-1.14.3.aar', 'libs/snakeyaml-2.0.jar')
     // Remote file protocols. Bundled as jars because they are not on Google's Maven mirror:
     // SFTP (jsch), SMB2/3 (smbj + mbassador + asn-one + bcprov), and slf4j-api which smbj logs to.
@@ -72,10 +73,18 @@ dependencies {
 // Record resolved app artifacts so the release can preserve their notices.
 tasks.register('resolveToolDependencies') {
     doLast {
-        def rows = configurations.debugRuntimeClasspath.resolvedConfiguration.resolvedArtifacts.collect {
-            "${it.moduleVersion.id}\t${it.file.absolutePath}"
+        def artifacts = configurations.debugRuntimeClasspath.incoming.artifactView {
+            attributes {
+                attribute(Attribute.of('artifactType', String), 'android-classes-jar')
+            }
+            lenient(true)
+        }.artifacts
+        def rows = artifacts.collect {
+            "${it.id.componentIdentifier.displayName}\t${it.file.absolutePath}"
         }
-        file("${rootDir}/.scratch/runtime-artifacts.tsv").setText(rows.join('\n'), 'UTF-8')
+        def outFile = file("${rootDir}/.scratch/runtime-artifacts.tsv")
+        outFile.parentFile.mkdirs()
+        outFile.setText(rows.join('\n'), 'UTF-8')
         println("Resolved ${rows.size()} runtime artifacts")
     }
 }

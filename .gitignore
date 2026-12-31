@@ -1,6 +1,8 @@
 # Build output
 build/
 app/build/
+uvc-native/build/
+uvc-native/.cxx/
 .gradle/
 local.properties
 
