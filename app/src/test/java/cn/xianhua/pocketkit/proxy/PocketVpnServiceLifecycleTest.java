@@ -9,14 +9,25 @@ import android.net.VpnService;
 import android.os.PowerManager;
 import cn.xianhua.pocketkit.proxy.PocketVpnService.PowerTransition;
 import cn.xianhua.pocketkit.proxy.PocketVpnService.StartCommandDecision;
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
 import java.lang.reflect.Modifier;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -57,6 +68,12 @@ public final class PocketVpnServiceLifecycleTest {
         test.tempProbeValidationCancelsPromptlyWithoutBlockingCoreLock();
         test.overlappingTempProbeBatchesUseIsolatedCancelTokens();
         test.startTempProbeSessionValidatesOutsideCoreLockAndStartCoreCancelsBeforeLock();
+        test.stableNodeTagIsDeterministicAcrossListReordersAndAsciiSafe();
+        test.resolveUniqueNodeTagResolvesCollisionsAndAvoidsReservedTags();
+        test.syncClashApiStateAfterStartSendsModeAndProxyWithBoundedRetry();
+        test.syncClashApiStateAfterStartAbortsImmediatelyWhenCancelled();
+        test.syncClashApiStateAfterStartSendsLoopbackHttpRequests();
+        test.startCoreLockedUsesStableTagsTracksEffectiveSelectedAndSyncsClashApi();
         System.out.println("PocketVpnServiceLifecycleTest PASS");
     }
 
@@ -799,6 +816,260 @@ public final class PocketVpnServiceLifecycleTest {
         int lockIdx = startCoreBody.indexOf("synchronized (CORE_LOCK)");
         assertTrue("startCore must cancel active temp probes before acquiring CORE_LOCK",
                 cancelIdx >= 0 && lockIdx > cancelIdx);
+    }
+
+    @Test
+    public void stableNodeTagIsDeterministicAcrossListReordersAndAsciiSafe() {
+        List<ProxyProfileManager.Node> originalOrder = Arrays.asList(
+                new ProxyProfileManager.Node("香港 01 🇭🇰", "trojan", "hk1.example.com", 443, "sub-a", "SubA", "{}", null),
+                new ProxyProfileManager.Node("日本 02", "vless", "jp2.example.com", 443, "sub-a", "SubA", "{}", null),
+                new ProxyProfileManager.Node("香港 01 🇭🇰", "trojan", "hk1-b.example.com", 443, "sub-b", "SubB", "{}", null));
+        List<ProxyProfileManager.Node> reordered = Arrays.asList(
+                originalOrder.get(2), originalOrder.get(0), originalOrder.get(1));
+
+        Map<String, String> tagsFirst = new LinkedHashMap<>();
+        Set<String> usedFirst = new HashSet<>();
+        for (ProxyProfileManager.Node node : originalOrder) {
+            String tag = PocketVpnService.allocateStableNodeTag(node.uniqueKey(), usedFirst);
+            usedFirst.add(tag);
+            tagsFirst.put(node.uniqueKey(), tag);
+        }
+
+        Map<String, String> tagsSecond = new LinkedHashMap<>();
+        Set<String> usedSecond = new HashSet<>();
+        for (ProxyProfileManager.Node node : reordered) {
+            String tag = PocketVpnService.allocateStableNodeTag(node.uniqueKey(), usedSecond);
+            usedSecond.add(tag);
+            tagsSecond.put(node.uniqueKey(), tag);
+        }
+
+        assertEquals("reordered subscriptions must preserve identical uniqueKey -> tag mapping",
+                tagsFirst, tagsSecond);
+        assertEquals("same-name nodes in different subscriptions must get distinct tags",
+                3, new HashSet<>(tagsFirst.values()).size());
+        for (String tag : tagsFirst.values()) {
+            assertTrue("tag must match node_<16 lowercase hex>: " + tag,
+                    tag.matches("^node_[0-9a-f]{16}$"));
+            assertFalse("tag must never be reserved: " + tag, PocketVpnService.isReservedOutboundTag(tag));
+            assertFalse("direct".equals(tag));
+            assertFalse("proxy".equals(tag));
+            assertFalse(ProxyConfig.AUTO_SELECT_TAG.equals(tag));
+        }
+    }
+
+    @Test
+    public void resolveUniqueNodeTagResolvesCollisionsAndAvoidsReservedTags() {
+        Set<String> used = new HashSet<>();
+        String first = PocketVpnService.resolveUniqueNodeTag("node_0123456789abcdef", used);
+        used.add(first);
+        String second = PocketVpnService.resolveUniqueNodeTag("node_0123456789abcdef", used);
+        used.add(second);
+        String third = PocketVpnService.resolveUniqueNodeTag("node_0123456789abcdef", used);
+
+        assertEquals("node_0123456789abcdef", first);
+        assertEquals("node_0123456789abcdef_2", second);
+        assertEquals("node_0123456789abcdef_3", third);
+
+        // Reserved and blank tags must be safely remapped away from direct/proxy/auto.
+        for (String reserved : Arrays.asList("direct", "proxy", ProxyConfig.AUTO_SELECT_TAG, "", null)) {
+            assertTrue("reserved tag should be detected: " + reserved,
+                    PocketVpnService.isReservedOutboundTag(reserved));
+            String safe = PocketVpnService.resolveUniqueNodeTag(reserved, Collections.emptySet());
+            assertFalse("resolved tag must never be reserved: " + safe,
+                    PocketVpnService.isReservedOutboundTag(safe));
+            assertTrue("resolved tag must use node_ prefix: " + safe, safe.startsWith("node_"));
+        }
+    }
+
+    @Test
+    public void syncClashApiStateAfterStartSendsModeAndProxyWithBoundedRetry() {
+        List<String> calls = new ArrayList<>();
+        List<Long> sleeps = new ArrayList<>();
+        AtomicInteger modeAttempts = new AtomicInteger();
+        AtomicInteger proxyAttempts = new AtomicInteger();
+
+        // Transient bind failures on initial attempts recover via bounded backoff.
+        boolean ok = PocketVpnService.syncClashApiStateAfterStart(
+                ProxyState.Mode.RULE,
+                true,
+                "node_a1b2c3d4e5f60718",
+                () -> false,
+                (method, path, body) -> {
+                    calls.add(method + " " + path + " " + body);
+                    if ("PATCH".equals(method) && "/configs".equals(path)) {
+                        return modeAttempts.incrementAndGet() >= 3;
+                    }
+                    if ("PUT".equals(method) && "/proxies/proxy".equals(path)) {
+                        return proxyAttempts.incrementAndGet() >= 2;
+                    }
+                    return false;
+                },
+                sleeps::add);
+
+        assertTrue("sync should succeed once listener becomes ready", ok);
+        assertEquals(3, modeAttempts.get());
+        assertEquals(2, proxyAttempts.get());
+        assertEquals(Arrays.asList(25L, 50L, 25L), sleeps);
+        assertTrue(calls.get(0).equals("PATCH /configs {\"mode\":\"Rule\"}"));
+        assertTrue(calls.get(calls.size() - 1).equals("PUT /proxies/proxy {\"name\":\"node_a1b2c3d4e5f60718\"}"));
+
+        // Non-unified (bare direct) mode must only PATCH /configs and skip PUT /proxies/proxy.
+        List<String> directCalls = new ArrayList<>();
+        boolean directOk = PocketVpnService.syncClashApiStateAfterStart(
+                ProxyState.Mode.DIRECT,
+                false,
+                null,
+                () -> false,
+                (method, path, body) -> {
+                    directCalls.add(method + " " + path + " " + body);
+                    return true;
+                },
+                ms -> { });
+        assertTrue("bare direct sync should succeed with mode PATCH only", directOk);
+        assertEquals(Collections.singletonList("PATCH /configs {\"mode\":\"Direct\"}"), directCalls);
+
+        // Exhausted retries must return false cleanly without exceeding max attempts.
+        AtomicInteger exhaustedAttempts = new AtomicInteger();
+        List<Long> exhaustedSleeps = new ArrayList<>();
+        boolean failed = PocketVpnService.syncClashApiStateAfterStart(
+                ProxyState.Mode.GLOBAL,
+                true,
+                "node_a1b2c3d4e5f60718",
+                () -> false,
+                (method, path, body) -> {
+                    exhaustedAttempts.incrementAndGet();
+                    return false;
+                },
+                exhaustedSleeps::add);
+        assertFalse("exhausted sync attempts must report failure", failed);
+        assertEquals(PocketVpnService.CLASH_SYNC_MAX_ATTEMPTS, exhaustedAttempts.get());
+        assertEquals(PocketVpnService.CLASH_SYNC_MAX_ATTEMPTS - 1, exhaustedSleeps.size());
+    }
+
+    @Test
+    public void syncClashApiStateAfterStartAbortsImmediatelyWhenCancelled() {
+        // Pre-cancelled: zero requests and zero sleeps.
+        AtomicInteger preCalls = new AtomicInteger();
+        boolean preResult = PocketVpnService.syncClashApiStateAfterStart(
+                ProxyState.Mode.RULE,
+                true,
+                "node_a1b2c3d4e5f60718",
+                () -> true,
+                (method, path, body) -> {
+                    preCalls.incrementAndGet();
+                    return true;
+                },
+                ms -> preCalls.incrementAndGet());
+        assertFalse(preResult);
+        assertEquals("pre-cancelled sync must not send requests or sleep", 0, preCalls.get());
+
+        // Cancelled mid-retry: stops immediately without sleeping or retrying further.
+        AtomicBoolean cancelled = new AtomicBoolean(false);
+        AtomicInteger midCalls = new AtomicInteger();
+        AtomicInteger midSleeps = new AtomicInteger();
+        boolean midResult = PocketVpnService.syncClashApiStateAfterStart(
+                ProxyState.Mode.RULE,
+                true,
+                "node_a1b2c3d4e5f60718",
+                cancelled::get,
+                (method, path, body) -> {
+                    midCalls.incrementAndGet();
+                    cancelled.set(true);
+                    return false;
+                },
+                ms -> midSleeps.incrementAndGet());
+        assertFalse(midResult);
+        assertEquals(1, midCalls.get());
+        assertEquals("cancelled sync must abort before backoff sleep", 0, midSleeps.get());
+    }
+
+    @Test
+    public void syncClashApiStateAfterStartSendsLoopbackHttpRequests() throws Exception {
+        String secret = "test-secret-token";
+        String expectedTag = PocketVpnService.stableNodeTag("sub1::Tokyo-01");
+        List<String> received = new CopyOnWriteArrayList<>();
+
+        try (ServerSocket server = new ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"))) {
+            server.setSoTimeout(3000);
+            int port = server.getLocalPort();
+            Thread serverThread = new Thread(() -> {
+                for (int i = 0; i < 2; i++) {
+                    try (Socket client = server.accept()) {
+                        client.setSoTimeout(2000);
+                        BufferedReader reader = new BufferedReader(
+                                new InputStreamReader(client.getInputStream(), StandardCharsets.UTF_8));
+                        String requestLine = reader.readLine();
+                        int contentLength = 0;
+                        String authHeader = "";
+                        String line;
+                        while ((line = reader.readLine()) != null && !line.isEmpty()) {
+                            if (line.regionMatches(true, 0, "Content-Length:", 0, 15)) {
+                                contentLength = Integer.parseInt(line.substring(15).trim());
+                            } else if (line.regionMatches(true, 0, "Authorization:", 0, 14)) {
+                                authHeader = line.substring(14).trim();
+                            }
+                        }
+                        char[] bodyChars = new char[contentLength];
+                        int read = 0;
+                        while (read < contentLength) {
+                            int n = reader.read(bodyChars, read, contentLength - read);
+                            if (n < 0) break;
+                            read += n;
+                        }
+                        received.add(requestLine + "|" + authHeader + "|" + new String(bodyChars, 0, read));
+                        OutputStream out = client.getOutputStream();
+                        out.write("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n"
+                                .getBytes(StandardCharsets.UTF_8));
+                        out.flush();
+                    } catch (Exception ignored) {
+                        break;
+                    }
+                }
+            });
+            serverThread.start();
+
+            boolean synced = PocketVpnService.syncClashApiStateAfterStart(
+                    port, secret, ProxyState.Mode.RULE, true, expectedTag, () -> false);
+            serverThread.join(3000);
+
+            assertTrue("loopback Clash API sync should succeed against HTTP 204 server", synced);
+            assertEquals(2, received.size());
+            assertEquals("PATCH /configs HTTP/1.1|Bearer " + secret + "|{\"mode\":\"Rule\"}", received.get(0));
+            assertEquals("PUT /proxies/proxy HTTP/1.1|Bearer " + secret + "|{\"name\":\"" + expectedTag + "\"}",
+                    received.get(1));
+        }
+    }
+
+    @Test
+    public void startCoreLockedUsesStableTagsTracksEffectiveSelectedAndSyncsClashApi() throws Exception {
+        String serviceSource = readServiceSource();
+        int coreStart = serviceSource.indexOf("private void startCoreLocked(");
+        int coreEnd = serviceSource.indexOf("private static void initializeCore(", coreStart);
+        assertTrue("startCoreLocked should exist", coreStart >= 0 && coreEnd > coreStart);
+        String coreBody = serviceSource.substring(coreStart, coreEnd);
+
+        assertFalse("startCoreLocked must not use positional node_0..N tags",
+                coreBody.contains("\"node_\" +"));
+        assertTrue("startCoreLocked must assign deterministic tags via allocateStableNodeTag",
+                coreBody.contains("allocateStableNodeTag("));
+        assertTrue("startCoreLocked must track effectiveSelectedTag across primary and fallback paths",
+                coreBody.contains("effectiveSelectedTag = selectedTag;")
+                        && coreBody.contains("effectiveSelectedTag = filteredSelected;"));
+
+        int reloadIdx = coreBody.indexOf("core.startOrReloadService(config, new OverrideOptions());");
+        int syncIdx = coreBody.indexOf("syncClashApiStateAfterStart(", reloadIdx);
+        int activeModeIdx = coreBody.indexOf("activeMode = requestedMode;", syncIdx);
+        int tokenGuardIdx = coreBody.indexOf("if (token != generation.get()) { closeCore(); return; }", syncIdx);
+        assertTrue("syncClashApiStateAfterStart must run after startOrReloadService and before activeMode update",
+                reloadIdx >= 0 && syncIdx > reloadIdx && tokenGuardIdx > syncIdx && activeModeIdx > tokenGuardIdx);
+
+        // ProxyConfig must preserve warm cache.db settings (store_dns and store_fakeip).
+        String configSource = readProxySource("ProxyConfig.java");
+        assertTrue("ProxyConfig must preserve cache_file.enabled, cache.db, store_dns, and store_fakeip",
+                configSource.contains("cacheFile.put(\"enabled\", true);")
+                        && configSource.contains("cacheFile.put(\"path\", \"cache.db\");")
+                        && configSource.contains("cacheFile.put(\"store_dns\", true);")
+                        && configSource.contains("cacheFile.put(\"store_fakeip\", true);"));
     }
 
     private static String readServiceSource() throws Exception {
