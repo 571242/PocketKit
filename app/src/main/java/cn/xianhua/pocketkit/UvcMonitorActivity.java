@@ -395,8 +395,8 @@ public final class UvcMonitorActivity extends Activity {
         ToolUi.text(statusActionBtn, Color.WHITE, 14f);
         statusActionBtn.setBackground(ToolUi.ripple(this, accentColor, dp(10), Color.TRANSPARENT, 0));
         statusActionBtn.setPadding(dp(20), dp(8), dp(20), dp(8));
-        ToolUi.touch(statusActionBtn, dp(44));
-        statusCard.addView(statusActionBtn, new LinearLayout.LayoutParams(-2, dp(44)));
+        ToolUi.touch(statusActionBtn, dp(48));
+        statusCard.addView(statusActionBtn, new LinearLayout.LayoutParams(-2, dp(48)));
 
         FrameLayout.LayoutParams cardLp = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
@@ -1204,8 +1204,8 @@ public final class UvcMonitorActivity extends Activity {
         b.setAllCaps(false);
         ToolUi.text(b, Color.WHITE, 13f);
         b.setPadding(dp(12), dp(4), dp(12), dp(4));
-        b.setMinWidth(dp(44));
-        b.setMinHeight(dp(40));
+        b.setMinWidth(dp(48));
+        b.setMinHeight(dp(48));
         b.setBackground(ToolUi.ripple(this, Color.parseColor("#33FFFFFF"), dp(10), Color.parseColor("#4DFFFFFF"), dp(1)));
         return b;
     }

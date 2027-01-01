@@ -300,7 +300,7 @@ public final class PinOverlayService extends Service {
             try { action.run(); }
             catch (RuntimeException error) { Toast.makeText(this, message(error, "操作未完成"), Toast.LENGTH_SHORT).show(); }
         });
-        bar.addView(view, new LinearLayout.LayoutParams(0, dp(46), 1));
+        bar.addView(view, new LinearLayout.LayoutParams(0, dp(48), 1));
         return view;
     }
 

@@ -213,7 +213,7 @@ public final class RangefinderActivity extends Activity implements SensorEventLi
         styleButton(btnPermission, "授予相机权限 / 重试", accent);
         btnPermission.setVisibility(View.GONE);
         btnPermission.setOnClickListener(v -> onPermissionOrRetryTapped());
-        panel.addView(btnPermission, new LinearLayout.LayoutParams(-1, dp(46)));
+        panel.addView(btnPermission, new LinearLayout.LayoutParams(-1, dp(48)));
         // 让面板底部按钮保持高度、不被压扁，始终纵向排列。
         panel.setGravity(Gravity.TOP);
 
@@ -264,7 +264,7 @@ public final class RangefinderActivity extends Activity implements SensorEventLi
                 refreshReadout();
             }
         });
-        panel.addView(heightBar, new LinearLayout.LayoutParams(-1, dp(34)));
+        panel.addView(heightBar, new LinearLayout.LayoutParams(-1, dp(48)));
     }
 
     private void buildActionRow() {

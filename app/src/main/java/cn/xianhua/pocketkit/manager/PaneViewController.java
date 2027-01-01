@@ -276,14 +276,14 @@ public final class PaneViewController {
         b.setAllCaps(false);
         b.setMinWidth(0);
         b.setMinimumWidth(0);
-        b.setMinHeight(ToolUi.dp(activity, 34));
-        b.setMinimumHeight(ToolUi.dp(activity, 34));
+        b.setMinHeight(ToolUi.dp(activity, 48));
+        b.setMinimumHeight(ToolUi.dp(activity, 48));
         b.setPadding(ToolUi.dp(activity, 6), 0, ToolUi.dp(activity, 6), 0);
         b.setStateListAnimator(null);
         ToolUi.text(b, accent, 12f);
         b.setBackground(ToolUi.ripple(activity, Color.TRANSPARENT, ToolUi.dp(activity, 6), Color.TRANSPARENT, 0));
         b.setOnClickListener(v -> onClick.run());
-        row.addView(b, new LinearLayout.LayoutParams(0, ToolUi.dp(activity, 34), 1f));
+        row.addView(b, new LinearLayout.LayoutParams(0, ToolUi.dp(activity, 48), 1f));
         controls.add(b);
     }
 }

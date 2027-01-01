@@ -200,7 +200,7 @@ public final class MtTheme {
         bar.setMinimumHeight(dp(context, 52));
 
         Button back = actionButton(context, "← 返回", false, onBack);
-        bar.addView(back, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(context, 42)));
+        bar.addView(back, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(context, 48)));
 
         LinearLayout titles = new LinearLayout(context);
         titles.setOrientation(LinearLayout.VERTICAL);
@@ -262,8 +262,8 @@ public final class MtTheme {
         b.setAllCaps(false);
         b.setMinWidth(0);
         b.setMinimumWidth(0);
-        b.setMinHeight(dp(context, 38));
-        b.setMinimumHeight(dp(context, 38));
+        b.setMinHeight(dp(context, 48));
+        b.setMinimumHeight(dp(context, 48));
         b.setPadding(dp(context, 10), dp(context, 4), dp(context, 10), dp(context, 4));
         b.setStateListAnimator(null);
         ToolUi.text(b, primary ? (dark ? base : Color.WHITE) : accent, 13.5f);
@@ -284,8 +284,8 @@ public final class MtTheme {
         b.setAllCaps(false);
         b.setMinWidth(0);
         b.setMinimumWidth(0);
-        b.setMinHeight(dp(context, 36));
-        b.setMinimumHeight(dp(context, 36));
+        b.setMinHeight(dp(context, 48));
+        b.setMinimumHeight(dp(context, 48));
         b.setPadding(dp(context, 10), dp(context, 2), dp(context, 10), dp(context, 2));
         b.setStateListAnimator(null);
         ToolUi.text(b, ink, 12.5f);

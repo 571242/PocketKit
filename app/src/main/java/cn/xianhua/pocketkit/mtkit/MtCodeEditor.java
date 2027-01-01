@@ -527,10 +527,10 @@ public final class MtCodeEditor {
             b.setText(label);
             b.setAllCaps(false);
             b.setTypeface(Typeface.MONOSPACE);
-            b.setMinWidth(MtTheme.dp(host, 36));
-            b.setMinimumWidth(MtTheme.dp(host, 36));
-            b.setMinHeight(MtTheme.dp(host, 34));
-            b.setMinimumHeight(MtTheme.dp(host, 34));
+            b.setMinWidth(MtTheme.dp(host, 48));
+            b.setMinimumWidth(MtTheme.dp(host, 48));
+            b.setMinHeight(MtTheme.dp(host, 48));
+            b.setMinimumHeight(MtTheme.dp(host, 48));
             b.setPadding(MtTheme.dp(host, 8), 0, MtTheme.dp(host, 8), 0);
             b.setStateListAnimator(null);
             ToolUi.text(b, theme.ink, 13);

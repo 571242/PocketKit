@@ -73,7 +73,7 @@ public final class AutomationOverlayService extends Service {
     private void createOverlay() {
         overlay=new LinearLayout(this);overlay.setOrientation(LinearLayout.VERTICAL);
         expanded=new LinearLayout(this);expanded.setOrientation(LinearLayout.VERTICAL);expanded.setPadding(dp(8),0,dp(8),dp(6));expanded.setBackground(ToolUi.fill(PANEL,dp(14),ACCENT,dp(1)));
-        TextView drag=text("连点器 · 拖动移动",13);drag.setContentDescription("拖动移动窗口，轻点收起为屏幕边缘小球");expanded.addView(drag,new LinearLayout.LayoutParams(-1,dp(36)));
+        TextView drag=text("连点器 · 拖动移动",13);drag.setContentDescription("拖动移动窗口，轻点收起为屏幕边缘小球");expanded.addView(drag,new LinearLayout.LayoutParams(-1,dp(48)));
         status=text("切到目标应用后点开始",13);status.setMinHeight(dp(48));status.setPadding(dp(4),0,dp(4),0);expanded.addView(status);
         LinearLayout controls=new LinearLayout(this);controls.setGravity(Gravity.CENTER_VERTICAL);
         play=button(controls,"开始",this::toggle);stop=button(controls,"停止",()->{AutomationRuntime.stop("用户停止，可重新开始");refresh();});button(controls,"收起",this::collapse);button(controls,"关闭",()->{AutomationRuntime.stop("悬浮栏已关闭");stopSelf();});expanded.addView(controls);

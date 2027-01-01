@@ -65,6 +65,7 @@ public final class ColorPickerTool implements Tool {
         FrameLayout frame = new FrameLayout(host.activity());
         frame.setBackgroundColor(Color.parseColor("#33000000"));
         final ImageView iv = new ImageView(host.activity());
+        iv.setContentDescription("取色图片画布，轻点图片读取颜色");
         iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
         frame.addView(iv, new FrameLayout.LayoutParams(-1, -1));
         int height = host.dp(260);

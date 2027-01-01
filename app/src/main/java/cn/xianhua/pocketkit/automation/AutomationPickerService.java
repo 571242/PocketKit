@@ -88,7 +88,7 @@ public final class AutomationPickerService extends Service {
     private void createReadyStrip() {
         readyStrip=new LinearLayout(this);readyStrip.setOrientation(LinearLayout.VERTICAL);readyStrip.setPadding(dp(8),0,dp(8),dp(6));
         readyStrip.setBackground(ToolUi.fill(Color.rgb(23,52,55),dp(14),Color.rgb(101,206,193),dp(1)));
-        TextView drag=text("屏幕取点 · 拖动移动",13);readyStrip.addView(drag,new LinearLayout.LayoutParams(-1,dp(36)));
+        TextView drag=text("屏幕取点 · 拖动移动",13);readyStrip.addView(drag,new LinearLayout.LayoutParams(-1,dp(48)));
         message=text("切到目标应用后点开始。取点不会点击目标应用。",13);message.setMinHeight(dp(52));readyStrip.addView(message);
         LinearLayout actions=new LinearLayout(this);begin=button(actions,"开始取点",this::beginCapture);save=button(actions,"保存",this::commit);save.setEnabled(false);button(actions,"取消",()->finish("cancelled","已取消取点",true));readyStrip.addView(actions);
         barParams=windows.bar();windows.draggable(drag,readyStrip,barParams);windows.manager.addView(readyStrip,barParams);

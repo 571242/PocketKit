@@ -104,7 +104,7 @@ public final class AutomationRecorderService extends Service {
     private void createBar() {
         bar=new LinearLayout(this);bar.setOrientation(LinearLayout.VERTICAL);bar.setPadding(dp(8),0,dp(8),dp(6));
         bar.setBackground(ToolUi.fill(Color.rgb(23,52,55),dp(14),Color.rgb(101,206,193),dp(1)));
-        TextView drag=text("录制操作 · 拖动移动",13);bar.addView(drag,new LinearLayout.LayoutParams(-1,dp(36)));
+        TextView drag=text("录制操作 · 拖动移动",13);bar.addView(drag,new LinearLayout.LayoutParams(-1,dp(48)));
         message=text("切到目标应用后开始。单指操作松手后会实际执行。",13);message.setMinHeight(dp(52));bar.addView(message);
         LinearLayout first=row();toggle=button(first,"开始录制",this::toggleRecording);undo=button(first,"撤销",this::undo);save=button(first,"完成",()->finishRecording(true,true));bar.addView(first);
         LinearLayout second=row();back=button(second,"返回",()->global(Step.Type.BACK));home=button(second,"主页",()->global(Step.Type.HOME));button(second,"取消",this::confirmCancel);bar.addView(second);

@@ -113,7 +113,7 @@ public final class VoiceOverlayService extends Service {
         expanded.setBackground(ToolUi.fill(Color.rgb(23, 52, 55), dp(14), Color.rgb(101, 206, 193), dp(1)));
         TextView title = text("变声", 14);
         title.setContentDescription("拖到侧边收起变声窗口");
-        expanded.addView(title, new LinearLayout.LayoutParams(-1, dp(40)));
+        expanded.addView(title, new LinearLayout.LayoutParams(-1, dp(48)));
         status = text("就绪", 12);
         expanded.addView(status);
         controls = new LinearLayout(this);
@@ -503,7 +503,7 @@ public final class VoiceOverlayService extends Service {
         b.setText(label);
         b.setAllCaps(false);
         b.setTextSize(14);
-        b.setMinHeight(dp(44));
+        b.setMinHeight(dp(48));
         b.setOnClickListener(v -> {
             try { action.run(); } catch (RuntimeException e) { status.setText("未完成：" + e.getMessage()); }
         });

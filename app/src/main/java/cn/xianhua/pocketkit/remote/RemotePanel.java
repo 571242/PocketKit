@@ -805,7 +805,7 @@ public final class RemotePanel {
         b.setText(label);
         b.setAllCaps(false);
         ToolUi.text(b, accent, 13);
-        b.setMinHeight(dp(44));
+        b.setMinHeight(dp(48));
         b.setOnClickListener(v -> {
             if (busy) {
                 say("上一次操作还在进行，请稍候");
