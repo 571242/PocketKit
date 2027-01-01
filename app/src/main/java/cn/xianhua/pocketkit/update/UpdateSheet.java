@@ -98,7 +98,7 @@ public final class UpdateSheet {
 
         LinearLayout actions = new LinearLayout(activity);
         actions.setOrientation(LinearLayout.HORIZONTAL);
-        actions.addView(action("检查更新", accent, Color.WHITE, v -> check()), weight(1, 0));
+        actions.addView(action("检查更新", accent, ToolUi.onAccentColor(accent), v -> check()), weight(1, 0));
         actions.addView(action("打开仓库", surface, accent, v -> openRepository()), weight(1, 8));
         body.addView(actions, gapTop(12));
 
@@ -186,7 +186,7 @@ public final class UpdateSheet {
         if (status == null) return;
         status.setVisibility(View.VISIBLE);
         status.setText(message);
-        status.setTextColor(warn ? Color.parseColor("#B3261E") : muted);
+        status.setTextColor(warn ? ToolUi.errorTextColor(surface) : muted);
     }
 
     private boolean alive() {

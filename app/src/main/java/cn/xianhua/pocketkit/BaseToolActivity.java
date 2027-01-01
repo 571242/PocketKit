@@ -20,8 +20,7 @@ public abstract class BaseToolActivity extends Activity {
     protected LinearLayout root;
     protected final ExecutorService workers = Executors.newSingleThreadExecutor();
     protected boolean dark;
-    protected int ink, muted, surface, accent;
-    private int outline;
+    protected int ink, muted, surface, accent, outline;
     private TextView output;
     private Button copyOutputBtn;
     private int nextFieldId = 1100;
@@ -76,12 +75,13 @@ public abstract class BaseToolActivity extends Activity {
         copyOutputBtn.setText("复制结果");
         copyOutputBtn.setAllCaps(false);
         ToolUi.text(copyOutputBtn, accent, 13);
-        ToolUi.touch(copyOutputBtn, dp(44));
-        copyOutputBtn.setPadding(dp(10), 0, dp(10), 0);
+        ToolUi.touch(copyOutputBtn, dp(48));
+        copyOutputBtn.setMinHeight(dp(48));
+        copyOutputBtn.setPadding(dp(12), 0, dp(12), 0);
         copyOutputBtn.setBackground(ToolUi.ripple(this, Color.TRANSPARENT, dp(12), outline, dp(1)));
         copyOutputBtn.setVisibility(View.GONE);
         copyOutputBtn.setOnClickListener(v -> copyOutputToClipboard());
-        header.addView(copyOutputBtn, new LinearLayout.LayoutParams(-2, dp(38)));
+        header.addView(copyOutputBtn, new LinearLayout.LayoutParams(-2, dp(48)));
 
         root.addView(header);
         if (!"MainActivity".equals(getClass().getSimpleName())

@@ -31,8 +31,8 @@ public final class ToolCatalogTest {
         int hidden = 0;
         int aliases = 0;
         int archived = 0;
-        Set<String> searchCanonicalFalse = new HashSet<>();
-        Set<String> searchCanonicalTrue = new HashSet<>();
+        Set<String> searchIdsFalse = new HashSet<>();
+        Set<String> searchIdsTrue = new HashSet<>();
         for (int i = 0; i < array.length(); i++) {
             JSONObject obj = array.getJSONObject(i);
             String id = obj.getString("id");
@@ -61,18 +61,10 @@ public final class ToolCatalogTest {
 
             boolean inSearchDefault = ToolCatalog.visibleInSearch(id, false);
             boolean inSearchLabs = ToolCatalog.visibleInSearch(id, true);
-            require(inSearchDefault == ToolCatalog.visible(id),
-                    "visibleInSearch(false) must match visible() for " + id);
-            require(inSearchLabs == ToolCatalog.visible(id),
-                    "visibleInSearch(true) must match visible() for " + id);
-            if (inSearchDefault) {
-                require(!ToolCatalog.isAlias(id), "alias must not appear in default search: " + id);
-                require(searchCanonicalFalse.add(canonical), "duplicate canonical entry in default search: " + id + " -> " + canonical);
-            }
-            if (inSearchLabs) {
-                require(!ToolCatalog.isAlias(id), "alias must not appear in labs search: " + id);
-                require(searchCanonicalTrue.add(canonical), "duplicate canonical entry in labs search: " + id + " -> " + canonical);
-            }
+            require(inSearchDefault, "visibleInSearch(false) must expose canonical and sub-tool entry " + id);
+            require(inSearchLabs, "visibleInSearch(true) must expose canonical and sub-tool entry " + id);
+            require(searchIdsFalse.add(id), "duplicate id in default search: " + id);
+            require(searchIdsTrue.add(id), "duplicate id in labs search: " + id);
 
             ToolRegistry.Entry entry = new ToolRegistry.Entry(obj);
             entries.add(entry);
@@ -122,13 +114,14 @@ public final class ToolCatalogTest {
         require(hidden == aliases && hidden == 56,
                 "expected only 56 aliases hidden in unified catalog, got " + hidden);
         require(found.size() - hidden == 71, "expected 71 visible tools in unified catalog, got " + (found.size() - hidden));
-        require(searchCanonicalFalse.size() == 71 && searchCanonicalTrue.size() == 71,
-                "expected 71 unique searchable tools regardless of Labs toggle");
+        require(searchIdsFalse.size() == 127 && searchIdsTrue.size() == 127,
+                "expected all 127 tools (71 canonical + 56 sub-tools) searchable regardless of Labs toggle");
         require(ToolCatalog.canonicalId("072").equals("067"), "ruler tool 072 belongs to sensor workbench 067");
         require(ToolCatalog.visibleInSearch("010", false) && ToolCatalog.visibleInSearch("010", true),
                 "restored visible tool 010 must be searchable");
-        require(!ToolCatalog.visibleInSearch("048", true) && !ToolCatalog.visibleInSearch("072", true),
-                "merged aliases must remain hidden in search");
+        require(ToolCatalog.visibleInSearch("048", false) && ToolCatalog.visibleInSearch("072", false)
+                && ToolCatalog.visibleInSearch("065", false) && ToolCatalog.visibleInSearch("034", false),
+                "merged sub-tools must be directly searchable");
         require(ToolCatalog.visible("D03") && !ToolCatalog.isAlias("D03") && ToolCatalog.canonicalId("D03").equals("D03"),
                 "D03 must be standalone and visible in 安全与隐私");
         require(ToolCatalog.visibleInSearch("D03", false) && ToolCatalog.visibleInSearch("D03", true),

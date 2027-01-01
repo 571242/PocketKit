@@ -297,7 +297,7 @@ public final class ToolCatalog {
     public static boolean visible(String id) { return id != null && canonicalId(id).equals(id); }
 
     public static boolean visibleInSearch(String id, boolean includeLabs) {
-        return id != null && canonicalId(id).equals(id);
+        return id != null && !id.isEmpty() && (includeLabs || !archived(id));
     }
 
     /** 返回工具所属合并工作台的全部子标签；若该工具未参与多标签合并则返回空列表。 */
