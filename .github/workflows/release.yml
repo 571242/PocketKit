@@ -31,6 +31,7 @@ env:
   LIBBOX_RELEASE_TAG: deps-libbox-1.14.3
   LIBBOX_AAR_PATH: app/libs/libbox-1.14.3.aar
   BATCH_THRESHOLD: '5'
+  EXPECTED_RELEASE_CERT_SHA256: '36c01869c597c6a4a8db26612e75a2939d29ac2b2beca788b4c0f37fcb6347a4'
 
 jobs:
   decide:
@@ -210,15 +211,15 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Build Debug APK
+      - name: Build Release APK
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p .scratch
           chmod +x gradlew
-          ./gradlew --console=plain :app:resolveToolDependencies :app:assembleDebug
+          ./gradlew --console=plain :app:resolveToolDependencies :app:assembleRelease
 
-      - name: Re-sign APK with persistent PocketKit release keystore
+      - name: Align, sign, and verify Release APK
         shell: bash
         env:
           NEXT_NAME: ${{ needs.decide.outputs.next_version_name }}
@@ -229,17 +230,25 @@ jobs:
         run: |
           set -euo pipefail
           OUT_APK="dist/PocketKit-${NEXT_NAME}.apk"
+          VERIFY_OUT="${RUNNER_TEMP}/apksigner-verify.txt"
+          BADGING_OUT="${RUNNER_TEMP}/badging.txt"
           mkdir -p dist "${RUNNER_TEMP}/signing"
           trap 'rm -rf "${RUNNER_TEMP}/signing"' EXIT
 
           printf '%s' "${KEYSTORE_B64}" | base64 -d > "${RUNNER_TEMP}/signing/pocketkit.p12"
           BUILD_TOOLS="${ANDROID_HOME}/build-tools/36.0.0"
-          cp app/build/outputs/apk/debug/app-debug.apk "${RUNNER_TEMP}/signing/unsigned.apk"
-          # Strip only old debug signature files; preserve META-INF/LICENSE, NOTICE, and services/.
+          cp app/build/outputs/apk/release/app-release-unsigned.apk "${RUNNER_TEMP}/signing/unsigned.apk"
+          # Defensive cleanup: strip any stray signature entries while preserving META-INF/LICENSE, NOTICE, and services/.
           zip -d "${RUNNER_TEMP}/signing/unsigned.apk" 'META-INF/*.SF' 'META-INF/*.RSA' 'META-INF/*.DSA' 'META-INF/*.EC' 'META-INF/MANIFEST.MF' >/dev/null 2>&1 || true
+
+          KEY_PASS="${KEY_PASS:-${STORE_PASS}}"
+          export KEY_PASS
 
           "${BUILD_TOOLS}/zipalign" -f -P 16 4 "${RUNNER_TEMP}/signing/unsigned.apk" "${RUNNER_TEMP}/signing/aligned.apk"
           "${BUILD_TOOLS}/apksigner" sign \
+            --v1-signing-enabled true \
+            --v2-signing-enabled true \
+            --v3-signing-enabled true \
             --ks "${RUNNER_TEMP}/signing/pocketkit.p12" \
             --ks-type PKCS12 \
             --ks-key-alias "${KEY_ALIAS}" \
@@ -248,7 +257,26 @@ jobs:
             --out "${OUT_APK}" \
             "${RUNNER_TEMP}/signing/aligned.apk"
 
-          "${BUILD_TOOLS}/apksigner" verify --print-certs "${OUT_APK}"
+          "${BUILD_TOOLS}/apksigner" verify --min-sdk-version 21 --verbose --print-certs "${OUT_APK}" > "${VERIFY_OUT}"
+          cat "${VERIFY_OUT}"
+
+          grep -Fq "Verified using v1 scheme (JAR signing): true" "${VERIFY_OUT}" || { echo "::error::Release APK missing v1 signature scheme"; exit 1; }
+          grep -Fq "Verified using v2 scheme (APK Signature Scheme v2): true" "${VERIFY_OUT}" || { echo "::error::Release APK missing v2 signature scheme"; exit 1; }
+          grep -Fq "Verified using v3 scheme (APK Signature Scheme v3): true" "${VERIFY_OUT}" || { echo "::error::Release APK missing v3 signature scheme"; exit 1; }
+
+          ACTUAL_CERT_SHA256="$(awk -F': ' '/^Signer #1 certificate SHA-256 digest:/ {print tolower($2); exit}' "${VERIFY_OUT}" | tr -d '[:space:]')"
+          if [ "${ACTUAL_CERT_SHA256}" != "${EXPECTED_RELEASE_CERT_SHA256}" ]; then
+            echo "::error::Release signing certificate drift detected: expected ${EXPECTED_RELEASE_CERT_SHA256}, got ${ACTUAL_CERT_SHA256}"
+            exit 1
+          fi
+
+          "${BUILD_TOOLS}/aapt2" dump badging "${OUT_APK}" > "${BADGING_OUT}"
+          grep -Fq "package: name='cn.xianhua.pocketkit' " "${BADGING_OUT}" || { echo "::error::Unexpected release package name"; exit 1; }
+          if grep -Fq "application-debuggable" "${BADGING_OUT}"; then
+            echo "::error::Release APK must not be debuggable"
+            exit 1
+          fi
+
           sha256sum "${OUT_APK}" | awk '{print $1}' > "${OUT_APK}.sha256"
 
       - name: Run APK release verification gates
@@ -259,8 +287,8 @@ jobs:
         run: |
           set -euo pipefail
           APK="dist/PocketKit-${NEXT_NAME}.apk"
-          MANIFEST="app/build/intermediates/merged_manifest/debug/processDebugMainManifest/AndroidManifest.xml"
-          CLASSES="app/build/intermediates/javac/debug/compileDebugJavaWithJavac/classes"
+          MANIFEST="app/build/intermediates/merged_manifest/release/processReleaseMainManifest/AndroidManifest.xml"
+          CLASSES="app/build/intermediates/javac/release/compileReleaseJavaWithJavac/classes"
           COV=".scratch/release-coverage.json"
 
           python3 tools/release-coverage.py --classes "${CLASSES}" --catalog app/src/main/assets/selected-tools.json --out "${COV}"
@@ -290,7 +318,19 @@ jobs:
               git log --no-merges -n 20 --pretty='- %s'
             fi
             echo ""
-            echo "SHA-256: \`$(cat dist/PocketKit-${NEXT_NAME}.apk.sha256)\`"
+            echo "## 签名与升级说明"
+            echo ""
+            echo "- 包名：\`cn.xianhua.pocketkit\`（非 debuggable 正式构建；Debug 构建已隔离为 \`cn.xianhua.pocketkit.debug\`，可并存安装）"
+            echo "- 签名证书：\`O=571242, CN=PocketKit\`"
+            echo "- 证书 SHA-256：\`${EXPECTED_RELEASE_CERT_SHA256}\`（同时启用 APK 签名方案 V1 + V2 + V3）"
+            echo "- 升级指引：\`v0.15.0\` 及之后正式版可直接原地覆盖升级；若设备仍安装 \`v0.14.6\` 及更早版本（旧 Debug 签名）或历史未隔离 Debug 包，请先备份数据后卸载重装一次。"
+            echo "- APK SHA-256：\`$(cat dist/PocketKit-${NEXT_NAME}.apk.sha256)\`"
+            echo ""
+            echo "### apksigner verify --min-sdk-version 21 --verbose --print-certs"
+            echo ""
+            echo '```text'
+            grep -v '^WARNING:' "${RUNNER_TEMP}/apksigner-verify.txt"
+            echo '```'
           } > "${RUNNER_TEMP}/release-notes.md"
 
       - name: Commit version bump, tag, and publish GitHub Release
