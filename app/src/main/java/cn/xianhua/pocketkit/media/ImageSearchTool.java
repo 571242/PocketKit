@@ -67,6 +67,7 @@ public final class ImageSearchTool implements Tool {
                 Intent send = new Intent(Intent.ACTION_SEND);
                 send.setType("image/*");
                 send.putExtra(Intent.EXTRA_STREAM, uri);
+                send.setClipData(ClipData.newRawUri("", uri));
                 send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
                 // A chooser is required so the user sees the real target list and picks the engine.
                 host.activity().startActivity(Intent.createChooser(send, "选择用来搜图的应用"));
