@@ -35,6 +35,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.function.IntFunction;
 
 /**
  * 高并发节点真实延迟与抖动测速引擎。
@@ -83,10 +84,11 @@ public final class ProxyNodeTester {
     }
 
     private final Context appContext;
-    private final Handler main;
+    private final Consumer<Runnable> mainPoster;
     private final ExecutorService coordinator;
     private final ExecutorService cleanupExecutor;
     private final Consumer<PocketVpnService.ProbeSession> tempProbeStopper;
+    private final IntFunction<ExecutorService> poolFactory;
     private final AtomicInteger runGeneration = new AtomicInteger(0);
     private final AtomicInteger latestBatchId = new AtomicInteger(0);
     private final AtomicBoolean active = new AtomicBoolean(false);
@@ -96,7 +98,7 @@ public final class ProxyNodeTester {
     private final AtomicReference<AtomicBoolean> activeTempProbeCancel = new AtomicReference<>();
     private final Set<HttpURLConnection> openHttpConns = ConcurrentHashMap.newKeySet();
     private final Set<Socket> openSockets = ConcurrentHashMap.newKeySet();
-    private volatile ExecutorService activePool;
+    private final AtomicReference<ExecutorService> activePool = new AtomicReference<>();
 
     public ProxyNodeTester(Context context) {
         this(
@@ -121,11 +123,36 @@ public final class ProxyNodeTester {
                     ExecutorService coordinator,
                     ExecutorService cleanupExecutor,
                     Consumer<PocketVpnService.ProbeSession> tempProbeStopper) {
+        this(
+                appContext,
+                main != null ? main::post : Runnable::run,
+                coordinator,
+                cleanupExecutor,
+                tempProbeStopper,
+                ProxyNodeTester::createDefaultProbePool
+        );
+    }
+
+    ProxyNodeTester(Context appContext,
+                    Consumer<Runnable> mainPoster,
+                    ExecutorService coordinator,
+                    ExecutorService cleanupExecutor,
+                    Consumer<PocketVpnService.ProbeSession> tempProbeStopper,
+                    IntFunction<ExecutorService> poolFactory) {
         this.appContext = appContext;
-        this.main = main;
+        this.mainPoster = mainPoster != null ? mainPoster : Runnable::run;
         this.coordinator = coordinator;
         this.cleanupExecutor = cleanupExecutor;
         this.tempProbeStopper = tempProbeStopper;
+        this.poolFactory = poolFactory != null ? poolFactory : ProxyNodeTester::createDefaultProbePool;
+    }
+
+    private static ExecutorService createDefaultProbePool(int threads) {
+        return Executors.newFixedThreadPool(threads, r -> {
+            Thread t = new Thread(r, "proxy-node-probe");
+            t.setDaemon(true);
+            return t;
+        });
     }
 
     static boolean shouldDeliverCompletion(int batchId, int currentLatestBatchId, boolean isReleased) {
@@ -154,6 +181,10 @@ public final class ProxyNodeTester {
 
     void trackActiveTempProbeCancelForTest(AtomicBoolean token) {
         activeTempProbeCancel.set(token);
+    }
+
+    ExecutorService getActivePoolForTest() {
+        return activePool.get();
     }
 
     private void submitTempProbeCleanup(PocketVpnService.ProbeSession session) {
@@ -202,10 +233,9 @@ public final class ProxyNodeTester {
             try { s.close(); } catch (Throwable ignored) { }
         }
         openSockets.clear();
-        ExecutorService pool = activePool;
+        ExecutorService pool = activePool.getAndSet(null);
         if (pool != null) {
             pool.shutdownNow();
-            activePool = null;
         }
         PocketVpnService.ProbeSession toStop = activeTempSession.getAndSet(null);
         submitTempProbeCleanup(toStop);
@@ -226,7 +256,7 @@ public final class ProxyNodeTester {
                           ProxyProfileManager profileManager, Callback callback) {
         if (targets == null || targets.isEmpty()) {
             if (callback != null && !released.get()) {
-                main.post(() -> {
+                mainPoster.accept(() -> {
                     if (!released.get()) {
                         callback.onCompleted(0, 0, new LinkedHashMap<>(), preferredMode, false);
                     }
@@ -245,7 +275,7 @@ public final class ProxyNodeTester {
         if (snapshot.isEmpty()) {
             active.set(false);
             if (callback != null && shouldDeliverCompletion(batchId, latestBatchId.get(), released.get())) {
-                main.post(() -> {
+                mainPoster.accept(() -> {
                     if (shouldDeliverCompletion(batchId, latestBatchId.get(), released.get())) {
                         callback.onCompleted(0, 0, new LinkedHashMap<>(), preferredMode, false);
                     }
@@ -269,12 +299,13 @@ public final class ProxyNodeTester {
         PocketVpnService.ProbeSession probeSession = null;
         boolean ownsTempSession = false;
         String effectiveMode = MODE_TCP;
+        ExecutorService pool = null;
 
         try {
             if (gen != runGeneration.get()) {
                 if (callback != null && shouldDeliverCompletion(batchId, latestBatchId.get(), released.get())) {
                     Map<String, int[]> emptySnap = new LinkedHashMap<>();
-                    main.post(() -> {
+                    mainPoster.accept(() -> {
                         if (shouldDeliverCompletion(batchId, latestBatchId.get(), released.get())) {
                             callback.onCompleted(nodes.size(), 0, emptySnap, MODE_TCP, true);
                         }
@@ -325,7 +356,7 @@ public final class ProxyNodeTester {
             if (gen != runGeneration.get()) {
                 if (callback != null && shouldDeliverCompletion(batchId, latestBatchId.get(), released.get())) {
                     Map<String, int[]> emptySnap = new LinkedHashMap<>();
-                    main.post(() -> {
+                    mainPoster.accept(() -> {
                         if (shouldDeliverCompletion(batchId, latestBatchId.get(), released.get())) {
                             callback.onCompleted(nodes.size(), 0, emptySnap, modeLabel, true);
                         }
@@ -336,12 +367,8 @@ public final class ProxyNodeTester {
             final Network physicalNet = findPhysicalDirectNetwork(appContext);
 
             int threads = Math.min(CONCURRENCY, Math.max(1, nodes.size()));
-            ExecutorService pool = Executors.newFixedThreadPool(threads, r -> {
-                Thread t = new Thread(r, "proxy-node-probe");
-                t.setDaemon(true);
-                return t;
-            });
-            activePool = pool;
+            pool = poolFactory.apply(threads);
+            activePool.set(pool);
 
             Map<String, int[]> results = new ConcurrentHashMap<>();
             Map<String, String> resultModes = new ConcurrentHashMap<>();
@@ -352,29 +379,34 @@ public final class ProxyNodeTester {
 
             final boolean measureJitter = nodes.size() == 1;
             for (ProxyProfileManager.Node node : nodes) {
-                futures.add(pool.submit(() -> {
-                    if (gen != runGeneration.get() || Thread.currentThread().isInterrupted()) return;
-                    ProbeOutcome outcome = probeSingle(gen, node, session, physicalNet, measureJitter);
-                    if (gen != runGeneration.get()) return;
-                    String key = node.uniqueKey();
-                    results.put(key, outcome.toMetric());
-                    resultModes.put(key, outcome.mode);
-                    if (outcome.delayMs > 0) reachable.incrementAndGet();
-                    int done = finished.incrementAndGet();
-                    long now = SystemClock.elapsedRealtime();
-                    boolean isFinal = (done == nodes.size());
-                    if (callback != null && gen == runGeneration.get()
-                            && tryAcquireProgressSlot(lastUiMs, now, 120L, isFinal)) {
-                        Map<String, int[]> snap = new LinkedHashMap<>(results);
-                        Map<String, String> modeSnap = new LinkedHashMap<>(resultModes);
-                        int rCount = reachable.get();
-                        main.post(() -> {
-                            if (gen == runGeneration.get() && !released.get()) {
-                                callback.onProgress(done, nodes.size(), rCount, snap, modeSnap);
-                            }
-                        });
-                    }
-                }));
+                if (gen != runGeneration.get()) break;
+                try {
+                    futures.add(pool.submit(() -> {
+                        if (gen != runGeneration.get() || Thread.currentThread().isInterrupted()) return;
+                        ProbeOutcome outcome = probeSingle(gen, node, session, physicalNet, measureJitter);
+                        if (gen != runGeneration.get()) return;
+                        String key = node.uniqueKey();
+                        results.put(key, outcome.toMetric());
+                        resultModes.put(key, outcome.mode);
+                        if (outcome.delayMs > 0) reachable.incrementAndGet();
+                        int done = finished.incrementAndGet();
+                        long now = SystemClock.elapsedRealtime();
+                        boolean isFinal = (done == nodes.size());
+                        if (callback != null && gen == runGeneration.get()
+                                && tryAcquireProgressSlot(lastUiMs, now, 120L, isFinal)) {
+                            Map<String, int[]> snap = new LinkedHashMap<>(results);
+                            Map<String, String> modeSnap = new LinkedHashMap<>(resultModes);
+                            int rCount = reachable.get();
+                            mainPoster.accept(() -> {
+                                if (gen == runGeneration.get() && !released.get()) {
+                                    callback.onProgress(done, nodes.size(), rCount, snap, modeSnap);
+                                }
+                            });
+                        }
+                    }));
+                } catch (RejectedExecutionException ignored) {
+                    break;
+                }
             }
 
             for (Future<?> f : futures) {
@@ -384,8 +416,6 @@ public final class ProxyNodeTester {
                 } catch (Exception ignored) {
                 }
             }
-            pool.shutdownNow();
-            activePool = null;
 
             boolean wasCancelled = (gen != runGeneration.get());
             if (!results.isEmpty() && profileManager != null) {
@@ -398,13 +428,17 @@ public final class ProxyNodeTester {
             if (callback != null && shouldDeliverCompletion(batchId, latestBatchId.get(), released.get())) {
                 Map<String, int[]> finalSnap = new LinkedHashMap<>(results);
                 int rCount = reachable.get();
-                main.post(() -> {
+                mainPoster.accept(() -> {
                     if (shouldDeliverCompletion(batchId, latestBatchId.get(), released.get())) {
                         callback.onCompleted(nodes.size(), rCount, finalSnap, modeLabel, wasCancelled);
                     }
                 });
             }
         } finally {
+            if (pool != null) {
+                activePool.compareAndSet(pool, null);
+                pool.shutdownNow();
+            }
             if (ownsTempSession && probeSession != null) {
                 activeTempSession.compareAndSet(probeSession, null);
                 tempProbeStopper.accept(probeSession);

@@ -11,10 +11,16 @@ import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -265,6 +271,256 @@ public final class ProxyNodeTesterTest {
             tester.cancel();
             assertTrue("subsequent cancel() must cancel the newer batch token", secondToken.get());
         } finally {
+            coord.shutdownNow();
+            cleanup.shutdownNow();
+        }
+    }
+
+    @Test
+    public void cancelDuringPoolSubmissionDoesNotCrashCoordinatorAndDeliversCancelledCompletion() throws Exception {
+        AtomicReference<Throwable> uncaught = new AtomicReference<>();
+        ExecutorService coord = Executors.newSingleThreadExecutor(r -> {
+            Thread t = new Thread(r, "test-coord-cancel-race");
+            t.setDaemon(true);
+            t.setUncaughtExceptionHandler((thread, err) -> uncaught.set(err));
+            return t;
+        });
+        ExecutorService cleanup = Executors.newSingleThreadExecutor(r -> {
+            Thread t = new Thread(r, "test-cleanup-cancel-race");
+            t.setDaemon(true);
+            return t;
+        });
+
+        AtomicReference<ProxyNodeTester> testerRef = new AtomicReference<>();
+        AtomicReference<ExecutorService> createdPool = new AtomicReference<>();
+        AtomicInteger submitAttempts = new AtomicInteger();
+
+        ProxyNodeTester tester = new ProxyNodeTester(
+                null,
+                Runnable::run,
+                coord,
+                cleanup,
+                session -> { },
+                threads -> {
+                    ThreadPoolExecutor pool = new ThreadPoolExecutor(
+                            threads, threads, 0L, TimeUnit.MILLISECONDS, new LinkedBlockingQueue<>()) {
+                        @Override
+                        public Future<?> submit(Runnable task) {
+                            if (submitAttempts.incrementAndGet() == 1) {
+                                // Simulate UI thread calling cancel() right as executeBatch() calls pool.submit()
+                                testerRef.get().cancel();
+                            }
+                            return super.submit(task);
+                        }
+                    };
+                    createdPool.set(pool);
+                    return pool;
+                });
+        testerRef.set(tester);
+
+        CountDownLatch completedLatch = new CountDownLatch(1);
+        AtomicBoolean completedCancelled = new AtomicBoolean(false);
+        AtomicInteger completedTotal = new AtomicInteger(-1);
+
+        List<ProxyProfileManager.Node> nodes = Arrays.asList(
+                new ProxyProfileManager.Node("n1", "vless", "127.0.0.1", 443, "sub", "Sub", "{\"type\":\"vless\"}", null),
+                new ProxyProfileManager.Node("n2", "vless", "127.0.0.1", 444, "sub", "Sub", "{\"type\":\"vless\"}", null)
+        );
+
+        try {
+            tester.testNodes(nodes, ProxyNodeTester.MODE_TCP, null, new ProxyNodeTester.Callback() {
+                @Override
+                public void onProgress(int finished, int total, int reachable, Map<String, int[]> partialResults) { }
+
+                @Override
+                public void onCompleted(int total, int reachable, Map<String, int[]> finalResults,
+                                        String modeUsed, boolean cancelled) {
+                    completedTotal.set(total);
+                    completedCancelled.set(cancelled);
+                    completedLatch.countDown();
+                }
+            });
+
+            assertTrue("onCompleted must still be delivered when cancel() races pool.submit()",
+                    completedLatch.await(3, TimeUnit.SECONDS));
+            // Wait for executeBatch() finally block to finish on coordinator thread
+            coord.submit(() -> { }).get(3, TimeUnit.SECONDS);
+
+            assertNull("no uncaught RejectedExecutionException may escape coordinator", uncaught.get());
+            assertTrue("onCompleted must report cancelled=true", completedCancelled.get());
+            assertEquals(nodes.size(), completedTotal.get());
+            assertEquals("loop should stop after first rejected submission", 1, submitAttempts.get());
+            assertNull("activePool must be cleared after cancellation", tester.getActivePoolForTest());
+            assertNotNull("pool should have been created", createdPool.get());
+            assertTrue("pool must be shut down", createdPool.get().isShutdown());
+            assertFalse("tester must not remain active after cancellation", tester.isRunning());
+        } finally {
+            if (createdPool.get() != null) {
+                createdPool.get().shutdownNow();
+            }
+            coord.shutdownNow();
+            cleanup.shutdownNow();
+        }
+    }
+
+    @Test
+    public void cancelBeforeFirstSubmitExitsImmediatelyAndShutsDownUnusedPool() throws Exception {
+        AtomicReference<Throwable> uncaught = new AtomicReference<>();
+        ExecutorService coord = Executors.newSingleThreadExecutor(r -> {
+            Thread t = new Thread(r, "test-coord-pre-submit");
+            t.setDaemon(true);
+            t.setUncaughtExceptionHandler((thread, err) -> uncaught.set(err));
+            return t;
+        });
+        ExecutorService cleanup = Executors.newSingleThreadExecutor(r -> {
+            Thread t = new Thread(r, "test-cleanup-pre-submit");
+            t.setDaemon(true);
+            return t;
+        });
+
+        AtomicReference<ProxyNodeTester> testerRef = new AtomicReference<>();
+        AtomicReference<ExecutorService> createdPool = new AtomicReference<>();
+        AtomicInteger submitAttempts = new AtomicInteger();
+
+        ProxyNodeTester tester = new ProxyNodeTester(
+                null,
+                Runnable::run,
+                coord,
+                cleanup,
+                session -> { },
+                threads -> {
+                    // Simulate cancel() racing right before activePool.set(pool)
+                    testerRef.get().cancel();
+                    ThreadPoolExecutor pool = new ThreadPoolExecutor(
+                            threads, threads, 0L, TimeUnit.MILLISECONDS, new LinkedBlockingQueue<>()) {
+                        @Override
+                        public Future<?> submit(Runnable task) {
+                            submitAttempts.incrementAndGet();
+                            return super.submit(task);
+                        }
+                    };
+                    createdPool.set(pool);
+                    return pool;
+                });
+        testerRef.set(tester);
+
+        CountDownLatch completedLatch = new CountDownLatch(1);
+        AtomicBoolean completedCancelled = new AtomicBoolean(false);
+
+        List<ProxyProfileManager.Node> nodes = Collections.singletonList(
+                new ProxyProfileManager.Node("n1", "vless", "127.0.0.1", 443, "sub", "Sub", "{\"type\":\"vless\"}", null)
+        );
+
+        try {
+            tester.testNodes(nodes, ProxyNodeTester.MODE_TCP, null, new ProxyNodeTester.Callback() {
+                @Override
+                public void onProgress(int finished, int total, int reachable, Map<String, int[]> partialResults) { }
+
+                @Override
+                public void onCompleted(int total, int reachable, Map<String, int[]> finalResults,
+                                        String modeUsed, boolean cancelled) {
+                    completedCancelled.set(cancelled);
+                    completedLatch.countDown();
+                }
+            });
+
+            assertTrue("onCompleted must be delivered on pre-submit cancellation",
+                    completedLatch.await(3, TimeUnit.SECONDS));
+            coord.submit(() -> { }).get(3, TimeUnit.SECONDS);
+
+            assertNull("no uncaught exception may escape coordinator", uncaught.get());
+            assertTrue("onCompleted must report cancelled=true", completedCancelled.get());
+            assertEquals("no tasks should be submitted when already cancelled", 0, submitAttempts.get());
+            assertNull("finally must clear unused activePool", tester.getActivePoolForTest());
+            assertNotNull("pool should have been created", createdPool.get());
+            assertTrue("finally must shut down unused pool", createdPool.get().isShutdown());
+        } finally {
+            if (createdPool.get() != null) {
+                createdPool.get().shutdownNow();
+            }
+            coord.shutdownNow();
+            cleanup.shutdownNow();
+        }
+    }
+
+    @Test
+    public void finishingBatchFinallyPreservesNewerActivePool() throws Exception {
+        ExecutorService coord = Executors.newSingleThreadExecutor(r -> {
+            Thread t = new Thread(r, "test-coord-cas");
+            t.setDaemon(true);
+            return t;
+        });
+        ExecutorService cleanup = Executors.newSingleThreadExecutor(r -> {
+            Thread t = new Thread(r, "test-cleanup-cas");
+            t.setDaemon(true);
+            return t;
+        });
+
+        AtomicReference<ProxyNodeTester> testerRef = new AtomicReference<>();
+        AtomicReference<ExecutorService> oldPoolRef = new AtomicReference<>();
+        ExecutorService newerPool = Executors.newSingleThreadExecutor(r -> {
+            Thread t = new Thread(r, "test-newer-pool");
+            t.setDaemon(true);
+            return t;
+        });
+
+        ProxyNodeTester tester = new ProxyNodeTester(
+                null,
+                Runnable::run,
+                coord,
+                cleanup,
+                session -> { },
+                threads -> {
+                    testerRef.get().cancel();
+                    ExecutorService pool = Executors.newSingleThreadExecutor(r -> {
+                        Thread t = new Thread(r, "test-old-pool");
+                        t.setDaemon(true);
+                        return t;
+                    });
+                    oldPoolRef.set(pool);
+                    return pool;
+                });
+        testerRef.set(tester);
+
+        Field activePoolField = ProxyNodeTester.class.getDeclaredField("activePool");
+        activePoolField.setAccessible(true);
+        @SuppressWarnings("unchecked")
+        AtomicReference<ExecutorService> activePoolRef =
+                (AtomicReference<ExecutorService>) activePoolField.get(tester);
+
+        CountDownLatch completedLatch = new CountDownLatch(1);
+        List<ProxyProfileManager.Node> nodes = Collections.singletonList(
+                new ProxyProfileManager.Node("n1", "vless", "127.0.0.1", 443, "sub", "Sub", "{\"type\":\"vless\"}", null)
+        );
+
+        try {
+            tester.testNodes(nodes, ProxyNodeTester.MODE_TCP, null, new ProxyNodeTester.Callback() {
+                @Override
+                public void onProgress(int finished, int total, int reachable, Map<String, int[]> partialResults) { }
+
+                @Override
+                public void onCompleted(int total, int reachable, Map<String, int[]> finalResults,
+                                        String modeUsed, boolean cancelled) {
+                    // Simulate a newer batch publishing its pool before this batch exits finally
+                    activePoolRef.set(newerPool);
+                    completedLatch.countDown();
+                }
+            });
+
+            assertTrue(completedLatch.await(3, TimeUnit.SECONDS));
+            coord.submit(() -> { }).get(3, TimeUnit.SECONDS);
+
+            assertSame("compareAndSet in finally must preserve newer batch pool",
+                    newerPool, tester.getActivePoolForTest());
+            assertNotNull(oldPoolRef.get());
+            assertTrue("old pool must still be shut down in finally", oldPoolRef.get().isShutdown());
+            assertFalse("newer pool must not be shut down by old batch", newerPool.isShutdown());
+        } finally {
+            activePoolRef.compareAndSet(newerPool, null);
+            if (oldPoolRef.get() != null) {
+                oldPoolRef.get().shutdownNow();
+            }
+            newerPool.shutdownNow();
             coord.shutdownNow();
             cleanup.shutdownNow();
         }
