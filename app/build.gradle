@@ -8,8 +8,8 @@ android {
         applicationId 'cn.xianhua.pocketkit'
         minSdk 26
         targetSdk 36
-        versionCode 66
-        versionName '0.31.0'
+        versionCode 67
+        versionName '0.32.0'
         testInstrumentationRunner 'cn.xianhua.pocketkit.PocketKitRegressionInstrumentation'
     }
     compileOptions {
