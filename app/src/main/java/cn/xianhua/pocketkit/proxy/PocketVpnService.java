@@ -27,6 +27,8 @@ import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import org.json.JSONObject;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -40,6 +42,7 @@ import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
+import java.util.function.LongConsumer;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 
@@ -58,8 +61,68 @@ public final class PocketVpnService extends VpnService {
     static final long DESTROY_WAIT_TIMEOUT_MS = 2_000L;
     /** Minimum interval between non-forced foreground notification updates. */
     static final long NOTIFICATION_UPDATE_INTERVAL_MS = 2_000L;
+    /** Bounded retry budget when syncing Clash API right after core.startOrReloadService(). */
+    static final int CLASH_SYNC_MAX_ATTEMPTS = 5;
+    static final long[] CLASH_SYNC_BACKOFF_MS = {25L, 50L, 100L, 200L};
+    private static final String NODE_TAG_PREFIX = "node_";
+    private static final int NODE_TAG_HASH_BYTES = 8;
+    private static final char[] HEX_DIGITS = "0123456789abcdef".toCharArray();
     private static final String PLACEHOLDER_OUTBOUND_JSON =
             "{\"type\":\"trojan\",\"server\":\"127.0.0.1\",\"server_port\":443,\"password\":\"check\"}";
+
+    /**
+     * Derives a deterministic, URL- and ASCII-safe outbound tag from a node's {@code uniqueKey()}.
+     * Format: {@code node_<16 lowercase SHA-256 hex chars>}.
+     */
+    static String stableNodeTag(String uniqueKey) {
+        String normalized = uniqueKey == null ? "" : uniqueKey;
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] digest = md.digest(normalized.getBytes(StandardCharsets.UTF_8));
+            char[] out = new char[NODE_TAG_PREFIX.length() + NODE_TAG_HASH_BYTES * 2];
+            NODE_TAG_PREFIX.getChars(0, NODE_TAG_PREFIX.length(), out, 0);
+            int pos = NODE_TAG_PREFIX.length();
+            for (int i = 0; i < NODE_TAG_HASH_BYTES; i++) {
+                int b = digest[i] & 0xFF;
+                out[pos++] = HEX_DIGITS[b >>> 4];
+                out[pos++] = HEX_DIGITS[b & 0x0F];
+            }
+            return new String(out);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 unavailable", e);
+        }
+    }
+
+    static boolean isReservedOutboundTag(String tag) {
+        return tag == null || tag.isEmpty()
+                || "direct".equals(tag)
+                || "proxy".equals(tag)
+                || ProxyConfig.AUTO_SELECT_TAG.equals(tag);
+    }
+
+    /**
+     * Resolves rare hash collisions or reserved candidate tags with a deterministic numeric suffix.
+     */
+    static String resolveUniqueNodeTag(String candidateBase, Set<String> usedTags) {
+        String base = isReservedOutboundTag(candidateBase)
+                ? NODE_TAG_PREFIX + (candidateBase == null || candidateBase.isEmpty() ? "fallback" : candidateBase)
+                : candidateBase;
+        if (!isReservedOutboundTag(base) && (usedTags == null || !usedTags.contains(base))) {
+            return base;
+        }
+        int suffix = 2;
+        while (true) {
+            String candidate = base + "_" + suffix;
+            if (!isReservedOutboundTag(candidate) && (usedTags == null || !usedTags.contains(candidate))) {
+                return candidate;
+            }
+            suffix++;
+        }
+    }
+
+    static String allocateStableNodeTag(String uniqueKey, Set<String> usedTags) {
+        return resolveUniqueNodeTag(stableNodeTag(uniqueKey), usedTags);
+    }
 
     enum PowerTransition {
         NONE,
@@ -498,6 +561,106 @@ public final class PocketVpnService extends VpnService {
         }
     }
 
+    @FunctionalInterface
+    interface ClashApiSender {
+        boolean send(String method, String path, String jsonBody);
+    }
+
+    /**
+     * Synchronizes requested routing mode and (in unified mode) selected proxy tag to Clash API
+     * right after core startup so persisted {@code cache.db} state never overrides the UI selection.
+     */
+    static boolean syncClashApiStateAfterStart(
+            int port,
+            String secret,
+            ProxyState.Mode requestedMode,
+            boolean useUnified,
+            String effectiveSelectedTag,
+            BooleanSupplier cancelled) {
+        return syncClashApiStateAfterStart(
+                requestedMode,
+                useUnified,
+                effectiveSelectedTag,
+                cancelled,
+                (method, path, body) -> clashApiRequest(port, secret, method, path, body),
+                PocketVpnService::sleepQuietly);
+    }
+
+    static boolean syncClashApiStateAfterStart(
+            ProxyState.Mode requestedMode,
+            boolean useUnified,
+            String effectiveSelectedTag,
+            BooleanSupplier cancelled,
+            ClashApiSender sender,
+            LongConsumer sleeper) {
+        if (isSyncCancelled(cancelled) || requestedMode == null || sender == null) {
+            return false;
+        }
+        String modeBody;
+        try {
+            modeBody = new JSONObject().put("mode", requestedMode.coreValue).toString();
+        } catch (Exception ignored) {
+            return false;
+        }
+        if (!sendClashApiWithRetry("PATCH", "/configs", modeBody, cancelled, sender, sleeper)) {
+            return false;
+        }
+        if (useUnified) {
+            if (isSyncCancelled(cancelled) || effectiveSelectedTag == null || effectiveSelectedTag.isEmpty()) {
+                return false;
+            }
+            String proxyBody;
+            try {
+                proxyBody = new JSONObject().put("name", effectiveSelectedTag).toString();
+            } catch (Exception ignored) {
+                return false;
+            }
+            if (!sendClashApiWithRetry("PUT", "/proxies/proxy", proxyBody, cancelled, sender, sleeper)) {
+                return false;
+            }
+        }
+        return !isSyncCancelled(cancelled);
+    }
+
+    private static boolean sendClashApiWithRetry(
+            String method,
+            String path,
+            String jsonBody,
+            BooleanSupplier cancelled,
+            ClashApiSender sender,
+            LongConsumer sleeper) {
+        for (int attempt = 0; attempt < CLASH_SYNC_MAX_ATTEMPTS; attempt++) {
+            if (isSyncCancelled(cancelled)) {
+                return false;
+            }
+            if (sender.send(method, path, jsonBody)) {
+                return true;
+            }
+            if (attempt + 1 < CLASH_SYNC_MAX_ATTEMPTS) {
+                if (isSyncCancelled(cancelled)) {
+                    return false;
+                }
+                long delayMs = CLASH_SYNC_BACKOFF_MS[Math.min(attempt, CLASH_SYNC_BACKOFF_MS.length - 1)];
+                if (sleeper != null && delayMs > 0L) {
+                    sleeper.accept(delayMs);
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean isSyncCancelled(BooleanSupplier cancelled) {
+        return (cancelled != null && cancelled.getAsBoolean()) || Thread.currentThread().isInterrupted();
+    }
+
+    private static void sleepQuietly(long delayMs) {
+        try {
+            Thread.sleep(delayMs);
+        } catch (InterruptedException ignored) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
     /** 若主 VPN 已运行且注册了候选出站，直接复用其 Clash API 进行不中断主连接的 HTTP 204 测速。 */
     public static ProbeSession getActiveProbeSession(List<ProxyProfileManager.Node> nodes) {
         synchronized (CORE_LOCK) {
@@ -816,6 +979,7 @@ public final class PocketVpnService extends VpnService {
         Map<String, String> keyToTag = new LinkedHashMap<>();
         String config;
         boolean useUnified = false;
+        String effectiveSelectedTag = null;
         String loadedRulesVersion = "";
         String loadedAdsSha = "";
         try {
@@ -845,10 +1009,9 @@ public final class PocketVpnService extends VpnService {
             Map<String, String> candidateNameToTag = new LinkedHashMap<>();
             Map<String, String> candidateKeyToTag = new LinkedHashMap<>();
             String chosenKey = chosenNode == null ? "" : chosenNode.uniqueKey();
-            int nodeIdx = 0;
 
             if (chosenNode != null && chosenNode.usable()) {
-                String tag = "node_" + (nodeIdx++);
+                String tag = allocateStableNodeTag(chosenNode.uniqueKey(), poolOutbounds.keySet());
                 poolOutbounds.put(tag, chosenNode.outboundJson);
                 candidateKeyToTag.put(chosenNode.uniqueKey(), tag);
                 candidateNameToTag.put(chosenNode.name, tag);
@@ -856,10 +1019,12 @@ public final class PocketVpnService extends VpnService {
             for (ProxyProfileManager.Node node : profiles.getEnabledNodes()) {
                 if (node == null || !node.usable()) continue;
                 if (chosenNode != null && chosenKey.equals(node.uniqueKey())) continue;
-                if (nodeIdx >= MAX_POOL_PROBES) break;
-                String tag = "node_" + (nodeIdx++);
+                if (poolOutbounds.size() >= MAX_POOL_PROBES) break;
+                String tag = allocateStableNodeTag(node.uniqueKey(), poolOutbounds.keySet());
                 poolOutbounds.put(tag, node.outboundJson);
-                candidateKeyToTag.put(node.uniqueKey(), tag);
+                if (!candidateKeyToTag.containsKey(node.uniqueKey())) {
+                    candidateKeyToTag.put(node.uniqueKey(), tag);
+                }
                 if (!candidateNameToTag.containsKey(node.name)) {
                     candidateNameToTag.put(node.name, tag);
                 }
@@ -875,6 +1040,7 @@ public final class PocketVpnService extends VpnService {
                     Libbox.checkConfig(unifiedConfig);
                     config = unifiedConfig;
                     useUnified = true;
+                    effectiveSelectedTag = selectedTag;
                     nameToTag.putAll(candidateNameToTag);
                     keyToTag.putAll(candidateKeyToTag);
                     nameToTag.put(ProxyConfig.AUTO_SELECT_NAME, ProxyConfig.AUTO_SELECT_TAG);
@@ -903,6 +1069,7 @@ public final class PocketVpnService extends VpnService {
                         Libbox.checkConfig(filteredConfig);
                         config = filteredConfig;
                         useUnified = true;
+                        effectiveSelectedTag = filteredSelected;
                         for (Map.Entry<String, String> e : candidateKeyToTag.entrySet()) {
                             if (validOutbounds.containsKey(e.getValue())) keyToTag.put(e.getKey(), e.getValue());
                         }
@@ -958,6 +1125,13 @@ public final class PocketVpnService extends VpnService {
             core.start();
             core.startOrReloadService(config, new OverrideOptions());
             if (token != generation.get()) { closeCore(); return; }
+            boolean synced = syncClashApiStateAfterStart(
+                    clashPort, clashSecret, requestedMode, useUnified, effectiveSelectedTag,
+                    () -> token != generation.get());
+            if (token != generation.get()) { closeCore(); return; }
+            if (!synced) {
+                throw new java.io.IOException("Clash API post-start state sync failed");
+            }
             activeMode = requestedMode;
             activeProxy = requestedProxy;
             activeRulesVersion = loadedRulesVersion;
