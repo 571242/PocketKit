@@ -210,46 +210,66 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Build Debug APK
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p .scratch
-          chmod +x gradlew
-          ./gradlew --console=plain :app:resolveToolDependencies :app:assembleDebug
-
-      - name: Re-sign APK with persistent PocketKit release keystore
+      - name: Build signed Release APK
         shell: bash
         env:
           NEXT_NAME: ${{ needs.decide.outputs.next_version_name }}
           KEYSTORE_B64: ${{ secrets.POCKETKIT_KEYSTORE_B64 }}
-          STORE_PASS: ${{ secrets.POCKETKIT_STORE_PASS }}
-          KEY_ALIAS: ${{ secrets.POCKETKIT_KEY_ALIAS }}
-          KEY_PASS: ${{ secrets.POCKETKIT_KEY_PASS }}
+          POCKETKIT_STORE_PASS: ${{ secrets.POCKETKIT_STORE_PASS }}
+          POCKETKIT_KEY_ALIAS: ${{ secrets.POCKETKIT_KEY_ALIAS }}
+          POCKETKIT_KEY_PASS: ${{ secrets.POCKETKIT_KEY_PASS }}
         run: |
           set -euo pipefail
           OUT_APK="dist/PocketKit-${NEXT_NAME}.apk"
-          mkdir -p dist "${RUNNER_TEMP}/signing"
+          mkdir -p .scratch dist "${RUNNER_TEMP}/signing"
           trap 'rm -rf "${RUNNER_TEMP}/signing"' EXIT
 
-          printf '%s' "${KEYSTORE_B64}" | base64 -d > "${RUNNER_TEMP}/signing/pocketkit.p12"
-          BUILD_TOOLS="${ANDROID_HOME}/build-tools/36.0.0"
-          cp app/build/outputs/apk/debug/app-debug.apk "${RUNNER_TEMP}/signing/unsigned.apk"
-          # Strip only old debug signature files; preserve META-INF/LICENSE, NOTICE, and services/.
-          zip -d "${RUNNER_TEMP}/signing/unsigned.apk" 'META-INF/*.SF' 'META-INF/*.RSA' 'META-INF/*.DSA' 'META-INF/*.EC' 'META-INF/MANIFEST.MF' >/dev/null 2>&1 || true
+          export POCKETKIT_STORE_FILE="${RUNNER_TEMP}/signing/pocketkit.p12"
+          printf '%s' "${KEYSTORE_B64}" | base64 -d > "${POCKETKIT_STORE_FILE}"
+          chmod 600 "${POCKETKIT_STORE_FILE}"
 
-          "${BUILD_TOOLS}/zipalign" -f -P 16 4 "${RUNNER_TEMP}/signing/unsigned.apk" "${RUNNER_TEMP}/signing/aligned.apk"
-          "${BUILD_TOOLS}/apksigner" sign \
-            --ks "${RUNNER_TEMP}/signing/pocketkit.p12" \
-            --ks-type PKCS12 \
-            --ks-key-alias "${KEY_ALIAS}" \
-            --ks-pass "env:STORE_PASS" \
-            --key-pass "env:KEY_PASS" \
-            --out "${OUT_APK}" \
-            "${RUNNER_TEMP}/signing/aligned.apk"
+          chmod +x gradlew
+          ./gradlew --console=plain :app:resolveToolDependencies :app:assembleRelease
 
-          "${BUILD_TOOLS}/apksigner" verify --print-certs "${OUT_APK}"
+          RELEASE_APK="app/build/outputs/apk/release/app-release.apk"
+          test -f "${RELEASE_APK}" || { echo "::error::Missing signed release APK at ${RELEASE_APK}"; exit 1; }
+          cp "${RELEASE_APK}" "${OUT_APK}"
           sha256sum "${OUT_APK}" | awk '{print $1}' > "${OUT_APK}.sha256"
+
+      - name: Verify release APK signature, alignment, and non-debuggable manifest
+        shell: bash
+        env:
+          NEXT_NAME: ${{ needs.decide.outputs.next_version_name }}
+        run: |
+          set -euo pipefail
+          APK="dist/PocketKit-${NEXT_NAME}.apk"
+          BUILD_TOOLS="${ANDROID_HOME}/build-tools/36.0.0"
+
+          "${BUILD_TOOLS}/aapt2" dump xmltree "${APK}" --file AndroidManifest.xml > "${RUNNER_TEMP}/manifest-xmltree.txt"
+          if grep -E 'android:debuggable.*=(0xffffffff|true)' "${RUNNER_TEMP}/manifest-xmltree.txt"; then
+            echo "::error::Release APK must not have android:debuggable=true"
+            exit 1
+          fi
+          echo "PASS: android:debuggable is absent or false"
+
+          "${BUILD_TOOLS}/apksigner" verify --verbose --print-certs "${APK}"
+          "${BUILD_TOOLS}/apksigner" verify --min-sdk-version 21 --verbose --print-certs "${APK}" > "${RUNNER_TEMP}/apksigner-verify-raw.txt"
+          grep -v '^WARNING:' "${RUNNER_TEMP}/apksigner-verify-raw.txt" | tee "${RUNNER_TEMP}/apksigner-verify.txt"
+          grep -Fq "Verified using v1 scheme (JAR signing): true" "${RUNNER_TEMP}/apksigner-verify.txt" || {
+            echo "::error::Release APK is missing V1 (JAR) signature"
+            exit 1
+          }
+          grep -Fq "Verified using v2 scheme (APK Signature Scheme v2): true" "${RUNNER_TEMP}/apksigner-verify.txt" || {
+            echo "::error::Release APK is missing V2 signature"
+            exit 1
+          }
+          grep -Fq "Verified using v3 scheme (APK Signature Scheme v3): true" "${RUNNER_TEMP}/apksigner-verify.txt" || {
+            echo "::error::Release APK is missing V3 signature"
+            exit 1
+          }
+
+          "${BUILD_TOOLS}/zipalign" -c -P 16 4 "${APK}"
+          echo "PASS: zipalign -c -P 16 4 verified"
 
       - name: Run APK release verification gates
         shell: bash
@@ -259,8 +279,8 @@ jobs:
         run: |
           set -euo pipefail
           APK="dist/PocketKit-${NEXT_NAME}.apk"
-          MANIFEST="app/build/intermediates/merged_manifest/debug/processDebugMainManifest/AndroidManifest.xml"
-          CLASSES="app/build/intermediates/javac/debug/compileDebugJavaWithJavac/classes"
+          MANIFEST="app/build/intermediates/merged_manifest/release/processReleaseMainManifest/AndroidManifest.xml"
+          CLASSES="app/build/intermediates/javac/release/compileReleaseJavaWithJavac/classes"
           COV=".scratch/release-coverage.json"
 
           python3 tools/release-coverage.py --classes "${CLASSES}" --catalog app/src/main/assets/selected-tools.json --out "${COV}"
@@ -289,6 +309,12 @@ jobs:
             else
               git log --no-merges -n 20 --pretty='- %s'
             fi
+            echo ""
+            echo "## 签名验证 (\`apksigner verify --verbose --print-certs\`)"
+            echo ""
+            echo '```text'
+            cat "${RUNNER_TEMP}/apksigner-verify.txt"
+            echo '```'
             echo ""
             echo "SHA-256: \`$(cat dist/PocketKit-${NEXT_NAME}.apk.sha256)\`"
           } > "${RUNNER_TEMP}/release-notes.md"
