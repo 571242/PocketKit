@@ -15,6 +15,8 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
+import cn.xianhua.pocketkit.voice.VoiceProcessor;
+
 /**
  * Pure Java 17 JSON draft store for {@code AvWorkbenchActivity}.
  * Persists editable project state under {@code <filesDir>/av-workbench/draft.json}
@@ -30,6 +32,7 @@ public final class AvDraftStore {
     private static final String ROOT_DIR = "av-workbench";
     private static final String SCRATCH_DIR = "scratch";
     private static final String DRAFT_FILE = "draft.json";
+    private static final int MAX_VOICE_PRESET = VoiceProcessor.Preset.values().length - 1;
 
     public static final class AvDraft {
         public String sourceUri = "";
@@ -71,9 +74,11 @@ public final class AvDraftStore {
                 }
                 obj.put("splitPointsMs", splits);
                 obj.put("activeTab", normalizeTab(activeTab));
-                obj.put("voicePreset", Math.max(0, Math.min(3, voicePreset)));
-                obj.put("pitchSemitones", Math.max(-8f, Math.min(8f, pitchSemitones)));
-                obj.put("speed", Math.max(0.75f, Math.min(1.25f, speed)));
+                obj.put("voicePreset", Math.max(0, Math.min(MAX_VOICE_PRESET, voicePreset)));
+                obj.put("pitchSemitones", Math.max(VoiceProcessor.MIN_PITCH_SEMITONES,
+                        Math.min(VoiceProcessor.MAX_PITCH_SEMITONES, pitchSemitones)));
+                obj.put("speed", Math.max(VoiceProcessor.MIN_SPEED,
+                        Math.min(VoiceProcessor.MAX_SPEED, speed)));
                 obj.put("abProcessed", abProcessed);
                 obj.put("ttsText", safe(ttsText));
                 obj.put("videoResolutionIndex", Math.max(0, Math.min(3, videoResolutionIndex)));
@@ -118,11 +123,15 @@ public final class AvDraftStore {
                 Collections.sort(d.splitPointsMs);
             }
             d.activeTab = normalizeTab(obj.optString("activeTab", TAB_VOICE));
-            d.voicePreset = Math.max(0, Math.min(3, obj.optInt("voicePreset", 0)));
+            d.voicePreset = Math.max(0, Math.min(MAX_VOICE_PRESET, obj.optInt("voicePreset", 0)));
             double pitch = obj.optDouble("pitchSemitones", 0.0);
-            d.pitchSemitones = Float.isFinite((float) pitch) ? Math.max(-8f, Math.min(8f, (float) pitch)) : 0f;
+            d.pitchSemitones = Float.isFinite((float) pitch)
+                    ? Math.max(VoiceProcessor.MIN_PITCH_SEMITONES, Math.min(VoiceProcessor.MAX_PITCH_SEMITONES, (float) pitch))
+                    : 0f;
             double spd = obj.optDouble("speed", 1.0);
-            d.speed = Float.isFinite((float) spd) ? Math.max(0.75f, Math.min(1.25f, (float) spd)) : 1.0f;
+            d.speed = Float.isFinite((float) spd)
+                    ? Math.max(VoiceProcessor.MIN_SPEED, Math.min(VoiceProcessor.MAX_SPEED, (float) spd))
+                    : 1.0f;
             d.abProcessed = obj.optBoolean("abProcessed", true);
             d.ttsText = obj.optString("ttsText", "");
             d.videoResolutionIndex = Math.max(0, Math.min(3, obj.optInt("videoResolutionIndex", 0)));

@@ -3,8 +3,6 @@ package cn.xianhua.pocketkit.av;
 import android.content.Context;
 import android.graphics.SurfaceTexture;
 import android.media.AudioAttributes;
-import android.media.AudioFormat;
-import android.media.AudioTrack;
 import android.media.MediaPlayer;
 import android.net.Uri;
 import android.os.Handler;
@@ -12,17 +10,18 @@ import android.os.Looper;
 import android.view.Surface;
 import android.view.TextureView;
 
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
+
+import cn.xianhua.pocketkit.voice.PcmFrameSource;
+import cn.xianhua.pocketkit.voice.StreamingAudioPlayer;
 
 /**
  * Unified seekable A/V preview controller.
  * <ul>
  *   <li>Video mode: {@link TextureView} + {@link MediaPlayer} with seek and trim-range enforcement.</li>
- *   <li>Audio / Voice A/B mode: non-blocking seekable {@link AudioTrack} loop that toggles cleanly
- *       between original (A) and processed (B) PCM buffers without locking the UI thread.</li>
+ *   <li>Audio / Voice A/B mode: delegates directly to {@link StreamingAudioPlayer} (with PR #96
+ *       session-ID guards, clean track release, and proportional A/B source switching) over
+ *       disk-backed {@link PcmFrameSource} instances.</li>
  * </ul>
  */
 public final class AvPreviewController implements TextureView.SurfaceTextureListener {
@@ -34,10 +33,8 @@ public final class AvPreviewController implements TextureView.SurfaceTextureList
 
     private final Context context;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
-    private final ExecutorService audioExecutor = Executors.newSingleThreadExecutor();
-    private final AtomicBoolean audioPlaying = new AtomicBoolean(false);
+    private final StreamingAudioPlayer streamingPlayer = new StreamingAudioPlayer();
     private final AtomicBoolean useProcessed = new AtomicBoolean(true);
-    private final AtomicInteger audioCursorSample = new AtomicInteger(0);
     private final AtomicBoolean released = new AtomicBoolean(false);
 
     private Callback callback;
@@ -48,11 +45,37 @@ public final class AvPreviewController implements TextureView.SurfaceTextureList
     private boolean videoPrepared;
     private long trimStartMs = 0L;
     private long trimEndMs = Long.MAX_VALUE;
+    private long pendingAudioPositionMs = 0L;
 
-    private volatile AvMediaEngine.AudioData originalAudio;
-    private volatile AvMediaEngine.AudioData processedAudio;
-    private volatile AudioTrack activeTrack;
-    private volatile int activeSampleRate;
+    private volatile PcmFrameSource originalAudio;
+    private volatile PcmFrameSource processedAudio;
+
+    private final StreamingAudioPlayer.Listener audioListener = new StreamingAudioPlayer.Listener() {
+        @Override
+        public void onPosition(long currentFrame, long totalFrames, int sampleRate, boolean playing, boolean paused) {
+            if (released.get()) return;
+            long relMs = sampleRate > 0 ? Math.round(currentFrame * 1000.0 / sampleRate) : 0L;
+            long absMs = trimStartMs + relMs;
+            pendingAudioPositionMs = absMs;
+            notifyPosition(absMs);
+            notifyPlaying(playing && !paused);
+        }
+
+        @Override
+        public void onCompleted() {
+            if (released.get()) return;
+            pendingAudioPositionMs = trimStartMs;
+            notifyPosition(trimStartMs);
+            notifyPlaying(false);
+        }
+
+        @Override
+        public void onError(Exception failure) {
+            if (released.get()) return;
+            notifyPlaying(false);
+            notifyError(failure == null ? "音频预览失败" : failure.getMessage());
+        }
+    };
 
     private final Runnable videoPoller = new Runnable() {
         @Override public void run() {
@@ -93,6 +116,15 @@ public final class AvPreviewController implements TextureView.SurfaceTextureList
     public void setTrimRange(long startMs, long endMs) {
         this.trimStartMs = Math.max(0L, startMs);
         this.trimEndMs = endMs <= 0L ? Long.MAX_VALUE : endMs;
+        if (streamingPlayer.isActive()) {
+            PcmFrameSource windowed = activeWindowedAudioSource();
+            if (windowed != null && windowed.totalFrames() > 0L) {
+                streamingPlayer.switchSource(windowed, audioListener);
+            } else {
+                streamingPlayer.stop();
+                notifyPlaying(false);
+            }
+        }
     }
 
     public void loadVideo(Uri uri) {
@@ -103,26 +135,36 @@ public final class AvPreviewController implements TextureView.SurfaceTextureList
         prepareVideoPlayer();
     }
 
-    public void loadAudio(AvMediaEngine.AudioData original, AvMediaEngine.AudioData processed) {
+    public void loadAudio(PcmFrameSource original, PcmFrameSource processed) {
         stopVideo();
+        streamingPlayer.stop();
         this.videoUri = null;
         this.originalAudio = original;
         this.processedAudio = processed;
         if (processed == null) {
             useProcessed.set(false);
         }
-        audioCursorSample.set(0);
+        this.pendingAudioPositionMs = trimStartMs;
     }
 
-    public void setProcessedAudio(AvMediaEngine.AudioData processed) {
-        AvMediaEngine.AudioData prev = currentAudioBuffer();
-        int prevLen = prev == null ? 0 : prev.samples.length;
-        int cur = audioCursorSample.get();
+    public void loadAudio(AvMediaEngine.AudioData original, AvMediaEngine.AudioData processed) {
+        loadAudio(original == null ? null : AvMediaEngine.asFrameSource(original),
+                processed == null ? null : AvMediaEngine.asFrameSource(processed));
+    }
+
+    public void setProcessedAudio(PcmFrameSource processed) {
         this.processedAudio = processed;
         if (processed != null) {
             useProcessed.set(true);
-            audioCursorSample.set(AvTimelineMath.mapCursorProportionally(cur, prevLen, processed.samples.length));
+            PcmFrameSource windowed = activeWindowedAudioSource();
+            if (windowed != null && windowed.totalFrames() > 0L && streamingPlayer.isActive()) {
+                streamingPlayer.switchSource(windowed, audioListener);
+            }
         }
+    }
+
+    public void setProcessedAudio(AvMediaEngine.AudioData processed) {
+        setProcessedAudio(processed == null ? null : AvMediaEngine.asFrameSource(processed));
     }
 
     public boolean isUseProcessed() {
@@ -134,20 +176,18 @@ public final class AvPreviewController implements TextureView.SurfaceTextureList
             useProcessed.set(false);
             return;
         }
-        AvMediaEngine.AudioData before = currentAudioBuffer();
-        int beforeLen = before == null ? 0 : before.samples.length;
-        int cur = audioCursorSample.get();
         useProcessed.set(processed);
-        AvMediaEngine.AudioData after = currentAudioBuffer();
-        int afterLen = after == null ? 0 : after.samples.length;
-        audioCursorSample.set(AvTimelineMath.mapCursorProportionally(cur, beforeLen, afterLen));
+        PcmFrameSource next = activeWindowedAudioSource();
+        if (next != null && next.totalFrames() > 0L && streamingPlayer.isActive()) {
+            streamingPlayer.switchSource(next, audioListener);
+        }
     }
 
     public boolean isPlaying() {
         if (videoUri != null && mediaPlayer != null && videoPrepared) {
             try { return mediaPlayer.isPlaying(); } catch (RuntimeException ignored) { return false; }
         }
-        return audioPlaying.get();
+        return streamingPlayer.isPlaying();
     }
 
     public void togglePlayPause() {
@@ -159,7 +199,7 @@ public final class AvPreviewController implements TextureView.SurfaceTextureList
         if (released.get()) return;
         if (videoUri != null) {
             playVideo();
-        } else if (currentAudioBuffer() != null) {
+        } else if (currentAudioSource() != null) {
             playAudio();
         }
     }
@@ -172,11 +212,8 @@ public final class AvPreviewController implements TextureView.SurfaceTextureList
             mainHandler.removeCallbacks(videoPoller);
             notifyPlaying(false);
         }
-        if (audioPlaying.compareAndSet(true, false)) {
-            AudioTrack track = activeTrack;
-            if (track != null) {
-                try { track.pause(); track.flush(); } catch (RuntimeException ignored) { }
-            }
+        if (streamingPlayer.isPlaying()) {
+            streamingPlayer.pause();
             notifyPlaying(false);
         }
     }
@@ -184,7 +221,8 @@ public final class AvPreviewController implements TextureView.SurfaceTextureList
     public void stop() {
         pause();
         stopVideo();
-        audioCursorSample.set(0);
+        streamingPlayer.stop();
+        pendingAudioPositionMs = trimStartMs;
     }
 
     public void seekTo(long positionMs) {
@@ -196,24 +234,24 @@ public final class AvPreviewController implements TextureView.SurfaceTextureList
             } catch (RuntimeException ignored) { }
             return;
         }
-        AvMediaEngine.AudioData buf = currentAudioBuffer();
-        if (buf != null) {
-            int sample = (int) AvTimelineMath.clamp(
-                    Math.round(clamped * (buf.sampleRate / 1000.0)), 0L, Math.max(0, buf.samples.length - 1));
-            audioCursorSample.set(sample);
-            AudioTrack track = activeTrack;
-            if (track != null && audioPlaying.get()) {
-                try { track.flush(); } catch (RuntimeException ignored) { }
+        PcmFrameSource windowed = activeWindowedAudioSource();
+        if (windowed != null && windowed.sampleRate() > 0) {
+            long boundedMs = AvTimelineMath.clamp(clamped, trimStartMs,
+                    trimEndMs == Long.MAX_VALUE ? Long.MAX_VALUE : trimEndMs);
+            pendingAudioPositionMs = boundedMs;
+            long relMs = Math.max(0L, boundedMs - trimStartMs);
+            long targetFrame = AvTimelineMath.clamp(
+                    Math.round(relMs * (windowed.sampleRate() / 1000.0)), 0L, windowed.totalFrames());
+            if (streamingPlayer.isActive()) {
+                streamingPlayer.seekToFrame(targetFrame);
             }
-            notifyPosition(clamped);
+            notifyPosition(boundedMs);
         }
     }
 
     public void release() {
         released.set(true);
         stop();
-        releaseAudioTrack();
-        audioExecutor.shutdownNow();
         if (surface != null) {
             surface.release();
             surface = null;
@@ -293,118 +331,33 @@ public final class AvPreviewController implements TextureView.SurfaceTextureList
         }
     }
 
-    private AvMediaEngine.AudioData currentAudioBuffer() {
+    private PcmFrameSource currentAudioSource() {
         if (useProcessed.get() && processedAudio != null) return processedAudio;
         return originalAudio != null ? originalAudio : processedAudio;
     }
 
+    private PcmFrameSource activeWindowedAudioSource() {
+        PcmFrameSource base = currentAudioSource();
+        if (base == null) return null;
+        return AvMediaEngine.sliceFrameSource(base, trimStartMs, trimEndMs);
+    }
+
     private void playAudio() {
-        if (!audioPlaying.compareAndSet(false, true)) return;
-        AvMediaEngine.AudioData initial = currentAudioBuffer();
-        if (initial == null) {
-            audioPlaying.set(false);
+        if (streamingPlayer.isPaused()) {
+            streamingPlayer.resume();
+            notifyPlaying(true);
             return;
         }
-        int startSample = (int) AvTimelineMath.clamp(
-                Math.round(trimStartMs * (initial.sampleRate / 1000.0)), 0L, initial.samples.length);
-        int endSample = trimEndMs == Long.MAX_VALUE ? initial.samples.length
-                : (int) AvTimelineMath.clamp(Math.round(trimEndMs * (initial.sampleRate / 1000.0)), startSample, initial.samples.length);
-        int cur = audioCursorSample.get();
-        if (cur < startSample || cur >= endSample) {
-            audioCursorSample.set(startSample);
+        PcmFrameSource windowed = activeWindowedAudioSource();
+        if (windowed == null || windowed.totalFrames() <= 0L) return;
+        long relMs = Math.max(0L, pendingAudioPositionMs - trimStartMs);
+        long startFrame = AvTimelineMath.clamp(
+                Math.round(relMs * (windowed.sampleRate() / 1000.0)), 0L, windowed.totalFrames());
+        if (startFrame >= windowed.totalFrames()) {
+            startFrame = 0L;
         }
         notifyPlaying(true);
-        audioExecutor.execute(this::runAudioLoop);
-    }
-
-    private void runAudioLoop() {
-        short[] chunk = new short[1024];
-        try {
-            while (audioPlaying.get() && !released.get()) {
-                AvMediaEngine.AudioData buf = currentAudioBuffer();
-                if (buf == null) break;
-                ensureAudioTrack(buf.sampleRate);
-                AudioTrack track = activeTrack;
-                if (track == null) break;
-
-                int endLimit = trimEndMs == Long.MAX_VALUE ? buf.samples.length
-                        : (int) AvTimelineMath.clamp(Math.round(trimEndMs * (buf.sampleRate / 1000.0)), 0L, buf.samples.length);
-                int pos = audioCursorSample.get();
-                if (pos >= endLimit || pos >= buf.samples.length) {
-                    int restart = (int) AvTimelineMath.clamp(
-                            Math.round(trimStartMs * (buf.sampleRate / 1000.0)), 0L, buf.samples.length);
-                    audioCursorSample.set(restart);
-                    notifyPosition(Math.round(restart * 1000.0 / buf.sampleRate));
-                    break;
-                }
-                int count = Math.min(chunk.length, Math.min(buf.samples.length, endLimit) - pos);
-                for (int i = 0; i < count; i++) {
-                    float v = Math.max(-1f, Math.min(1f, buf.samples[pos + i]));
-                    chunk[i] = (short) Math.round(v * (v < 0 ? 32768f : 32767f));
-                }
-                int written = track.write(chunk, 0, count, AudioTrack.WRITE_NON_BLOCKING);
-                if (written < 0) {
-                    throw new IllegalStateException("音频播放失败：" + written);
-                }
-                if (written == 0) {
-                    Thread.sleep(10L);
-                    continue;
-                }
-                // Only advance if user didn't seek concurrently
-                audioCursorSample.compareAndSet(pos, pos + written);
-                long posMs = Math.round((pos + written) * 1000.0 / buf.sampleRate);
-                notifyPosition(posMs);
-            }
-        } catch (InterruptedException interrupted) {
-            Thread.currentThread().interrupt();
-        } catch (RuntimeException ex) {
-            if (!released.get()) notifyError(ex.getMessage());
-        } finally {
-            audioPlaying.set(false);
-            AudioTrack track = activeTrack;
-            if (track != null) {
-                try { track.pause(); track.flush(); } catch (RuntimeException ignored) { }
-            }
-            notifyPlaying(false);
-        }
-    }
-
-    private void ensureAudioTrack(int sampleRate) {
-        if (activeTrack != null && activeSampleRate == sampleRate) {
-            if (activeTrack.getPlayState() != AudioTrack.PLAYSTATE_PLAYING) {
-                activeTrack.play();
-            }
-            return;
-        }
-        releaseAudioTrack();
-        int min = AudioTrack.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT);
-        if (min <= 0) throw new IllegalStateException("设备不支持 " + sampleRate + " Hz 播放");
-        AudioTrack track = new AudioTrack.Builder()
-                .setAudioAttributes(new AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                        .build())
-                .setAudioFormat(new AudioFormat.Builder()
-                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                        .setSampleRate(sampleRate)
-                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                        .build())
-                .setBufferSizeInBytes(Math.max(min, sampleRate / 10 * 2))
-                .setTransferMode(AudioTrack.MODE_STREAM)
-                .build();
-        track.play();
-        activeTrack = track;
-        activeSampleRate = sampleRate;
-    }
-
-    private void releaseAudioTrack() {
-        AudioTrack track = activeTrack;
-        activeTrack = null;
-        activeSampleRate = 0;
-        if (track != null) {
-            try { track.stop(); } catch (RuntimeException ignored) { }
-            try { track.release(); } catch (RuntimeException ignored) { }
-        }
+        streamingPlayer.start(windowed, startFrame, audioListener);
     }
 
     private void notifyPosition(long posMs) {

@@ -12,6 +12,7 @@ import android.media.MediaRecorder;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.view.Gravity;
 import android.view.TextureView;
@@ -27,13 +28,13 @@ import android.widget.TextView;
 import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import cn.xianhua.pocketkit.av.AvDraftStore;
@@ -47,14 +48,23 @@ import cn.xianhua.pocketkit.local.TtsHelper;
 import cn.xianhua.pocketkit.media.Cancel;
 import cn.xianhua.pocketkit.media.MediaIo;
 import cn.xianhua.pocketkit.media.VideoTool;
+import cn.xianhua.pocketkit.voice.AudioWorkbenchEngine;
+import cn.xianhua.pocketkit.voice.DspNodes;
 import cn.xianhua.pocketkit.voice.DspVoiceProcessor;
+import cn.xianhua.pocketkit.voice.PcmFrameSource;
+import cn.xianhua.pocketkit.voice.PcmTrackStore;
 import cn.xianhua.pocketkit.voice.VoiceProcessor;
 import cn.xianhua.pocketkit.voice.VoiceStorage;
+import cn.xianhua.pocketkit.voice.VoiceTeardownCoordinator;
 import cn.xianhua.pocketkit.voiceoverlay.VoiceOverlayService;
 
 /**
- * Unified offline audio, video, and voice workbench consolidating legacy IDs
- * {@code 048}, {@code V01}, {@code V02}, {@code 080}, {@code A08}, and {@code V03}.
+ * Additive offline audio, video, and voice workbench supporting {@code 048}, {@code V01},
+ * {@code V02}, {@code 080}, {@code A08}, and {@code V03}.
+ *
+ * <p>Uses disk-backed streaming {@link PcmTrackStore} recording (no artificial duration cap),
+ * delegates playback/M4A/video pipelines to the hardened {@code master} engines, and coordinates
+ * background worker teardown via {@link VoiceTeardownCoordinator} and {@link AudioWorkbenchEngine}.
  *
  * <p>Host-JVM contract: no Android runtime calls or {@code System.loadLibrary} in static blocks,
  * so {@code tools/release-coverage.py} and {@link ToolRegistry} can inspect {@link #supports(String)}
@@ -67,7 +77,7 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
     private static final int REQ_CREATE_SAF = 8104;
     private static final int REQ_PERM_MIC = 8105;
     private static final int REQ_PERM_NOTIFY = 8106;
-    private static final int MAX_RECORD_SECONDS = 60;
+    private static final int RECORD_CHUNK_SAMPLES = 2048;
 
     private static final String[] SUPPORTED_IDS = {"048", "V01", "V02", "080", "A08", "V03"};
 
@@ -84,25 +94,26 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
             return id == null || id.isEmpty() ? "缺少 tool_id。" : "暂时没有这个影音工具。";
         }
         return "离线音视频工作台：支持时间轴波形/缩略图预览、裁剪压缩、音轨提取/静音/替换、"
-                + "系统 TTS 配音、本地 DSP 变声、悬浮录音、格式转换与批量导出。"
+                + "系统 TTS 配音、流式麦克风录音、本地 DSP 变声、悬浮录音、格式转换与批量导出。"
                 + "不提供云端 AI 音色、DRM 解密或游戏麦克风注入；重编码能力取决于设备自带编解码器。";
     }
 
     private final ExecutorService draftExecutor = Executors.newSingleThreadExecutor();
     private final AtomicBoolean jobRunning = new AtomicBoolean(false);
     private final AtomicBoolean recording = new AtomicBoolean(false);
-    private final VoiceProcessor voiceProcessor = new DspVoiceProcessor();
+    private final DspVoiceProcessor voiceProcessor = new DspVoiceProcessor();
+    private final AudioWorkbenchEngine workbenchEngine = new AudioWorkbenchEngine();
+    private final VoiceTeardownCoordinator teardownCoordinator = new VoiceTeardownCoordinator();
 
     private volatile Cancel activeCancel = new Cancel();
     private volatile AudioRecord audioRecord;
+    private volatile PcmTrackStore processedStore;
     private TtsHelper ttsHelper;
     private AvPreviewController previewController;
 
     private AvDraftStore.AvDraft draft = new AvDraftStore.AvDraft();
     private Uri activeSourceUri;
     private boolean activeSourceIsVideo;
-    private AvMediaEngine.AudioData originalPcm;
-    private AvMediaEngine.AudioData processedPcm;
 
     private File lastExportedScratch;
     private String lastExportName = "PocketKit-output.wav";
@@ -175,20 +186,22 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
                 : (!"V01".equals(toolId) ? AvDraftStore.drawerTabForLegacyId(toolId) : null);
 
         File filesDir = getFilesDir();
-        draftExecutor.execute(() -> {
-            VoiceStorage.purgeLegacyModels(filesDir);
-            AvDraftStore.cleanupOrphanedScratch(filesDir);
-            AvMediaExporter.cleanupLegacyCacheExports(this);
-            AvDraftStore.AvDraft loaded = AvDraftStore.load(filesDir);
-            if (initialTabOverride != null) {
-                loaded.activeTab = initialTabOverride;
-            }
-            runOnUiThread(() -> {
-                if (!isFinishing() && !isDestroyed()) {
-                    applyLoadedDraft(loaded);
+        try {
+            draftExecutor.execute(() -> {
+                VoiceStorage.purgeLegacyModels(filesDir);
+                AvDraftStore.cleanupOrphanedScratch(filesDir);
+                AvMediaExporter.cleanupLegacyCacheExports(this);
+                AvDraftStore.AvDraft loaded = AvDraftStore.load(filesDir);
+                if (initialTabOverride != null) {
+                    loaded.activeTab = initialTabOverride;
                 }
+                runOnUiThread(() -> {
+                    if (!isFinishing() && !isDestroyed()) {
+                        applyLoadedDraft(loaded);
+                    }
+                });
             });
-        });
+        } catch (RejectedExecutionException ignored) { }
     }
 
     private void buildCanvasArea() {
@@ -330,7 +343,7 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
     }
 
     private void buildVoicePanel() {
-        note("声音工坊：系统 TTS 配音、麦克风录音（最长 60 秒）、本地 DSP 变声与悬浮窗录音。");
+        note("声音工坊：系统 TTS 配音、流式磁盘麦克风录音（无时长上限）、本地 DSP 变声与悬浮窗录音。");
         ttsInput = field("文字配音（TTS）", "输入要合成的中文或英文文本");
         ttsInput.setMinLines(2);
         ttsInput.setGravity(Gravity.TOP);
@@ -438,9 +451,11 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
         this.draft = loaded;
         selectDrawerTab(loaded.activeTab);
         if (ttsInput != null) ttsInput.setText(loaded.ttsText);
-        if (voicePresetSpinner != null) voicePresetSpinner.setSelection(Math.max(0, Math.min(VoiceProcessor.Preset.values().length - 1, loaded.voicePreset)));
-        if (pitchSeek != null) pitchSeek.setProgress(Math.round(loaded.pitchSemitones) + 8);
-        if (speedSeek != null) speedSeek.setProgress(Math.round((loaded.speed - 0.75f) * 100f));
+        if (voicePresetSpinner != null) {
+            voicePresetSpinner.setSelection(Math.max(0, Math.min(VoiceProcessor.Preset.values().length - 1, loaded.voicePreset)));
+        }
+        if (pitchSeek != null) pitchSeek.setProgress(Math.max(0, Math.min(16, Math.round(loaded.pitchSemitones) + 8)));
+        if (speedSeek != null) speedSeek.setProgress(Math.max(0, Math.min(50, Math.round((loaded.speed - 0.75f) * 100f))));
         if (videoResSpinner != null) videoResSpinner.setSelection(Math.max(0, Math.min(3, loaded.videoResolutionIndex)));
         if (videoBitrateSpinner != null) videoBitrateSpinner.setSelection(Math.max(0, Math.min(4, loaded.videoBitrateIndex)));
         if (previewController != null) previewController.setUseProcessed(loaded.abProcessed);
@@ -459,15 +474,38 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
     }
 
     private void scheduleDraftSave() {
+        if (teardownCoordinator.isDestroyRequested() || draftExecutor.isShutdown()) return;
         if (ttsInput != null) draft.ttsText = ttsInput.getText().toString();
         if (voicePresetSpinner != null) draft.voicePreset = voicePresetSpinner.getSelectedItemPosition();
         if (videoResSpinner != null) draft.videoResolutionIndex = videoResSpinner.getSelectedItemPosition();
         if (videoBitrateSpinner != null) draft.videoBitrateIndex = videoBitrateSpinner.getSelectedItemPosition();
         final AvDraftStore.AvDraft snapshot = AvDraftStore.AvDraft.fromJson(draft.toJson());
         final File filesDir = getFilesDir();
-        draftExecutor.execute(() -> {
-            try { AvDraftStore.save(filesDir, snapshot); } catch (IOException ignored) { }
-        });
+        try {
+            draftExecutor.execute(() -> {
+                try { AvDraftStore.save(filesDir, snapshot); } catch (IOException ignored) { }
+            });
+        } catch (RejectedExecutionException ignored) { }
+    }
+
+    private synchronized void setProcessedStore(PcmTrackStore next) {
+        PcmTrackStore old = processedStore;
+        processedStore = next;
+        if (old != null && old != next) {
+            old.close();
+        }
+    }
+
+    private void clearProcessedStore() {
+        setProcessedStore(null);
+    }
+
+    private PcmFrameSource currentActiveAudioSource() {
+        PcmTrackStore proc = processedStore;
+        if (proc != null && previewController != null && previewController.isUseProcessed()) {
+            return proc;
+        }
+        return workbenchEngine.isEmpty() ? proc : workbenchEngine.asFrameSource();
     }
 
     // ------------------------------------------------------------ Media loading & preview
@@ -500,53 +538,66 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
         }
 
         final Cancel loadCancel = new Cancel();
-        workers.execute(() -> {
-            long durMs = AvMediaEngine.probeDurationMs(this, uri);
-            List<Bitmap> thumbs = isVideo ? AvMediaEngine.extractThumbnails(this, uri, 8, loadCancel) : null;
-            AvMediaEngine.AudioData decoded = null;
-            float[] wave = new float[0];
-            try {
-                decoded = AvMediaEngine.decodeAudio(this, uri, loadCancel::isCancelled);
-                wave = AvTimelineMath.computeWaveformPeaks(decoded.samples, 96);
-                if (durMs <= 0L) durMs = Math.round(decoded.seconds() * 1000.0);
-            } catch (Exception ignored) {
-                // Long or silent videos still render thumbnails and support MediaMuxer operations.
-            }
-            final long finalDur = durMs;
-            final AvMediaEngine.AudioData finalPcm = decoded;
-            final float[] finalWave = wave;
-            runOnUiThread(() -> {
-                if (isFinishing() || isDestroyed()) {
-                    if (thumbs != null) for (Bitmap b : thumbs) if (b != null) b.recycle();
-                    return;
+        try {
+            workers.execute(() -> {
+                if (!teardownCoordinator.tryEnterWorker()) return;
+                PcmTrackStore decoded = null;
+                boolean kept = false;
+                try {
+                    long durMs = AvMediaEngine.probeDurationMs(this, uri);
+                    List<Bitmap> thumbs = isVideo ? AvMediaEngine.extractThumbnails(this, uri, 8, loadCancel) : null;
+                    float[] wave = new float[0];
+                    try {
+                        decoded = AvMediaEngine.decodeAudioToStore(this, uri, getCacheDir(),
+                                () -> loadCancel.isCancelled() || teardownCoordinator.isDestroyRequested());
+                        wave = decoded.waveformPeaks().sampleForWidth(96);
+                        if (durMs <= 0L) durMs = Math.round(decoded.durationSeconds() * 1000.0);
+                        if (!teardownCoordinator.isDestroyRequested()) {
+                            workbenchEngine.replaceWithSingleClip(decoded, name);
+                            kept = true;
+                            clearProcessedStore();
+                        }
+                    } catch (Exception ignored) {
+                        // Silent or unsupported audio in video still renders thumbnails and supports MediaMuxer operations.
+                    }
+                    final long finalDur = durMs;
+                    final PcmFrameSource edlSource = kept ? workbenchEngine.asFrameSource() : null;
+                    final float[] finalWave = wave;
+                    runOnUiThread(() -> {
+                        if (isFinishing() || isDestroyed() || teardownCoordinator.isDestroyRequested()) {
+                            if (thumbs != null) for (Bitmap b : thumbs) if (b != null) b.recycle();
+                            return;
+                        }
+                        if (!isVideo && edlSource != null) {
+                            previewController.loadAudio(edlSource, null);
+                        }
+                        if (restoringDraft && draft.durationMs > 0L && finalDur > 0L) {
+                            timelineView.setState(finalDur, draft.trimStartMs, draft.trimEndMs, draft.playheadMs, draft.splitPointsMs);
+                        } else {
+                            timelineView.setDuration(finalDur);
+                            draft.durationMs = finalDur;
+                            draft.trimStartMs = 0L;
+                            draft.trimEndMs = finalDur;
+                            draft.playheadMs = 0L;
+                            draft.splitPointsMs.clear();
+                        }
+                        previewController.setTrimRange(timelineView.getTrimStartMs(), timelineView.getTrimEndMs());
+                        timelineView.setWaveform(finalWave);
+                        timelineView.setThumbnails(thumbs);
+                        updateAbToggleLabel();
+                        scheduleDraftSave();
+                        show("已加载：" + name + (finalDur > 0L ? "（时长 " + VideoTool.formatDuration(finalDur) + "）" : ""));
+                    });
+                } finally {
+                    if (!kept && decoded != null) decoded.close();
+                    teardownCoordinator.exitWorker();
                 }
-                originalPcm = finalPcm;
-                processedPcm = null;
-                if (!isVideo && finalPcm != null) {
-                    previewController.loadAudio(finalPcm, null);
-                }
-                if (restoringDraft && draft.durationMs > 0L && finalDur > 0L) {
-                    timelineView.setState(finalDur, draft.trimStartMs, draft.trimEndMs, draft.playheadMs, draft.splitPointsMs);
-                } else {
-                    timelineView.setDuration(finalDur);
-                    draft.durationMs = finalDur;
-                    draft.trimStartMs = 0L;
-                    draft.trimEndMs = finalDur;
-                    draft.playheadMs = 0L;
-                    draft.splitPointsMs.clear();
-                }
-                previewController.setTrimRange(timelineView.getTrimStartMs(), timelineView.getTrimEndMs());
-                timelineView.setWaveform(finalWave);
-                timelineView.setThumbnails(thumbs);
-                updateAbToggleLabel();
-                scheduleDraftSave();
-                show("已加载：" + name + (finalDur > 0L ? "（时长 " + VideoTool.formatDuration(finalDur) + "）" : ""));
             });
-        });
+        } catch (RejectedExecutionException ignored) { }
     }
 
     private void toggleAbPreview() {
-        if (processedPcm == null) {
+        if (processedStore == null) {
             show("尚无处理后的 B 轨音频；请先执行变声或响度归一化后再切换 A/B 对比。");
             return;
         }
@@ -559,7 +610,7 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
 
     private void updateAbToggleLabel() {
         if (abToggleBtn == null) return;
-        if (processedPcm == null) {
+        if (processedStore == null) {
             abToggleBtn.setText("对比:原声A");
         } else {
             abToggleBtn.setText(previewController.isUseProcessed() ? "对比:效果B" : "对比:原声A");
@@ -571,23 +622,32 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
     private void runAudioTrim() {
         long start = timelineView.getTrimStartMs();
         long end = timelineView.getTrimEndMs();
-        if (originalPcm != null || processedPcm != null) {
-            AvMediaEngine.AudioData src = (processedPcm != null && previewController.isUseProcessed()) ? processedPcm : originalPcm;
+        PcmFrameSource activeSource = currentActiveAudioSource();
+        if (activeSource != null && activeSource.totalFrames() > 0L) {
             runJob("裁剪音频", cancel -> {
-                float[] sliced = AvTimelineMath.slicePcm(src.samples, src.sampleRate, start, end);
-                if (sliced.length == 0) throw new IOException("所选裁剪区间为空");
-                AvMediaEngine.AudioData outData = new AvMediaEngine.AudioData(sliced, src.sampleRate);
-                File outFile = MediaIo.scratch(this, ".wav");
-                AvMediaEngine.writePcmToWav(outFile, outData, cancel::isCancelled);
-                setPreparedExport(outFile, "PocketKit-audio-trim.wav", "audio/wav", false);
-                runOnUiThread(() -> {
-                    processedPcm = outData;
-                    previewController.loadAudio(originalPcm != null ? originalPcm : outData, outData);
-                    timelineView.setWaveform(AvTimelineMath.computeWaveformPeaks(outData.samples, 96));
-                    updateAbToggleLabel();
-                    show("音频裁剪完成（" + VideoTool.formatDuration(start) + " – " + VideoTool.formatDuration(end)
-                            + "，大小 " + SizeFmt.bytes(outFile.length()) + "）。可点击下方「保存到媒体库」导出。");
-                });
+                PcmFrameSource sliced = AvMediaEngine.sliceFrameSource(activeSource, start, end);
+                if (sliced.totalFrames() <= 0L) throw new IOException("所选裁剪区间为空");
+                PcmTrackStore outStore = AvMediaEngine.copyToTrackStore(sliced, getCacheDir(), cancel::isCancelled);
+                boolean kept = false;
+                try {
+                    File outFile = MediaIo.scratch(this, ".wav");
+                    AvMediaEngine.writePcmToWav(outFile, outStore, cancel::isCancelled);
+                    setPreparedExport(outFile, "PocketKit-audio-trim.wav", "audio/wav", false);
+                    float[] peaks = outStore.waveformPeaks().sampleForWidth(96);
+                    setProcessedStore(outStore);
+                    kept = true;
+                    PcmFrameSource orig = workbenchEngine.isEmpty() ? outStore : workbenchEngine.asFrameSource();
+                    runOnUiThread(() -> {
+                        previewController.loadAudio(orig, outStore);
+                        previewController.setUseProcessed(true);
+                        timelineView.setWaveform(peaks);
+                        updateAbToggleLabel();
+                        show("音频裁剪完成（" + VideoTool.formatDuration(start) + " – " + VideoTool.formatDuration(end)
+                                + "，大小 " + SizeFmt.bytes(outFile.length()) + "）。可点击下方「保存到媒体库」导出。");
+                    });
+                } finally {
+                    if (!kept) outStore.close();
+                }
             });
             return;
         }
@@ -603,22 +663,45 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
     }
 
     private void runAudioNormalize() {
-        AvMediaEngine.AudioData src = (processedPcm != null && previewController.isUseProcessed()) ? processedPcm : originalPcm;
-        if (src == null) { show("请先导入音频、或先录音/配音。"); return; }
+        PcmFrameSource activeSource = currentActiveAudioSource();
+        if (activeSource == null || activeSource.totalFrames() <= 0L) {
+            show("请先导入音频、或先录音/配音。");
+            return;
+        }
         runJob("响度归一化", cancel -> {
-            cancel.check();
-            float[] normalized = AvTimelineMath.normalizePcm(src.samples, 0.891f);
-            AvMediaEngine.AudioData outData = new AvMediaEngine.AudioData(normalized, src.sampleRate);
-            File outFile = MediaIo.scratch(this, ".wav");
-            AvMediaEngine.writePcmToWav(outFile, outData, cancel::isCancelled);
-            setPreparedExport(outFile, "PocketKit-normalized.wav", "audio/wav", false);
-            runOnUiThread(() -> {
-                processedPcm = outData;
-                previewController.setProcessedAudio(outData);
-                timelineView.setWaveform(AvTimelineMath.computeWaveformPeaks(outData.samples, 96));
-                updateAbToggleLabel();
-                show("响度已归一化至 -1 dBFS（" + SizeFmt.bytes(outFile.length()) + "）。可用 A/B 按钮对比原声并导出。");
-            });
+            VoiceProcessor.Params neutral = new VoiceProcessor.Params(VoiceProcessor.Preset.ORIGINAL, 0f, 1.0f);
+            DspNodes.MasterSettings normMaster = new DspNodes.MasterSettings(
+                    0f, 0f, 0f, DspNodes.FadeCurve.EQUAL_POWER, true);
+            PcmTrackStore outStore;
+            if (processedStore != null && previewController.isUseProcessed()) {
+                outStore = PcmTrackStore.create(getCacheDir(), activeSource.sampleRate(), activeSource.channels());
+                try {
+                    voiceProcessor.processStream(activeSource, outStore, neutral, normMaster, null, cancel::isCancelled);
+                } catch (Exception | Error ex) {
+                    outStore.close();
+                    throw ex;
+                }
+            } else {
+                outStore = workbenchEngine.render(voiceProcessor, neutral, normMaster,
+                        getCacheDir(), null, cancel::isCancelled);
+            }
+            boolean kept = false;
+            try {
+                File outFile = MediaIo.scratch(this, ".wav");
+                AvMediaEngine.writePcmToWav(outFile, outStore, cancel::isCancelled);
+                setPreparedExport(outFile, "PocketKit-normalized.wav", "audio/wav", false);
+                float[] peaks = outStore.waveformPeaks().sampleForWidth(96);
+                setProcessedStore(outStore);
+                kept = true;
+                runOnUiThread(() -> {
+                    previewController.setProcessedAudio(outStore);
+                    timelineView.setWaveform(peaks);
+                    updateAbToggleLabel();
+                    show("响度已归一化至 -1 dBFS（" + SizeFmt.bytes(outFile.length()) + "）。可用 A/B 按钮对比原声并导出。");
+                });
+            } finally {
+                if (!kept) outStore.close();
+            }
         });
     }
 
@@ -681,11 +764,12 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
     private void pickReplaceAudioOrUseProcessed() {
         if (activeSourceUri == null || !activeSourceIsVideo) { show("请先导入视频文件。"); return; }
         if (jobRunning.get()) { show("请先等待或取消当前任务。"); return; }
-        if (processedPcm != null) {
+        PcmTrackStore currentProcessed = processedStore;
+        if (currentProcessed != null && currentProcessed.totalFrames() > 0L) {
             new android.app.AlertDialog.Builder(this)
                     .setTitle("替换视频音轨")
                     .setItems(new String[]{"使用当前变声/处理音频（自动编码为 AAC）", "从文件选择替换音频"}, (d, which) -> {
-                        if (which == 0) runReplaceVideoAudioWithPcm(processedPcm);
+                        if (which == 0) runReplaceVideoAudioWithSource(currentProcessed);
                         else pickReplaceAudioFile();
                     })
                     .setNegativeButton("取消", null)
@@ -703,14 +787,14 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
         startActivityForResult(intent, REQ_PICK_REPLACE_AUDIO);
     }
 
-    private void runReplaceVideoAudioWithPcm(AvMediaEngine.AudioData audio) {
+    private void runReplaceVideoAudioWithSource(PcmFrameSource audioSource) {
         long start = timelineView.getTrimStartMs();
         long end = timelineView.getTrimEndMs();
         runJob("替换视频音轨", cancel -> {
             File tmpM4a = MediaIo.scratch(this, ".m4a");
             File outMp4 = MediaIo.scratch(this, ".mp4");
             try {
-                AvMediaEngine.encodePcmToM4a(tmpM4a, audio, cancel::isCancelled);
+                AvMediaEngine.encodePcmToM4a(tmpM4a, audioSource, cancel::isCancelled);
                 AvMediaEngine.replaceVideoAudio(this, activeSourceUri, Uri.fromFile(tmpM4a), start, end, outMp4, cancel);
                 setPreparedExport(outMp4, "PocketKit-replaced-audio.mp4", "video/mp4", true);
                 runOnUiThread(() -> show("视频音轨替换完成（" + SizeFmt.bytes(outMp4.length()) + "）。"));
@@ -744,41 +828,58 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
             File scratchWav = AvDraftStore.createScratchFile(getFilesDir(), "tts-", ".wav");
             ttsHelper.synthesizeToFile(text, scratchWav, new TtsHelper.SynthesisCallback() {
                 @Override public void onDone(File audioFile) {
-                    workers.execute(() -> {
-                        try {
-                            AvMediaEngine.AudioData decoded = AvMediaEngine.decodeAudio(
-                                    AvWorkbenchActivity.this, Uri.fromFile(audioFile), activeCancel::isCancelled);
-                            float[] wave = AvTimelineMath.computeWaveformPeaks(decoded.samples, 96);
-                            long durMs = Math.round(decoded.seconds() * 1000.0);
-                            runOnUiThread(() -> {
-                                finishJobUi();
-                                originalPcm = decoded;
-                                processedPcm = null;
-                                activeSourceUri = Uri.fromFile(audioFile);
-                                activeSourceIsVideo = false;
-                                videoFrame.setVisibility(View.GONE);
-                                sourceBadge.setText("配音素材：TTS（" + VideoTool.formatDuration(durMs) + "）");
-                                draft.sourceScratchPath = audioFile.getAbsolutePath();
-                                draft.sourceUri = "";
-                                draft.sourceDisplayName = "TTS 配音";
-                                draft.mediaType = "voice";
-                                draft.durationMs = durMs;
-                                draft.trimStartMs = 0L;
-                                draft.trimEndMs = durMs;
-                                timelineView.setDuration(durMs);
-                                timelineView.setWaveform(wave);
-                                timelineView.clearThumbnails();
-                                previewController.loadAudio(decoded, null);
-                                previewController.setTrimRange(0L, durMs);
-                                updateAbToggleLabel();
-                                setPreparedExport(audioFile, "PocketKit-tts.wav", "audio/wav", false);
-                                scheduleDraftSave();
-                                show("TTS 合成完成（" + VideoTool.formatDuration(durMs) + "）。可试听、应用变声或直接导出。");
-                            });
-                        } catch (Exception ex) {
-                            runOnUiThread(() -> { finishJobUi(); fail(ex); });
-                        }
-                    });
+                    try {
+                        workers.execute(() -> {
+                            if (!teardownCoordinator.tryEnterWorker()) {
+                                runOnUiThread(AvWorkbenchActivity.this::finishJobUi);
+                                return;
+                            }
+                            PcmTrackStore decoded = null;
+                            boolean kept = false;
+                            try {
+                                decoded = AvMediaEngine.decodeAudioToStore(
+                                        AvWorkbenchActivity.this, Uri.fromFile(audioFile), getCacheDir(),
+                                        () -> activeCancel.isCancelled() || teardownCoordinator.isDestroyRequested());
+                                float[] wave = decoded.waveformPeaks().sampleForWidth(96);
+                                long durMs = Math.round(decoded.durationSeconds() * 1000.0);
+                                workbenchEngine.replaceWithSingleClip(decoded, "TTS 配音");
+                                kept = true;
+                                clearProcessedStore();
+                                PcmFrameSource edlSource = workbenchEngine.asFrameSource();
+                                runOnUiThread(() -> {
+                                    finishJobUi();
+                                    if (isFinishing() || isDestroyed()) return;
+                                    activeSourceUri = Uri.fromFile(audioFile);
+                                    activeSourceIsVideo = false;
+                                    videoFrame.setVisibility(View.GONE);
+                                    sourceBadge.setText("配音素材：TTS（" + VideoTool.formatDuration(durMs) + "）");
+                                    draft.sourceScratchPath = audioFile.getAbsolutePath();
+                                    draft.sourceUri = "";
+                                    draft.sourceDisplayName = "TTS 配音";
+                                    draft.mediaType = "voice";
+                                    draft.durationMs = durMs;
+                                    draft.trimStartMs = 0L;
+                                    draft.trimEndMs = durMs;
+                                    timelineView.setDuration(durMs);
+                                    timelineView.setWaveform(wave);
+                                    timelineView.clearThumbnails();
+                                    previewController.loadAudio(edlSource, null);
+                                    previewController.setTrimRange(0L, durMs);
+                                    updateAbToggleLabel();
+                                    setPreparedExport(audioFile, "PocketKit-tts.wav", "audio/wav", false);
+                                    scheduleDraftSave();
+                                    show("TTS 合成完成（" + VideoTool.formatDuration(durMs) + "）。可试听、应用变声或直接导出。");
+                                });
+                            } catch (Exception ex) {
+                                runOnUiThread(() -> { finishJobUi(); fail(ex); });
+                            } finally {
+                                if (!kept && decoded != null) decoded.close();
+                                teardownCoordinator.exitWorker();
+                            }
+                        });
+                    } catch (RejectedExecutionException rejected) {
+                        runOnUiThread(AvWorkbenchActivity.this::finishJobUi);
+                    }
                 }
 
                 @Override public void onError(Exception failure) {
@@ -816,104 +917,197 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
         recording.set(true);
         recordBtn.setText("停止录音");
         cancelJobBtn.setVisibility(View.VISIBLE);
-        show("正在录音…最长 60 秒，离开页面自动停止并释放麦克风。");
+        show("正在流式录音…无时长上限，离开页面自动停止并释放麦克风。");
 
-        workers.execute(() -> {
-            AudioRecord rec = null;
+        try {
+            workers.execute(this::recordLoop);
+        } catch (RejectedExecutionException rejected) {
+            recording.set(false);
+            recordBtn.setText("开始录音");
+            finishJobUi();
+        }
+    }
+
+    private AudioRecord createStartedRecorder(int sampleRate, int bufferBytes) {
+        RuntimeException last = null;
+        for (int source : new int[]{ MediaRecorder.AudioSource.MIC,
+                MediaRecorder.AudioSource.VOICE_RECOGNITION, MediaRecorder.AudioSource.DEFAULT }) {
+            AudioRecord candidate = null;
             try {
-                int sampleRate = supportedRecordRate();
-                int min = AudioRecord.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
-                int bufBytes = Math.max(min, sampleRate / 5);
-                rec = new AudioRecord(MediaRecorder.AudioSource.MIC, sampleRate,
-                        AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, bufBytes);
-                if (rec.getState() != AudioRecord.STATE_INITIALIZED) throw new IllegalStateException("麦克风初始化失败");
-                rec.startRecording();
-                if (rec.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING) throw new IllegalStateException("麦克风未进入录音状态");
-                audioRecord = rec;
-
-                float[] captured = new float[sampleRate * MAX_RECORD_SECONDS];
-                short[] chunk = new short[Math.max(1024, bufBytes / 2)];
-                int count = 0;
-                while (recording.get() && !activeCancel.isCancelled() && count < captured.length) {
-                    int n = rec.read(chunk, 0, Math.min(chunk.length, captured.length - count), AudioRecord.READ_BLOCKING);
-                    if (n < 0) break;
-                    for (int i = 0; i < n; i++) captured[count++] = chunk[i] / 32768f;
+                candidate = new AudioRecord(source, sampleRate, AudioFormat.CHANNEL_IN_MONO,
+                        AudioFormat.ENCODING_PCM_16BIT, bufferBytes);
+                if (candidate.getState() != AudioRecord.STATE_INITIALIZED) {
+                    throw new IllegalStateException("麦克风初始化失败");
                 }
-                if (!activeCancel.isCancelled() && count > 0) {
-                    AvMediaEngine.AudioData data = new AvMediaEngine.AudioData(Arrays.copyOf(captured, count), sampleRate);
-                    File scratchWav = AvDraftStore.createScratchFile(getFilesDir(), "rec-", ".wav");
-                    AvMediaEngine.writePcmToWav(scratchWav, data, activeCancel::isCancelled);
-                    float[] wave = AvTimelineMath.computeWaveformPeaks(data.samples, 96);
-                    long durMs = Math.round(data.seconds() * 1000.0);
+                candidate.startRecording();
+                if (candidate.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING) {
+                    throw new IllegalStateException("麦克风未进入录音状态");
+                }
+                return candidate;
+            } catch (SecurityException denied) {
+                if (candidate != null) candidate.release();
+                throw denied;
+            } catch (RuntimeException failure) {
+                last = failure;
+                if (candidate != null) {
+                    try { candidate.release(); } catch (RuntimeException ignored) { }
+                }
+            }
+        }
+        throw new IllegalStateException("麦克风无法开始录音，可能正被其他应用占用", last);
+    }
+
+    private void recordLoop() {
+        if (!teardownCoordinator.tryEnterWorker()) {
+            recording.set(false);
+            runOnUiThread(() -> {
+                if (recordBtn != null) recordBtn.setText("开始录音");
+                finishJobUi();
+            });
+            return;
+        }
+        PcmTrackStore store = null;
+        boolean kept = false;
+        try {
+            int sampleRate = supportedRecordRate();
+            int min = AudioRecord.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
+            int bufBytes = Math.max(min, sampleRate / 5);
+            AudioRecord rec = createStartedRecorder(sampleRate, bufBytes);
+            audioRecord = rec;
+
+            store = PcmTrackStore.create(getCacheDir(), sampleRate, 1);
+            short[] chunk = new short[RECORD_CHUNK_SAMPLES];
+            long lastUi = 0L;
+            while (recording.get() && !activeCancel.isCancelled() && !teardownCoordinator.isDestroyRequested()) {
+                int n = rec.read(chunk, 0, chunk.length, AudioRecord.READ_BLOCKING);
+                if (n < 0) {
+                    if (!recording.get() || activeCancel.isCancelled()) break;
+                    throw new IllegalStateException("录音读取失败：" + n);
+                }
+                if (n == 0) continue;
+                store.appendInterleavedShorts(chunk, n);
+                long now = SystemClock.elapsedRealtime();
+                if (now - lastUi >= 400L) {
+                    lastUi = now;
+                    double sec = store.durationSeconds();
+                    float[] liveWave = store.waveformPeaks().sampleForWidth(96);
                     runOnUiThread(() -> {
-                        originalPcm = data;
-                        processedPcm = null;
-                        activeSourceUri = Uri.fromFile(scratchWav);
-                        activeSourceIsVideo = false;
-                        videoFrame.setVisibility(View.GONE);
-                        sourceBadge.setText("麦克风录音（" + VideoTool.formatDuration(durMs) + "）");
-                        draft.sourceScratchPath = scratchWav.getAbsolutePath();
-                        draft.sourceUri = "";
-                        draft.sourceDisplayName = "麦克风录音";
-                        draft.mediaType = "voice";
-                        draft.durationMs = durMs;
-                        draft.trimStartMs = 0L;
-                        draft.trimEndMs = durMs;
-                        timelineView.setDuration(durMs);
-                        timelineView.setWaveform(wave);
-                        timelineView.clearThumbnails();
-                        previewController.loadAudio(data, null);
-                        previewController.setTrimRange(0L, durMs);
-                        updateAbToggleLabel();
-                        setPreparedExport(scratchWav, "PocketKit-record.wav", "audio/wav", false);
-                        scheduleDraftSave();
-                        show("录音完成：" + String.format(Locale.ROOT, "%.1f 秒", data.seconds()) + "，可试听、变声或导出。");
+                        if (!isFinishing() && !isDestroyed()) {
+                            timelineView.setWaveform(liveWave);
+                            show(String.format(Locale.ROOT, "正在流式录音… %.1f 秒（%d Hz）", sec, sampleRate));
+                        }
                     });
                 }
-            } catch (Exception ex) {
-                runOnUiThread(() -> fail(ex));
-            } finally {
-                recording.set(false);
-                if (rec != null) {
-                    try { rec.stop(); } catch (RuntimeException ignored) { }
-                    rec.release();
-                }
-                audioRecord = null;
+            }
+            if (!activeCancel.isCancelled() && !teardownCoordinator.isDestroyRequested() && store.totalFrames() > 0L) {
+                File scratchWav = AvDraftStore.createScratchFile(getFilesDir(), "rec-", ".wav");
+                AvMediaEngine.writePcmToWav(scratchWav, store,
+                        () -> activeCancel.isCancelled() || teardownCoordinator.isDestroyRequested());
+                float[] wave = store.waveformPeaks().sampleForWidth(96);
+                long durMs = Math.round(store.durationSeconds() * 1000.0);
+                double durSec = store.durationSeconds();
+                workbenchEngine.replaceWithSingleClip(store, "麦克风录音");
+                kept = true;
+                clearProcessedStore();
+                PcmFrameSource edlSource = workbenchEngine.asFrameSource();
                 runOnUiThread(() -> {
-                    recordBtn.setText("开始录音");
-                    finishJobUi();
+                    if (isFinishing() || isDestroyed()) return;
+                    activeSourceUri = Uri.fromFile(scratchWav);
+                    activeSourceIsVideo = false;
+                    videoFrame.setVisibility(View.GONE);
+                    sourceBadge.setText("麦克风录音（" + VideoTool.formatDuration(durMs) + "）");
+                    draft.sourceScratchPath = scratchWav.getAbsolutePath();
+                    draft.sourceUri = "";
+                    draft.sourceDisplayName = "麦克风录音";
+                    draft.mediaType = "voice";
+                    draft.durationMs = durMs;
+                    draft.trimStartMs = 0L;
+                    draft.trimEndMs = durMs;
+                    timelineView.setDuration(durMs);
+                    timelineView.setWaveform(wave);
+                    timelineView.clearThumbnails();
+                    previewController.loadAudio(edlSource, null);
+                    previewController.setTrimRange(0L, durMs);
+                    updateAbToggleLabel();
+                    setPreparedExport(scratchWav, "PocketKit-record.wav", "audio/wav", false);
+                    scheduleDraftSave();
+                    show("录音完成：" + String.format(Locale.ROOT, "%.1f 秒", durSec) + "，可试听、变声或导出。");
                 });
             }
-        });
+        } catch (Exception ex) {
+            if (!activeCancel.isCancelled() && !teardownCoordinator.isDestroyRequested()) {
+                runOnUiThread(() -> fail(ex));
+            }
+        } finally {
+            if (!kept && store != null) store.close();
+            recording.set(false);
+            releaseRecorder();
+            runOnUiThread(() -> {
+                if (recordBtn != null) recordBtn.setText("开始录音");
+                finishJobUi();
+            });
+            teardownCoordinator.exitWorker();
+        }
+    }
+
+    private synchronized void releaseRecorder() {
+        AudioRecord rec = audioRecord;
+        audioRecord = null;
+        if (rec != null) {
+            try { rec.stop(); } catch (RuntimeException ignored) { }
+            try { rec.release(); } catch (RuntimeException ignored) { }
+        }
     }
 
     private void runDspVoiceChange() {
-        if (originalPcm == null) { show("请先录音、合成 TTS 或导入 120 秒以内的音视频。"); return; }
+        if (workbenchEngine.isEmpty()) { show("请先录音、合成 TTS 或导入音视频。"); return; }
         VoiceProcessor.Params params = currentVoiceParams();
         long start = timelineView.getTrimStartMs();
         long end = timelineView.getTrimEndMs();
+        long totalDuration = timelineView.getDurationMs();
+        boolean fullSpan = start <= 0L && (totalDuration <= 0L || end <= 0L || end >= totalDuration - 50L);
         runJob("DSP 变声", cancel -> {
-            float[] inputSamples = (start > 0L || (end > 0L && end < timelineView.getDurationMs()))
-                    ? AvTimelineMath.slicePcm(originalPcm.samples, originalPcm.sampleRate, start, end)
-                    : originalPcm.samples;
-            if (inputSamples.length == 0) throw new IOException("所选音频区间为空");
-            float[] outSamples = voiceProcessor.process(inputSamples, originalPcm.sampleRate, params, cancel::isCancelled);
-            int outRate = voiceProcessor.outputSampleRate(originalPcm.sampleRate);
-            AvMediaEngine.AudioData outData = new AvMediaEngine.AudioData(outSamples, outRate);
-            File outFile = MediaIo.scratch(this, ".wav");
-            AvMediaEngine.writePcmToWav(outFile, outData, cancel::isCancelled);
-            setPreparedExport(outFile, "PocketKit-voice.wav", "audio/wav", false);
-            runOnUiThread(() -> {
-                processedPcm = outData;
-                previewController.loadAudio(originalPcm, outData);
-                previewController.setUseProcessed(true);
-                draft.abProcessed = true;
-                timelineView.setWaveform(AvTimelineMath.computeWaveformPeaks(outData.samples, 96));
-                updateAbToggleLabel();
-                scheduleDraftSave();
-                show(String.format(Locale.ROOT, "变声完成：%.1f 秒，%d Hz。可点击「对比:效果B」与原声 A 实时切换试听。",
-                        outData.seconds(), outData.sampleRate));
-            });
+            PcmTrackStore outStore;
+            if (fullSpan) {
+                outStore = workbenchEngine.render(voiceProcessor, params,
+                        DspNodes.MasterSettings.neutral(), getCacheDir(), null, cancel::isCancelled);
+            } else {
+                PcmFrameSource sliced = AvMediaEngine.sliceFrameSource(workbenchEngine.asFrameSource(), start, end);
+                if (sliced.totalFrames() <= 0L) throw new IOException("所选音频区间为空");
+                outStore = PcmTrackStore.create(getCacheDir(),
+                        voiceProcessor.outputSampleRate(sliced.sampleRate()), sliced.channels());
+                try {
+                    voiceProcessor.processStream(sliced, outStore, params,
+                            DspNodes.MasterSettings.neutral(), null, cancel::isCancelled);
+                } catch (Exception | Error ex) {
+                    outStore.close();
+                    throw ex;
+                }
+            }
+            boolean kept = false;
+            try {
+                File outFile = MediaIo.scratch(this, ".wav");
+                AvMediaEngine.writePcmToWav(outFile, outStore, cancel::isCancelled);
+                setPreparedExport(outFile, "PocketKit-voice.wav", "audio/wav", false);
+                float[] peaks = outStore.waveformPeaks().sampleForWidth(96);
+                double sec = outStore.durationSeconds();
+                int outRate = outStore.sampleRate();
+                setProcessedStore(outStore);
+                kept = true;
+                PcmFrameSource origSource = workbenchEngine.asFrameSource();
+                runOnUiThread(() -> {
+                    previewController.loadAudio(origSource, outStore);
+                    previewController.setUseProcessed(true);
+                    draft.abProcessed = true;
+                    timelineView.setWaveform(peaks);
+                    updateAbToggleLabel();
+                    scheduleDraftSave();
+                    show(String.format(Locale.ROOT, "变声完成：%.1f 秒，%d Hz。可点击「对比:效果B」与原声 A 实时切换试听。",
+                            sec, outRate));
+                });
+            } finally {
+                if (!kept) outStore.close();
+            }
         });
     }
 
@@ -938,7 +1132,7 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
                 .putExtra("pitch", params.pitchSemitones)
                 .putExtra("speed", params.speed);
         startForegroundService(svc);
-        show("悬浮录音服务已启动（预设：" + voicePresetSpinner.getSelectedItem() + "），结果将自动保存至系统媒体库。");
+        show("悬浮录音服务已启动（预设：" + voicePresetSpinner.getSelectedItem() + "）。");
     }
 
     // ------------------------------------------------------------ Convert & Batch drawer actions
@@ -956,8 +1150,8 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
             });
             return;
         }
-        AvMediaEngine.AudioData src = (processedPcm != null && previewController.isUseProcessed()) ? processedPcm : originalPcm;
-        if (src == null) { show("请先导入音频、录音或合成配音。"); return; }
+        PcmFrameSource src = currentActiveAudioSource();
+        if (src == null || src.totalFrames() <= 0L) { show("请先导入音频、录音或合成配音。"); return; }
         boolean toM4a = (fmt == 1);
         runJob(toM4a ? "转换为 M4A (AAC)" : "转换为 WAV", cancel -> {
             File out = MediaIo.scratch(this, toM4a ? ".m4a" : ".wav");
@@ -1010,24 +1204,30 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
                         String ext = VideoTool.extensionFor(mime);
                         AvMediaExporter.exportToMediaStore(this, tmp, base + "-audio" + ext, VideoTool.mimeFor(mime), false);
                     } else if (action == 1) {
-                        AvMediaEngine.AudioData pcm = AvMediaEngine.decodeAudio(this, uri, cancel::isCancelled);
-                        AvMediaEngine.AudioData norm = new AvMediaEngine.AudioData(
-                                AvTimelineMath.normalizePcm(pcm.samples, 0.891f), pcm.sampleRate);
-                        tmp = MediaIo.scratch(this, ".wav");
-                        AvMediaEngine.writePcmToWav(tmp, norm, cancel::isCancelled);
-                        AvMediaExporter.exportToMediaStore(this, tmp, base + "-norm.wav", "audio/wav", false);
+                        try (PcmTrackStore decoded = AvMediaEngine.decodeAudioToStore(this, uri, getCacheDir(), cancel::isCancelled);
+                             PcmTrackStore normalized = PcmTrackStore.create(getCacheDir(), decoded.sampleRate(), decoded.channels())) {
+                            voiceProcessor.processStream(decoded, normalized,
+                                    new VoiceProcessor.Params(VoiceProcessor.Preset.ORIGINAL, 0f, 1.0f),
+                                    new DspNodes.MasterSettings(0f, 0f, 0f, DspNodes.FadeCurve.EQUAL_POWER, true),
+                                    null, cancel::isCancelled);
+                            tmp = MediaIo.scratch(this, ".wav");
+                            AvMediaEngine.writePcmToWav(tmp, normalized, cancel::isCancelled);
+                            AvMediaExporter.exportToMediaStore(this, tmp, base + "-norm.wav", "audio/wav", false);
+                        }
                     } else if (action == 2) {
                         tmp = MediaIo.scratch(this, ".mp4");
                         AvMediaEngine.compressVideo(this, uri, 2, 0, 0L, 0L, tmp, cancel);
                         AvMediaExporter.exportToMediaStore(this, tmp, base + "-720p.mp4", "video/mp4", true);
                     } else {
-                        AvMediaEngine.AudioData pcm = AvMediaEngine.decodeAudio(this, uri, cancel::isCancelled);
-                        float[] processed = voiceProcessor.process(pcm.samples, pcm.sampleRate, voiceParams, cancel::isCancelled);
-                        AvMediaEngine.AudioData out = new AvMediaEngine.AudioData(
-                                processed, voiceProcessor.outputSampleRate(pcm.sampleRate));
-                        tmp = MediaIo.scratch(this, ".wav");
-                        AvMediaEngine.writePcmToWav(tmp, out, cancel::isCancelled);
-                        AvMediaExporter.exportToMediaStore(this, tmp, base + "-voice.wav", "audio/wav", false);
+                        try (PcmTrackStore decoded = AvMediaEngine.decodeAudioToStore(this, uri, getCacheDir(), cancel::isCancelled);
+                             PcmTrackStore processed = PcmTrackStore.create(getCacheDir(),
+                                     voiceProcessor.outputSampleRate(decoded.sampleRate()), decoded.channels())) {
+                            voiceProcessor.processStream(decoded, processed, voiceParams,
+                                    DspNodes.MasterSettings.neutral(), null, cancel::isCancelled);
+                            tmp = MediaIo.scratch(this, ".wav");
+                            AvMediaEngine.writePcmToWav(tmp, processed, cancel::isCancelled);
+                            AvMediaExporter.exportToMediaStore(this, tmp, base + "-voice.wav", "audio/wav", false);
+                        }
                     }
                     ok++;
                 } catch (Exception ex) {
@@ -1057,12 +1257,12 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
     private void exportCurrentToMediaStore() {
         File ready = lastExportedScratch;
         if (ready == null || !ready.isFile()) {
-            if (processedPcm != null || originalPcm != null) {
-                AvMediaEngine.AudioData pcm = processedPcm != null ? processedPcm : originalPcm;
+            PcmFrameSource activeSource = currentActiveAudioSource();
+            if (activeSource != null && activeSource.totalFrames() > 0L) {
                 runJob("导出到媒体库", cancel -> {
                     File tmp = MediaIo.scratch(this, ".wav");
                     try {
-                        AvMediaEngine.writePcmToWav(tmp, pcm, cancel::isCancelled);
+                        AvMediaEngine.writePcmToWav(tmp, activeSource, cancel::isCancelled);
                         Uri uri = AvMediaExporter.exportToMediaStore(this, tmp, "PocketKit-audio.wav", "audio/wav", false);
                         lastSavedMediaStoreUri = uri;
                         lastExportMime = "audio/wav";
@@ -1132,17 +1332,30 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
         activeCancel = cancel;
         cancelJobBtn.setVisibility(View.VISIBLE);
         show("正在执行：" + label + "…");
-        workers.execute(() -> {
-            try {
-                work.run(cancel);
-            } catch (Cancel.Stop | VoiceProcessor.CancelledException stopped) {
-                runOnUiThread(() -> show("已取消：" + label));
-            } catch (Exception | LinkageError ex) {
-                runOnUiThread(() -> fail(ex));
-            } finally {
-                runOnUiThread(this::finishJobUi);
-            }
-        });
+        try {
+            workers.execute(() -> {
+                if (!teardownCoordinator.tryEnterWorker()) {
+                    runOnUiThread(this::finishJobUi);
+                    return;
+                }
+                try {
+                    work.run(cancel);
+                } catch (Cancel.Stop | VoiceProcessor.CancelledException stopped) {
+                    if (!teardownCoordinator.isDestroyRequested()) {
+                        runOnUiThread(() -> show("已取消：" + label));
+                    }
+                } catch (Exception | LinkageError ex) {
+                    if (!teardownCoordinator.isDestroyRequested()) {
+                        runOnUiThread(() -> fail(ex));
+                    }
+                } finally {
+                    runOnUiThread(this::finishJobUi);
+                    teardownCoordinator.exitWorker();
+                }
+            });
+        } catch (RejectedExecutionException rejected) {
+            finishJobUi();
+        }
     }
 
     private void cancelActiveJob() {
@@ -1274,17 +1487,23 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
         activeCancel.cancel();
         recording.set(false);
         AudioRecord rec = audioRecord;
-        audioRecord = null;
         if (rec != null) {
             try { rec.stop(); } catch (RuntimeException ignored) { }
-            rec.release();
         }
-        if (previewController != null) previewController.release();
+        if (previewController != null) previewController.stop();
         if (timelineView != null) timelineView.clearThumbnails();
         if (ttsHelper != null) ttsHelper.shutdown();
+        super.onDestroy();
+        teardownCoordinator.requestDestroy(this::releaseOwnedResources);
+    }
+
+    private void releaseOwnedResources() {
+        releaseRecorder();
+        if (previewController != null) previewController.release();
+        clearProcessedStore();
+        workbenchEngine.close();
         try { voiceProcessor.close(); } catch (RuntimeException ignored) { }
         draftExecutor.shutdown();
-        super.onDestroy();
     }
 
     private abstract static class SimpleSeekBarListener implements SeekBar.OnSeekBarChangeListener {

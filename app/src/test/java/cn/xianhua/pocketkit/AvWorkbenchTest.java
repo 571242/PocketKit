@@ -6,14 +6,18 @@ import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 
 import cn.xianhua.pocketkit.av.AvDraftStore;
+import cn.xianhua.pocketkit.av.AvMediaEngine;
 import cn.xianhua.pocketkit.av.AvTimelineMath;
+import cn.xianhua.pocketkit.voice.PcmFrameSource;
+import cn.xianhua.pocketkit.voice.WavFormat;
 
-/** Pure JVM unit tests for AvWorkbenchActivity contracts, AvTimelineMath, and AvDraftStore. */
+/** Pure JVM unit tests for AvWorkbenchActivity contracts, AvTimelineMath, AvDraftStore, and AvMediaEngine. */
 public final class AvWorkbenchTest {
 
     @Test
@@ -25,6 +29,35 @@ public final class AvWorkbenchTest {
         }
         require(!AvWorkbenchActivity.supports("N03"), "Must not claim unrelated N03");
         require(!AvWorkbenchActivity.supports(null), "Must reject null id");
+    }
+
+    @Test
+    public void verifyHardenedIntegrationsAndRouting() throws Exception {
+        Path root = locateProjectRoot();
+        String avActivity = readUtf8(root.resolve("app/src/main/java/cn/xianhua/pocketkit/AvWorkbenchActivity.java"));
+        require(!avActivity.contains("MAX_RECORD_SECONDS"),
+                "AvWorkbenchActivity must not reintroduce MAX_RECORD_SECONDS cap");
+        require(avActivity.contains("VoiceTeardownCoordinator"),
+                "AvWorkbenchActivity must integrate PR #108 VoiceTeardownCoordinator");
+        require(avActivity.contains("AudioWorkbenchEngine"),
+                "AvWorkbenchActivity must integrate PR #108 AudioWorkbenchEngine");
+        require(avActivity.contains("PcmTrackStore.create("),
+                "AvWorkbenchActivity must use disk-backed streaming PcmTrackStore recording");
+
+        String avEngine = readUtf8(root.resolve("app/src/main/java/cn/xianhua/pocketkit/av/AvMediaEngine.java"));
+        require(avEngine.contains("AndroidAudioIo.exportM4a("),
+                "AvMediaEngine must delegate M4A export to PR #96 AndroidAudioIo.exportM4a");
+        require(avEngine.contains("LosslessRemuxer.trim("),
+                "AvMediaEngine must delegate lossless trim to PR #96 LosslessRemuxer");
+        require(avEngine.contains("VideoTranscoder.transcode("),
+                "AvMediaEngine must delegate video compression to PR #96 VideoTranscoder");
+
+        String avPreview = readUtf8(root.resolve("app/src/main/java/cn/xianhua/pocketkit/av/AvPreviewController.java"));
+        require(avPreview.contains("StreamingAudioPlayer"),
+                "AvPreviewController must delegate audio playback to PR #96 StreamingAudioPlayer");
+
+        require(Files.isRegularFile(root.resolve("tools/voice-selftest/run.sh")),
+                "voice-selftest runner must remain intact");
     }
 
     @Test
@@ -89,6 +122,34 @@ public final class AvWorkbenchTest {
     }
 
     @Test
+    public void verifyFrameSourceAdapterSliceAndWavExport() throws Exception {
+        float[] samples = new float[16000];
+        for (int i = 0; i < samples.length; i++) {
+            samples[i] = (i % 2 == 0) ? 0.25f : -0.25f;
+        }
+        PcmFrameSource src = AvMediaEngine.asFrameSource(new AvMediaEngine.AudioData(samples, 16000));
+        require(src.sampleRate() == 16000 && src.channels() == 1 && src.totalFrames() == 16000,
+                "Unexpected source metadata");
+
+        PcmFrameSource sliced = AvMediaEngine.sliceFrameSource(src, 200L, 700L);
+        require(sliced.totalFrames() == 8000L, "Expected 8000 sliced frames, got " + sliced.totalFrames());
+        float[] readBuf = new float[8000];
+        int got = sliced.readFrames(0L, readBuf, 8000);
+        require(got == 8000 && Math.abs(readBuf[0] - 0.25f) < 1e-6f, "Expected 8000 frames read from slice");
+
+        Path tmpDir = Files.createTempDirectory("av-engine-wav-test");
+        try {
+            File wav = tmpDir.resolve("slice.wav").toFile();
+            AvMediaEngine.writePcmToWav(wav, sliced, () -> false);
+            long expectedBytes = WavFormat.HEADER_BYTES + 8000L * 2L;
+            require(wav.isFile() && wav.length() == expectedBytes,
+                    "Expected WAV size " + expectedBytes + ", got " + wav.length());
+        } finally {
+            deleteRecursively(tmpDir.toFile());
+        }
+    }
+
+    @Test
     public void verifyDraftPersistenceAndOrphanCleanup() throws Exception {
         require(AvDraftStore.TAB_VIDEO.equals(AvDraftStore.drawerTabForLegacyId("A08")), "A08 -> video");
         require(AvDraftStore.TAB_AUDIO.equals(AvDraftStore.drawerTabForLegacyId("080")), "080 -> audio");
@@ -113,7 +174,7 @@ public final class AvWorkbenchTest {
             draft.playheadMs = 4_000L;
             draft.splitPointsMs.add(5_000L);
             draft.activeTab = AvDraftStore.TAB_VOICE;
-            draft.voicePreset = 2;
+            draft.voicePreset = 7; // verify all 8 presets round-trip
             draft.pitchSemitones = -3f;
             draft.speed = 1.15f;
             draft.abProcessed = false;
@@ -126,7 +187,7 @@ public final class AvWorkbenchTest {
             require("测试录音.wav".equals(restored.sourceDisplayName), "Display name restored");
             require(restored.trimStartMs == 1_500L && restored.trimEndMs == 9_500L, "Trim range restored");
             require(restored.splitPointsMs.equals(Collections.singletonList(5_000L)), "Split points restored");
-            require(restored.voicePreset == 2 && Math.abs(restored.pitchSemitones + 3f) < 0.01f, "Voice DSP params restored");
+            require(restored.voicePreset == 7 && Math.abs(restored.pitchSemitones + 3f) < 0.01f, "Voice DSP params restored");
             require(Math.abs(restored.speed - 1.15f) < 0.01f && !restored.abProcessed, "Speed & A/B restored");
             require("你好拾用".equals(restored.ttsText), "TTS text restored");
             require(restored.batchUris.size() == 1, "Batch URIs restored");
@@ -143,6 +204,22 @@ public final class AvWorkbenchTest {
         } finally {
             deleteRecursively(tempRoot.toFile());
         }
+    }
+
+    private static Path locateProjectRoot() {
+        Path cwd = Paths.get("").toAbsolutePath();
+        if (Files.isRegularFile(cwd.resolve("app/src/main/assets/selected-tools.json"))) {
+            return cwd;
+        }
+        Path parent = cwd.getParent();
+        if (parent != null && Files.isRegularFile(parent.resolve("app/src/main/assets/selected-tools.json"))) {
+            return parent;
+        }
+        throw new AssertionError("Could not locate PocketKit project root from " + cwd);
+    }
+
+    private static String readUtf8(Path path) throws Exception {
+        return new String(Files.readAllBytes(path), StandardCharsets.UTF_8);
     }
 
     private static void deleteRecursively(File file) {
