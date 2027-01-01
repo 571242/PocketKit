@@ -706,10 +706,10 @@ final class LedgerWorkbenchUi {
         Spinner rCat = makeSpinner("住房", "订阅", "保险", "教育", "其他");
         LinearLayout spinRow = new LinearLayout(host);
         spinRow.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams spL = new LinearLayout.LayoutParams(0, dp(46), 1);
+        LinearLayout.LayoutParams spL = new LinearLayout.LayoutParams(0, dp(48), 1);
         spL.rightMargin = dp(6);
         spinRow.addView(rCycle, spL);
-        spinRow.addView(rCat, new LinearLayout.LayoutParams(0, dp(46), 1));
+        spinRow.addView(rCat, new LinearLayout.LayoutParams(0, dp(48), 1));
         formCard.addView(spinRow, topMarginLp(6));
 
         formCard.addView(makeActionButton("添加周期付款", false, () -> {
@@ -1031,9 +1031,12 @@ final class LedgerWorkbenchUi {
 
         TextView removeBtn = new TextView(host);
         removeBtn.setText("×");
+        removeBtn.setContentDescription("移除成员");
         removeBtn.setTextColor(expenseColor);
         removeBtn.setTextSize(18f);
         removeBtn.setGravity(Gravity.CENTER);
+        removeBtn.setMinWidth(dp(48));
+        removeBtn.setMinHeight(dp(48));
         removeBtn.setPadding(dp(8), dp(4), dp(8), dp(4));
 
         LinearLayout.LayoutParams lpName = new LinearLayout.LayoutParams(0, -2, 1.0f);
@@ -1311,7 +1314,7 @@ final class LedgerWorkbenchUi {
         int bg = destructive ? Color.parseColor("#B3261E") : host.uiAccent();
         ToolUi.text(b, destructive ? Color.WHITE : onAccentText, 14.5f);
         b.setAllCaps(false);
-        b.setMinHeight(dp(46));
+        b.setMinHeight(dp(48));
         b.setPadding(dp(12), dp(8), dp(12), dp(8));
         b.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
         b.setStateListAnimator(null);
@@ -1331,7 +1334,7 @@ final class LedgerWorkbenchUi {
         b.setText(label);
         ToolUi.text(b, host.uiAccent(), 13.5f);
         b.setAllCaps(false);
-        b.setMinHeight(dp(42));
+        b.setMinHeight(dp(48));
         b.setPadding(dp(10), dp(6), dp(10), dp(6));
         b.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         b.setStateListAnimator(null);

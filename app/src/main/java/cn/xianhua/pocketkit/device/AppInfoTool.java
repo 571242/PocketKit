@@ -421,6 +421,7 @@ public final class AppInfoTool {
         top.setGravity(Gravity.CENTER_VERTICAL);
 
         ImageView iconView = new ImageView(act);
+        iconView.setContentDescription(entry.label + " 应用图标");
         iconView.setTag(entry.packageName);
         final PackageManager pm = act.getPackageManager();
         Drawable cachedIcon = iconLoader.request(
@@ -500,11 +501,11 @@ public final class AppInfoTool {
         int bg = highlight ? ui.accent() : surfaceColor;
         int fg = highlight ? surfaceColor : danger ? Color.parseColor("#B3261E") : ui.accent();
         ToolUi.text(btn, fg, 12);
-        btn.setMinHeight(ui.dp(36));
+        btn.setMinHeight(ui.dp(48));
         btn.setPadding(ui.dp(10), 0, ui.dp(10), 0);
         btn.setBackground(ToolUi.ripple(act, bg, ui.dp(10), highlight ? Color.TRANSPARENT : outline, highlight ? 0 : ui.dp(1)));
         btn.setOnClickListener(v -> action.run());
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, ui.dp(36));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, ui.dp(48));
         lp.rightMargin = ui.dp(6);
         row.addView(btn, lp);
     }

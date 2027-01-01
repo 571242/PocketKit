@@ -822,7 +822,7 @@ public final class AiApiChatTool implements LocalTool {
         et.setInputType(inputType);
         et.setHintTextColor(host.uiMuted());
         ToolUi.text(et, host.uiInk(), 15);
-        et.setMinHeight(host.uiDp(46));
+        et.setMinHeight(host.uiDp(48));
         et.setPadding(host.uiDp(12), host.uiDp(8), host.uiDp(12), host.uiDp(8));
         et.setBackground(ToolUi.ripple(host, host.uiSurface(), host.uiDp(12), COLOR_OUTLINE_SUBTLE, host.uiDp(1)));
         parent.addView(et, new LinearLayout.LayoutParams(-1, -2));
@@ -897,7 +897,7 @@ public final class AiApiChatTool implements LocalTool {
         Button b = new Button(host);
         b.setText(label);
         b.setAllCaps(false);
-        b.setMinHeight(host.uiDp(44));
+        b.setMinHeight(host.uiDp(48));
         b.setPadding(host.uiDp(10), host.uiDp(8), host.uiDp(10), host.uiDp(8));
         b.setStateListAnimator(null);
         ToolUi.text(b, destructive ? COLOR_DANGER : host.uiAccent(), 13.5f);

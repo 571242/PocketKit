@@ -209,6 +209,7 @@ public final class ApkInspector {
         appHeader.setPadding(pad14, MtTheme.dp(host, 12), pad14, MtTheme.dp(host, 12));
 
         ImageView iconView = new ImageView(host);
+        iconView.setContentDescription((meta.appName != null && !meta.appName.isEmpty() ? meta.appName : "应用") + " 图标");
         if (meta.icon != null) {
             iconView.setImageDrawable(meta.icon);
         } else {

@@ -108,7 +108,7 @@ final class ScorePane {
         android.widget.Button b = new android.widget.Button(host);
         b.setText(text);
         b.setTextColor(host.uiAccent());
-        b.setMinHeight(host.uiDp(44));
+        b.setMinHeight(host.uiDp(48));
         b.setOnClickListener(v -> {
             try {
                 r.run();
