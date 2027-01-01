@@ -76,13 +76,6 @@ public final class PinImageActivity extends BaseToolActivity {
             uri = intent.getParcelableExtra(Intent.EXTRA_STREAM);
         }
         if (uri == null) return;
-        try {
-            if ((intent.getFlags() & Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0) {
-                getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            }
-        } catch (SecurityException grantIsTemporary) {
-            // A screenshot provider may hand out a one-activity grant; the copy below does not need more.
-        }
         stage(uri);
     }
 
@@ -90,7 +83,7 @@ public final class PinImageActivity extends BaseToolActivity {
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT)
                 .addCategory(Intent.CATEGORY_OPENABLE)
                 .setType("image/*")
-                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         try { startActivityForResult(intent, PICK); }
         catch (RuntimeException missing) { fail(new IllegalStateException("没有可用的图片选择器")); }
     }
@@ -98,8 +91,6 @@ public final class PinImageActivity extends BaseToolActivity {
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
         if (request != PICK || result != RESULT_OK || data == null || data.getData() == null) return;
-        try { getContentResolver().takePersistableUriPermission(data.getData(), Intent.FLAG_GRANT_READ_URI_PERMISSION); }
-        catch (SecurityException grantIsTemporary) { /* copied below, so a transient grant is enough */ }
         stage(data.getData());
     }
 
