@@ -97,16 +97,65 @@ public final class Pkv1Envelope {
                 parallelism,
                 salt,
                 nonce);
-        byte[] headerBytes = header.toBytes();
-
         byte[] masterKey = null;
-        byte[] payloadKey = null;
-        byte[] headerSalt = header.getSalt();
-        byte[] bodyToEncrypt = null;
         try {
             masterKey = VaultKeyDerivation.deriveMasterKey(masterPassword, header);
+            return encryptWithHeaderAndMasterKey(plaintext, masterKey, header);
+        } finally {
+            VaultKeyDerivation.wipe(masterKey);
+        }
+    }
+
+    /**
+     * Encrypts plaintext bytes using an already-derived 32-byte Argon2id master key,
+     * a caller-supplied 32-byte salt, and a freshly generated 12-byte nonce.
+     */
+    public static byte[] encryptWithMasterKey(
+            byte[] plaintext,
+            byte[] masterKey,
+            byte[] salt,
+            boolean compress,
+            int memoryKiB,
+            int iterations,
+            int parallelism) throws VaultException {
+        if (plaintext == null) {
+            throw new VaultException(VaultException.ErrorCode.INVALID_FORMAT, "Vault payload must not be null");
+        }
+        if (plaintext.length > MAX_PLAINTEXT_BYTES) {
+            throw new VaultException(VaultException.ErrorCode.INVALID_FORMAT, "Vault payload exceeds size limit");
+        }
+        if (masterKey == null || masterKey.length != VaultKeyDerivation.KEY_BYTES) {
+            throw new VaultException(VaultException.ErrorCode.INVALID_FORMAT, "Invalid master key length");
+        }
+
+        byte[] nonce = generateNonce();
+        Pkv1Header header = new Pkv1Header(
+                Pkv1Header.FORMAT_VERSION,
+                Pkv1Header.CIPHER_AES_256_GCM,
+                compress ? Pkv1Header.FLAG_GZIP : Pkv1Header.FLAG_NONE,
+                Pkv1Header.KDF_ARGON2ID,
+                memoryKiB,
+                iterations,
+                parallelism,
+                salt,
+                nonce);
+        return encryptWithHeaderAndMasterKey(plaintext, masterKey, header);
+    }
+
+    private static byte[] encryptWithHeaderAndMasterKey(
+            byte[] plaintext,
+            byte[] masterKey,
+            Pkv1Header header) throws VaultException {
+        byte[] headerBytes = header.toBytes();
+        byte[] headerSalt = header.getSalt();
+        byte[] nonce = header.getNonce();
+        byte[] payloadKey = null;
+        byte[] bodyToEncrypt = null;
+        try {
             payloadKey = VaultKeyDerivation.derivePayloadKey(masterKey, headerSalt);
-            bodyToEncrypt = compress ? gzipCompress(plaintext) : Arrays.copyOf(plaintext, plaintext.length);
+            bodyToEncrypt = header.isCompressed()
+                    ? gzipCompress(plaintext)
+                    : Arrays.copyOf(plaintext, plaintext.length);
 
             Cipher cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION);
             cipher.init(
@@ -125,9 +174,9 @@ public final class Pkv1Envelope {
         } catch (GeneralSecurityException ex) {
             throw new VaultException(VaultException.ErrorCode.IO_ERROR, "Vault encryption failed");
         } finally {
-            VaultKeyDerivation.wipe(masterKey);
             VaultKeyDerivation.wipe(payloadKey);
             VaultKeyDerivation.wipe(headerSalt);
+            VaultKeyDerivation.wipe(nonce);
             VaultKeyDerivation.wipe(bodyToEncrypt);
         }
     }
@@ -153,15 +202,38 @@ public final class Pkv1Envelope {
      */
     public static byte[] decrypt(byte[] pkv1Bytes, char[] masterPassword) throws VaultException {
         Pkv1Header header = inspectHeader(pkv1Bytes);
+        byte[] masterKey = null;
+        try {
+            masterKey = VaultKeyDerivation.deriveMasterKey(masterPassword, header);
+            return decryptWithHeaderAndMasterKey(pkv1Bytes, header, masterKey);
+        } finally {
+            VaultKeyDerivation.wipe(masterKey);
+        }
+    }
+
+    /**
+     * Authenticates and decrypts a {@code PKV1} envelope using an already-derived 32-byte master key.
+     * Caller is responsible for wiping the returned plaintext byte array in a {@code finally} block.
+     */
+    public static byte[] decryptWithMasterKey(byte[] pkv1Bytes, byte[] masterKey) throws VaultException {
+        if (masterKey == null || masterKey.length != VaultKeyDerivation.KEY_BYTES) {
+            throw new VaultException(VaultException.ErrorCode.INVALID_FORMAT, "Invalid master key length");
+        }
+        Pkv1Header header = inspectHeader(pkv1Bytes);
+        return decryptWithHeaderAndMasterKey(pkv1Bytes, header, masterKey);
+    }
+
+    private static byte[] decryptWithHeaderAndMasterKey(
+            byte[] pkv1Bytes,
+            Pkv1Header header,
+            byte[] masterKey) throws VaultException {
         byte[] headerBytes = Arrays.copyOfRange(pkv1Bytes, 0, Pkv1Header.HEADER_BYTES);
         byte[] headerSalt = header.getSalt();
         byte[] nonce = header.getNonce();
 
-        byte[] masterKey = null;
         byte[] payloadKey = null;
         byte[] decrypted = null;
         try {
-            masterKey = VaultKeyDerivation.deriveMasterKey(masterPassword, header);
             payloadKey = VaultKeyDerivation.derivePayloadKey(masterKey, headerSalt);
 
             Cipher cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION);
@@ -189,9 +261,9 @@ public final class Pkv1Envelope {
         } catch (GeneralSecurityException ex) {
             throw new VaultException(VaultException.ErrorCode.AUTHENTICATION_FAILED, "Vault authentication failed");
         } finally {
-            VaultKeyDerivation.wipe(masterKey);
             VaultKeyDerivation.wipe(payloadKey);
             VaultKeyDerivation.wipe(headerSalt);
+            VaultKeyDerivation.wipe(nonce);
             VaultKeyDerivation.wipe(decrypted);
         }
     }

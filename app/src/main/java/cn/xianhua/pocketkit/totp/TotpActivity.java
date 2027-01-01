@@ -5,15 +5,16 @@ import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipDescription;
 import android.content.ClipboardManager;
+import android.content.Intent;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.PersistableBundle;
-import android.os.SystemClock;
 import android.text.Editable;
 import android.text.InputType;
 import android.view.Gravity;
@@ -28,11 +29,20 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import cn.xianhua.pocketkit.ToolUi;
+import cn.xianhua.pocketkit.TotpQrScannerActivity;
 import cn.xianhua.pocketkit.WindowInsetsHelper;
+import cn.xianhua.pocketkit.media.Cancel;
+import cn.xianhua.pocketkit.vault.TotpConfig;
+import cn.xianhua.pocketkit.vault.TotpQrDecoder;
+import cn.xianhua.pocketkit.vault.VaultAuthenticatorItem;
 import cn.xianhua.pocketkit.vault.VaultDocument;
-import cn.xianhua.pocketkit.vault.VaultEntry;
 import cn.xianhua.pocketkit.vault.VaultException;
+import cn.xianhua.pocketkit.vault.VaultSessionManager;
 import cn.xianhua.pocketkit.vault.VaultStore;
+import cn.xianhua.pocketkit.vault.totp.Base32Codec;
+import cn.xianhua.pocketkit.vault.totp.OtpAuthUriParser;
+import cn.xianhua.pocketkit.vault.totp.TotpAlgorithm;
+import cn.xianhua.pocketkit.vault.totp.TotpSpec;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -61,6 +71,8 @@ import java.util.concurrent.Executors;
 public final class TotpActivity extends Activity {
 
     private static final long TICK_INTERVAL_MS = 1_000L;
+    private static final int REQ_SCAN_TOTP_QR = 4201;
+    private static final int REQ_PICK_TOTP_QR_IMAGE = 4202;
 
     private static final int COLOR_DARK_INK = 0xFFE7EEFC;
     private static final int COLOR_LIGHT_INK = 0xFF172D4D;
@@ -76,10 +88,10 @@ public final class TotpActivity extends Activity {
     private static final int COLOR_LIGHT_OUTLINE = 0xFFD7E0ED;
     private static final int COLOR_DANGER = 0xFFB3261E;
 
-    private final TotpSessionState sessionState = new TotpSessionState();
+    private final List<TotpSessionState.SessionAuthenticatorItem> renderedItems = new ArrayList<>();
     private final ExecutorService workers = Executors.newSingleThreadExecutor();
     private Handler mainHandler;
-    private VaultStore vaultStore;
+    private VaultSessionManager sessionManager;
 
     private boolean dark;
     private int ink;
@@ -107,7 +119,7 @@ public final class TotpActivity extends Activity {
     private final Runnable totpTickRunnable = new Runnable() {
         @Override
         public void run() {
-            if (isDestroyed() || isFinishing() || !sessionState.isUnlocked()) {
+            if (isDestroyed() || isFinishing() || sessionManager == null || !sessionManager.isUnlocked()) {
                 return;
             }
             renderAccountCards();
@@ -117,9 +129,30 @@ public final class TotpActivity extends Activity {
         }
     };
 
-    private final Runnable lockTimeoutRunnable = () -> {
-        if (!isDestroyed() && sessionState.isUnlocked()) {
-            lockVault(false);
+    private final VaultSessionManager.SessionListener vaultListener = new VaultSessionManager.SessionListener() {
+        @Override
+        public void onDocumentUpdated(VaultDocument document) {
+            runOnUiThread(() -> {
+                if (isDestroyed() || isFinishing() || sessionManager == null || !sessionManager.isUnlocked()) {
+                    return;
+                }
+                syncAccountsFromSharedSession();
+                showUnlockedUi();
+            });
+        }
+
+        @Override
+        public void onVaultLocked(VaultSessionManager.LockReason reason) {
+            wipeRenderedAccounts();
+            runOnUiThread(() -> {
+                if (isDestroyed() || isFinishing()) {
+                    return;
+                }
+                sessionGeneration++;
+                stopTicker();
+                wipeRenderedAccounts();
+                clearSensitiveViewsAndLockUi(lockStatusMessageFor(reason));
+            });
         }
     };
 
@@ -139,7 +172,7 @@ public final class TotpActivity extends Activity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
 
         mainHandler = new Handler(Looper.getMainLooper());
-        vaultStore = VaultStore.forContext(this);
+        sessionManager = VaultSessionManager.forContext(this);
 
         dark = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
                 == Configuration.UI_MODE_NIGHT_YES;
@@ -167,15 +200,19 @@ public final class TotpActivity extends Activity {
 
     @Override
     protected void onStart() {
-        super.onStart();
-        if (mainHandler != null) {
-            mainHandler.removeCallbacks(lockTimeoutRunnable);
+        if (sessionManager != null) {
+            sessionManager.addListener(vaultListener);
         }
-        if (sessionState.checkTimeoutOnForeground(SystemClock.elapsedRealtime())) {
+        super.onStart();
+        if (sessionManager.onForegroundActivityStarted(this)) {
+            wipeRenderedAccounts();
             clearSensitiveViewsAndLockUi("后台超时，已自动锁定并清空内存密钥");
-        } else if (sessionState.isUnlocked()) {
-            renderAccountCards();
-            startTicker();
+        } else if (sessionManager.isUnlocked()) {
+            syncAccountsFromSharedSession();
+            showUnlockedUi();
+        } else {
+            wipeRenderedAccounts();
+            showLockedUi(lockStatusText != null ? lockStatusText.getText().toString() : "");
         }
     }
 
@@ -191,15 +228,17 @@ public final class TotpActivity extends Activity {
     protected void onStop() {
         super.onStop();
         stopTicker();
-        if (sessionState.isUnlocked()) {
-            boolean lockedImmediately = sessionState.onBackgrounded(SystemClock.elapsedRealtime());
+        if (sessionManager != null) {
+            sessionManager.removeListener(vaultListener);
+            boolean lockedImmediately = sessionManager.onForegroundActivityStopped(
+                    this, isChangingConfigurations());
             if (lockedImmediately) {
+                wipeRenderedAccounts();
                 clearSensitiveViewsAndLockUi("切入后台，已立即锁定并清空密钥");
-            } else if (mainHandler != null) {
-                mainHandler.removeCallbacks(lockTimeoutRunnable);
-                mainHandler.postDelayed(lockTimeoutRunnable, sessionState.getGracePeriodMs());
+                return;
             }
         }
+        wipeRenderedAccounts();
     }
 
     @Override
@@ -207,9 +246,11 @@ public final class TotpActivity extends Activity {
         sessionGeneration++;
         if (mainHandler != null) {
             mainHandler.removeCallbacks(totpTickRunnable);
-            mainHandler.removeCallbacks(lockTimeoutRunnable);
         }
-        sessionState.lock();
+        if (sessionManager != null) {
+            sessionManager.removeListener(vaultListener);
+        }
+        wipeRenderedAccounts();
         clearPasswordInputs();
         workers.shutdownNow();
         super.onDestroy();
@@ -384,7 +425,7 @@ public final class TotpActivity extends Activity {
     }
 
     private void refreshVaultModeUi() {
-        boolean exists = vaultStore.exists();
+        boolean exists = sessionManager != null && sessionManager.vaultExists();
         confirmPasswordLabel.setVisibility(exists ? View.GONE : View.VISIBLE);
         confirmPasswordInput.setVisibility(exists ? View.GONE : View.VISIBLE);
         unlockButton.setText(exists ? "解锁保险库" : "创建并解锁保险库");
@@ -394,7 +435,7 @@ public final class TotpActivity extends Activity {
         if (busy) {
             return;
         }
-        final boolean creating = !vaultStore.exists();
+        final boolean creating = !sessionManager.vaultExists();
         char[] passwordChars = extractAndClearChars(passwordInput);
         char[] confirmChars = creating ? extractAndClearChars(confirmPasswordInput) : null;
         if (passwordChars.length == 0) {
@@ -423,41 +464,46 @@ public final class TotpActivity extends Activity {
         final long generation = ++sessionGeneration;
 
         workers.execute(() -> {
-            List<TotpAccount> decryptedAccounts = null;
-            VaultDocument document = null;
             String errorMessage = null;
+            boolean alreadyExists = false;
             try {
-                document = unlockOrCreateVault(vaultStore, creating, passwordChars);
-                decryptedAccounts = extractTotpAccounts(document);
+                if (creating) {
+                    sessionManager.createAndUnlock(VaultDocument.createEmpty(), passwordChars);
+                } else {
+                    sessionManager.unlock(passwordChars);
+                }
             } catch (VaultException ex) {
                 if (ex.getErrorCode() == VaultException.ErrorCode.AUTHENTICATION_FAILED) {
                     errorMessage = "主密码错误或保险库已损坏";
+                } else if (ex.getErrorCode() == VaultException.ErrorCode.VAULT_ALREADY_EXISTS) {
+                    alreadyExists = true;
+                    errorMessage = "保险库已存在，请直接输入主密码解锁";
                 } else {
                     errorMessage = "解锁失败：" + ex.getMessage();
                 }
             } catch (Exception ex) {
                 errorMessage = "解锁失败：" + ex.getMessage();
+            } finally {
+                Arrays.fill(passwordChars, '\0');
             }
 
-            final List<TotpAccount> finalAccounts = decryptedAccounts;
-            final VaultDocument finalDocument = document;
             final String finalError = errorMessage;
+            final boolean finalAlreadyExists = alreadyExists;
 
             runOnUiThread(() -> {
                 busy = false;
                 unlockButton.setEnabled(true);
                 if (isDestroyed() || isFinishing() || generation != sessionGeneration) {
-                    Arrays.fill(passwordChars, '\0');
-                    TotpSessionState.wipeAccounts(finalAccounts);
                     return;
                 }
-                if (finalError != null || finalDocument == null) {
-                    Arrays.fill(passwordChars, '\0');
-                    TotpSessionState.wipeAccounts(finalAccounts);
+                if (finalError != null || !sessionManager.isUnlocked()) {
+                    if (finalAlreadyExists) {
+                        refreshVaultModeUi();
+                    }
                     lockStatusText.setText(finalError == null ? "解锁失败" : finalError);
                     return;
                 }
-                sessionState.unlock(passwordChars, finalDocument, finalAccounts);
+                syncAccountsFromSharedSession();
                 showUnlockedUi();
             });
         });
@@ -478,13 +524,11 @@ public final class TotpActivity extends Activity {
         if (document == null) {
             return result;
         }
-        for (VaultEntry entry : document.getActiveEntries()) {
-            if (TotpAccount.isTotpEntry(entry)) {
-                try {
-                    result.add(TotpAccount.fromVaultEntry(entry));
-                } catch (IllegalArgumentException ignored) {
-                    // Skip malformed TOTP entries without blocking valid ones.
-                }
+        for (VaultAuthenticatorItem item : document.listAuthenticatorItems()) {
+            try {
+                result.add(TotpAccount.fromAuthenticatorItem(item));
+            } catch (IllegalArgumentException ignored) {
+                // Skip malformed TOTP entries without blocking valid ones.
             }
         }
         return result;
@@ -504,13 +548,51 @@ public final class TotpActivity extends Activity {
     private void lockVault(boolean showToast) {
         sessionGeneration++;
         stopTicker();
-        if (mainHandler != null) {
-            mainHandler.removeCallbacks(lockTimeoutRunnable);
-        }
-        sessionState.lock();
+        wipeRenderedAccounts();
+        sessionManager.lock(showToast
+                ? VaultSessionManager.LockReason.MANUAL
+                : VaultSessionManager.LockReason.BACKGROUND_TIMEOUT);
         clearSensitiveViewsAndLockUi(showToast ? "已手动锁定并清空内存密钥" : "已自动锁定并清空内存密钥");
         if (showToast) {
             Toast.makeText(this, "已锁定保险库", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private static String lockStatusMessageFor(VaultSessionManager.LockReason reason) {
+        if (reason == VaultSessionManager.LockReason.MANUAL) {
+            return "已手动锁定并清空内存密钥";
+        }
+        if (reason == VaultSessionManager.LockReason.BACKGROUND_IMMEDIATE) {
+            return "切入后台，已立即锁定并清空密钥";
+        }
+        if (reason == VaultSessionManager.LockReason.BACKGROUND_TIMEOUT) {
+            return "后台超时，已自动锁定并清空内存密钥";
+        }
+        return "已自动锁定并清空内存密钥";
+    }
+
+    private void syncAccountsFromSharedSession() {
+        List<TotpSessionState.SessionAuthenticatorItem> fresh = null;
+        try {
+            if (sessionManager != null && sessionManager.isUnlocked()) {
+                fresh = TotpSessionState.extractAuthenticatorItems(sessionManager.getDocument());
+            }
+        } catch (VaultException ignored) {
+            fresh = null;
+        }
+        synchronized (renderedItems) {
+            TotpSessionState.wipeAuthenticatorItems(renderedItems);
+            renderedItems.clear();
+            if (fresh != null) {
+                renderedItems.addAll(fresh);
+            }
+        }
+    }
+
+    private void wipeRenderedAccounts() {
+        synchronized (renderedItems) {
+            TotpSessionState.wipeAuthenticatorItems(renderedItems);
+            renderedItems.clear();
         }
     }
 
@@ -571,11 +653,14 @@ public final class TotpActivity extends Activity {
 
     private void renderAccountCards() {
         accountListContainer.removeAllViews();
-        if (!sessionState.isUnlocked()) {
+        if (sessionManager == null || !sessionManager.isUnlocked()) {
             return;
         }
-        List<TotpAccount> accounts = sessionState.getAccounts();
-        if (accounts.isEmpty()) {
+        List<TotpSessionState.SessionAuthenticatorItem> items;
+        synchronized (renderedItems) {
+            items = new ArrayList<>(renderedItems);
+        }
+        if (items.isEmpty()) {
             TextView empty = new TextView(this);
             empty.setText("暂无动态口令账号，点击右上角「+ 添加」录入 otpauth:// 链接或 Base32 密钥。");
             ToolUi.text(empty, muted, 14);
@@ -586,12 +671,13 @@ public final class TotpActivity extends Activity {
         }
 
         long epochSeconds = System.currentTimeMillis() / 1000L;
-        for (TotpAccount account : accounts) {
-            if (account.isWiped()) {
+        for (TotpSessionState.SessionAuthenticatorItem item : items) {
+            if (item.isWiped()) {
                 continue;
             }
-            String code = account.generateCode(epochSeconds);
-            int remaining = TotpGenerator.remainingSeconds(epochSeconds, account.getPeriodSeconds());
+            String code = item.generateCode(epochSeconds);
+            int remaining = cn.xianhua.pocketkit.vault.totp.TotpGenerator.remainingSeconds(
+                    epochSeconds, item.getPeriodSeconds());
 
             LinearLayout card = new LinearLayout(this);
             card.setOrientation(LinearLayout.VERTICAL);
@@ -604,7 +690,7 @@ public final class TotpActivity extends Activity {
             topRow.setGravity(Gravity.CENTER_VERTICAL);
 
             TextView labelView = new TextView(this);
-            labelView.setText(account.getDisplayLabel());
+            labelView.setText(item.getDisplayLabel());
             ToolUi.text(labelView, ink, 15);
             labelView.setTypeface(null, Typeface.BOLD);
             topRow.addView(labelView, new LinearLayout.LayoutParams(0, -2, 1));
@@ -624,14 +710,14 @@ public final class TotpActivity extends Activity {
             card.addView(codeView);
 
             TextView hintView = new TextView(this);
-            hintView.setText("点击复制 · 长按删除");
+            hintView.setText(item.isStandaloneTotp() ? "点击复制 · 长按删除" : "点击复制 · 长按移除 2FA");
             ToolUi.text(hintView, muted, 12);
             card.addView(hintView);
 
             final String codeToCopy = code;
             card.setOnClickListener(v -> copyTotpCode(codeToCopy));
             card.setOnLongClickListener(v -> {
-                showDeleteAccountDialog(account);
+                showDeleteAccountDialog(item);
                 return true;
             });
 
@@ -694,7 +780,146 @@ public final class TotpActivity extends Activity {
     }
 
     private void showAddAccountDialog() {
-        if (!sessionState.isUnlocked() || busy) {
+        if (sessionManager == null || !sessionManager.isUnlocked() || busy) {
+            return;
+        }
+        String[] methods = new String[] {
+                "扫描二维码（离线相机 · ZXing）",
+                "从相册 / 截图导入二维码图片",
+                "粘贴 otpauth:// 链接或手动输入 Base32 密钥"
+        };
+        AlertDialog chooser = new AlertDialog.Builder(this)
+                .setTitle("添加动态口令")
+                .setItems(methods, (d, which) -> {
+                    if (which == 0) {
+                        launchTotpQrScanner();
+                    } else if (which == 1) {
+                        launchTotpQrImagePicker();
+                    } else {
+                        showManualAddAccountDialog(null);
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .create();
+        showSecureDialog(chooser);
+    }
+
+    private void launchTotpQrScanner() {
+        if (sessionManager == null || !sessionManager.isUnlocked()) {
+            return;
+        }
+        Intent intent = new Intent(this, TotpQrScannerActivity.class);
+        startActivityForResult(intent, REQ_SCAN_TOTP_QR);
+    }
+
+    private void launchTotpQrImagePicker() {
+        if (sessionManager == null || !sessionManager.isUnlocked()) {
+            return;
+        }
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("image/*")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try {
+            startActivityForResult(intent, REQ_PICK_TOTP_QR_IMAGE);
+        } catch (RuntimeException ex) {
+            Toast.makeText(this, "无法打开图片选择器", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_SCAN_TOTP_QR) {
+            if (resultCode == RESULT_OK && data != null) {
+                String issuer = data.getStringExtra(TotpQrScannerActivity.EXTRA_ISSUER);
+                String account = data.getStringExtra(TotpQrScannerActivity.EXTRA_ACCOUNT);
+                String secret = data.getStringExtra(TotpQrScannerActivity.EXTRA_SECRET);
+                String algoName = data.getStringExtra(TotpQrScannerActivity.EXTRA_ALGORITHM);
+                int digits = data.getIntExtra(TotpQrScannerActivity.EXTRA_DIGITS, TotpSpec.DEFAULT_DIGITS);
+                int period = data.getIntExtra(TotpQrScannerActivity.EXTRA_PERIOD, TotpSpec.DEFAULT_PERIOD_SECONDS);
+                try {
+                    TotpAlgorithm alg = algoName == null || algoName.isEmpty()
+                            ? TotpAlgorithm.SHA1
+                            : TotpAlgorithm.fromUriName(algoName);
+                    TotpConfig config = new TotpConfig(
+                            secret,
+                            TotpConfig.Algorithm.fromTotpAlgorithm(alg),
+                            digits,
+                            period);
+                    persistAddedTotp(issuer == null ? "" : issuer, account == null ? "" : account, config);
+                } catch (IllegalArgumentException | VaultException ex) {
+                    Toast.makeText(this, "二维码参数无效：" + ex.getMessage(), Toast.LENGTH_SHORT).show();
+                }
+            } else if (data != null) {
+                String fallback = data.getStringExtra(TotpQrScannerActivity.EXTRA_FALLBACK_ACTION);
+                if (TotpQrScannerActivity.FALLBACK_IMPORT_IMAGE.equals(fallback)) {
+                    launchTotpQrImagePicker();
+                } else if (TotpQrScannerActivity.FALLBACK_PASTE_URI.equals(fallback)
+                        || TotpQrScannerActivity.FALLBACK_MANUAL.equals(fallback)) {
+                    showManualAddAccountDialog(null);
+                }
+            }
+            return;
+        }
+        if (requestCode == REQ_PICK_TOTP_QR_IMAGE && resultCode == RESULT_OK && data != null && data.getData() != null) {
+            decodeTotpQrImageUri(data.getData());
+        }
+    }
+
+    private void decodeTotpQrImageUri(Uri uri) {
+        if (sessionManager == null || !sessionManager.isUnlocked() || busy) {
+            return;
+        }
+        busy = true;
+        final long generation = sessionGeneration;
+        workers.execute(() -> {
+            String decodedText = null;
+            String error = null;
+            try {
+                TotpQrDecoder decoder = new TotpQrDecoder();
+                decodedText = decoder.decodeImageUri(getApplicationContext(), uri, new Cancel());
+                if (decodedText == null || decodedText.trim().isEmpty()) {
+                    error = "未在所选图片中识别到有效的二维码";
+                }
+            } catch (Exception ex) {
+                error = "读取二维码图片失败：" + ex.getMessage();
+            }
+            final String finalText = decodedText;
+            final String finalError = error;
+            runOnUiThread(() -> {
+                busy = false;
+                if (isDestroyed() || isFinishing() || !sessionManager.isUnlocked() || generation != sessionGeneration) {
+                    return;
+                }
+                if (finalError != null) {
+                    Toast.makeText(this, finalError, Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                try {
+                    TotpSpec spec = OtpAuthUriParser.parse(finalText);
+                    byte[] rawSecret = spec.getSecret();
+                    String base32Secret;
+                    try {
+                        base32Secret = Base32Codec.encode(rawSecret, false);
+                    } finally {
+                        Base32Codec.wipe(rawSecret);
+                    }
+                    TotpConfig config = new TotpConfig(
+                            base32Secret,
+                            TotpConfig.Algorithm.fromTotpAlgorithm(spec.getAlgorithm()),
+                            spec.getDigits(),
+                            spec.getPeriodSeconds());
+                    persistAddedTotp(spec.getIssuer(), spec.getAccountName(), config);
+                } catch (IllegalArgumentException | VaultException ex) {
+                    Toast.makeText(this, "二维码不是有效的 otpauth://totp/ 链接：" + ex.getMessage(), Toast.LENGTH_SHORT).show();
+                }
+            });
+        });
+    }
+
+    private void showManualAddAccountDialog(String prefillUri) {
+        if (sessionManager == null || !sessionManager.isUnlocked() || busy) {
             return;
         }
         LinearLayout form = new LinearLayout(this);
@@ -706,6 +931,9 @@ public final class TotpActivity extends Activity {
         EditText uriInput = new EditText(this);
         uriInput.setHint("粘贴 otpauth://totp/...（可选）");
         uriInput.setSingleLine(true);
+        if (prefillUri != null) {
+            uriInput.setText(prefillUri);
+        }
         applyInputHardening(uriInput);
         form.addView(uriInput);
 
@@ -737,35 +965,36 @@ public final class TotpActivity extends Activity {
         dialog.setOnShowListener(d -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
             try {
                 String rawUri = uriInput.getText().toString().trim();
-                VaultEntry entry;
+                String issuer;
+                String accountName;
+                TotpConfig config;
                 if (!rawUri.isEmpty()) {
-                    TotpGenerator.ParsedUri parsed = TotpGenerator.parseOtpAuthUri(rawUri);
-                    entry = TotpAccount.toVaultEntry(
-                            null,
-                            parsed.getIssuer(),
-                            parsed.getAccountName(),
-                            parsed.getBase32Secret(),
-                            parsed.getDigits(),
-                            parsed.getPeriodSeconds(),
-                            parsed.getAlgorithm());
+                    TotpSpec spec = OtpAuthUriParser.parse(rawUri);
+                    byte[] rawSecret = spec.getSecret();
+                    String base32Secret;
+                    try {
+                        base32Secret = Base32Codec.encode(rawSecret, false);
+                    } finally {
+                        Base32Codec.wipe(rawSecret);
+                    }
+                    issuer = spec.getIssuer();
+                    accountName = spec.getAccountName();
+                    config = new TotpConfig(
+                            base32Secret,
+                            TotpConfig.Algorithm.fromTotpAlgorithm(spec.getAlgorithm()),
+                            spec.getDigits(),
+                            spec.getPeriodSeconds());
                 } else {
-                    String issuer = issuerInput.getText().toString().trim();
-                    String accountName = accountInput.getText().toString().trim();
+                    issuer = issuerInput.getText().toString().trim();
+                    accountName = accountInput.getText().toString().trim();
                     String secret = secretInput.getText().toString().trim();
-                    entry = TotpAccount.toVaultEntry(
-                            null,
-                            issuer,
-                            accountName,
-                            secret,
-                            TotpGenerator.DEFAULT_DIGITS,
-                            TotpGenerator.DEFAULT_PERIOD_SECONDS,
-                            TotpGenerator.Algorithm.SHA1);
+                    config = TotpConfig.ofDefault(secret);
                 }
                 uriInput.getText().clear();
                 secretInput.getText().clear();
                 dialog.dismiss();
-                persistAddedEntry(entry);
-            } catch (IllegalArgumentException ex) {
+                persistAddedTotp(issuer, accountName, config);
+            } catch (IllegalArgumentException | VaultException ex) {
                 secretInput.setError(ex.getMessage());
             }
         }));
@@ -776,106 +1005,87 @@ public final class TotpActivity extends Activity {
         showSecureDialog(dialog);
     }
 
-    private void persistAddedEntry(VaultEntry newEntry) {
-        if (!sessionState.isUnlocked() || busy) {
-            return;
-        }
-        char[] passwordCopy = sessionState.copyMasterPassword();
-        VaultDocument baseDoc = sessionState.getVaultDocument();
-        if (passwordCopy == null || baseDoc == null) {
+    private void persistAddedTotp(String issuer, String accountName, TotpConfig config) {
+        if (sessionManager == null || !sessionManager.isUnlocked() || busy) {
             return;
         }
         busy = true;
         final long generation = sessionGeneration;
         workers.execute(() -> {
-            VaultDocument savedDoc = null;
-            List<TotpAccount> updatedAccounts = null;
             String error = null;
             try {
-                savedDoc = vaultStore.save(baseDoc.withAddedEntry(newEntry), passwordCopy);
-                updatedAccounts = extractTotpAccounts(savedDoc);
+                sessionManager.mutate(current -> current.withAddedTotpEntry(issuer, accountName, config));
             } catch (Exception ex) {
                 error = ex.getMessage();
-            } finally {
-                Arrays.fill(passwordCopy, '\0');
             }
-            final VaultDocument finalDoc = savedDoc;
-            final List<TotpAccount> finalAccounts = updatedAccounts;
             final String finalError = error;
             runOnUiThread(() -> {
                 busy = false;
-                if (isDestroyed() || isFinishing() || !sessionState.isUnlocked() || generation != sessionGeneration) {
-                    TotpSessionState.wipeAccounts(finalAccounts);
+                if (isDestroyed() || isFinishing() || !sessionManager.isUnlocked() || generation != sessionGeneration) {
                     return;
                 }
-                if (finalError != null || finalDoc == null) {
-                    TotpSessionState.wipeAccounts(finalAccounts);
+                if (finalError != null) {
                     Toast.makeText(this, "保存失败：" + finalError, Toast.LENGTH_SHORT).show();
                     return;
                 }
-                sessionState.replaceAccounts(finalDoc, finalAccounts);
+                syncAccountsFromSharedSession();
                 renderAccountCards();
                 Toast.makeText(this, "已加密保存到保险库", Toast.LENGTH_SHORT).show();
             });
         });
     }
 
-    private void showDeleteAccountDialog(TotpAccount target) {
-        if (!sessionState.isUnlocked() || busy) {
+    private void showDeleteAccountDialog(TotpSessionState.SessionAuthenticatorItem target) {
+        if (sessionManager == null || !sessionManager.isUnlocked() || busy) {
             return;
         }
+        boolean standalone = target.isStandaloneTotp();
+        String title = standalone ? "删除动态口令" : "移除动态口令";
+        String message = standalone
+                ? "确定删除「" + target.getDisplayLabel() + "」吗？删除后无法恢复。"
+                : "确定移除「" + target.getDisplayLabel() + "」的动态口令吗？原密码条目将被保留。";
+        String confirmLabel = standalone ? "删除" : "移除";
         AlertDialog dialog = new AlertDialog.Builder(this)
-                .setTitle("删除动态口令")
-                .setMessage("确定删除「" + target.getDisplayLabel() + "」吗？删除后无法恢复。")
-                .setPositiveButton("删除", (d, which) -> persistDeletedEntry(target.getId()))
+                .setTitle(title)
+                .setMessage(message)
+                .setPositiveButton(confirmLabel, (d, which) -> persistRemovedTotp(target.getEntryId(), standalone))
                 .setNegativeButton("取消", null)
                 .create();
         showSecureDialog(dialog);
     }
 
-    private void persistDeletedEntry(String entryId) {
-        if (!sessionState.isUnlocked() || busy) {
-            return;
-        }
-        char[] passwordCopy = sessionState.copyMasterPassword();
-        VaultDocument baseDoc = sessionState.getVaultDocument();
-        if (passwordCopy == null || baseDoc == null) {
+    private void persistRemovedTotp(String entryId, boolean standalone) {
+        if (sessionManager == null || !sessionManager.isUnlocked() || busy) {
             return;
         }
         busy = true;
         final long generation = sessionGeneration;
         workers.execute(() -> {
-            VaultDocument savedDoc = null;
-            List<TotpAccount> updatedAccounts = null;
             String error = null;
             try {
-                VaultDocument updatedDoc = markEntryDeleted(baseDoc, entryId, System.currentTimeMillis());
-                savedDoc = vaultStore.save(updatedDoc, passwordCopy);
-                updatedAccounts = extractTotpAccounts(savedDoc);
+                sessionManager.mutate(current -> removeTotpEntry(current, entryId, System.currentTimeMillis()));
             } catch (Exception ex) {
                 error = ex.getMessage();
-            } finally {
-                Arrays.fill(passwordCopy, '\0');
             }
-            final VaultDocument finalDoc = savedDoc;
-            final List<TotpAccount> finalAccounts = updatedAccounts;
             final String finalError = error;
             runOnUiThread(() -> {
                 busy = false;
-                if (isDestroyed() || isFinishing() || !sessionState.isUnlocked() || generation != sessionGeneration) {
-                    TotpSessionState.wipeAccounts(finalAccounts);
+                if (isDestroyed() || isFinishing() || !sessionManager.isUnlocked() || generation != sessionGeneration) {
                     return;
                 }
-                if (finalError != null || finalDoc == null) {
-                    TotpSessionState.wipeAccounts(finalAccounts);
+                if (finalError != null) {
                     Toast.makeText(this, "删除失败：" + finalError, Toast.LENGTH_SHORT).show();
                     return;
                 }
-                sessionState.replaceAccounts(finalDoc, finalAccounts);
+                syncAccountsFromSharedSession();
                 renderAccountCards();
-                Toast.makeText(this, "已删除", Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, standalone ? "已删除" : "已移除动态口令", Toast.LENGTH_SHORT).show();
             });
         });
+    }
+
+    static VaultDocument removeTotpEntry(VaultDocument baseDoc, String entryId, long updatedAtEpochMs) {
+        return baseDoc.withRemovedTotp(entryId, updatedAtEpochMs);
     }
 
     static VaultDocument markEntryDeleted(VaultDocument baseDoc, String entryId, long deletedAtEpochMs) {
@@ -885,13 +1095,13 @@ public final class TotpActivity extends Activity {
     private void showLockTimeoutDialog() {
         String[] labels = {"切出立即锁定", "15 秒后锁定", "30 秒后锁定（默认）", "60 秒后锁定"};
         long[] values = {
-                TotpSessionState.GRACE_IMMEDIATE_MS,
-                TotpSessionState.GRACE_15_SECONDS_MS,
-                TotpSessionState.GRACE_30_SECONDS_MS,
-                TotpSessionState.GRACE_60_SECONDS_MS
+                VaultSessionManager.GRACE_IMMEDIATE_MS,
+                VaultSessionManager.GRACE_15_SECONDS_MS,
+                VaultSessionManager.GRACE_30_SECONDS_MS,
+                VaultSessionManager.GRACE_60_SECONDS_MS
         };
         int checked = 2;
-        long current = sessionState.getGracePeriodMs();
+        long current = sessionManager.getGracePeriodMs();
         for (int i = 0; i < values.length; i++) {
             if (values[i] == current) {
                 checked = i;
@@ -901,7 +1111,7 @@ public final class TotpActivity extends Activity {
         AlertDialog dialog = new AlertDialog.Builder(this)
                 .setTitle("后台自动锁定时间")
                 .setSingleChoiceItems(labels, checked, (d, which) -> {
-                    sessionState.setGracePeriodMs(values[which]);
+                    sessionManager.setGracePeriodMs(values[which]);
                     d.dismiss();
                     Toast.makeText(this, "已设置：" + labels[which], Toast.LENGTH_SHORT).show();
                 })

@@ -93,7 +93,16 @@ public final class VaultWebDavSyncClient implements Closeable {
         this.rootUrl = resolved;
         this.rootPath = WebDavClient.pathOfUrl(resolved);
         this.cleartextHttp = isHttp;
-        this.http = WebDavClient.createHttpClient(session, password);
+        OkHttpClient baseHttp = WebDavClient.createHttpClient(session, password);
+        if (!isHttp) {
+            this.http = baseHttp.newBuilder()
+                    .followSslRedirects(false)
+                    .addInterceptor(HttpsOnlyInterceptor.INSTANCE)
+                    .addNetworkInterceptor(HttpsOnlyInterceptor.INSTANCE)
+                    .build();
+        } else {
+            this.http = baseHttp;
+        }
     }
 
     /** Returns true if this client is connected over cleartext HTTP (explicitly opted-in). */

@@ -17,6 +17,7 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 import cn.xianhua.pocketkit.BuildConfig;
+import cn.xianhua.pocketkit.ToolCatalog;
 import cn.xianhua.pocketkit.ToolUi;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.LinkedBlockingQueue;
@@ -78,7 +79,8 @@ public final class UpdateSheet {
                 openToolPacks.run();
             }), gapTop(8));
         }
-        if (openLabs != null) {
+        boolean showLabs = openLabs != null && !ToolCatalog.ARCHIVED.isEmpty();
+        if (showLabs) {
             body.addView(caption("实验室 / 归档工具", ink, 15, true), gapTop(18));
             body.addView(caption("低频离线小工具已收纳到此处以保持主目录清爽，可随时按需打开或在搜索中启用。", muted, 13, false), gapTop(4));
             body.addView(action("打开实验室 / 归档工具", surface, accent, v -> {
@@ -122,7 +124,7 @@ public final class UpdateSheet {
         ScrollView scroll = new ScrollView(activity);
         scroll.addView(body);
         dialogRef[0] = new AlertDialog.Builder(activity)
-                .setTitle("设置、实验室与更新")
+                .setTitle(showLabs ? "设置、实验室与更新" : "关于与更新")
                 .setView(scroll)
                 .setPositiveButton("关闭", null)
                 .show();

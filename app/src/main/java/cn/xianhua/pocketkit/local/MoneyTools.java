@@ -1,6 +1,5 @@
 package cn.xianhua.pocketkit.local;
 
-import android.app.AlertDialog;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -32,11 +31,11 @@ public final class MoneyTools implements LocalTool {
                 + "金额全部用 BigDecimal 且保留两位小数，不用 double 算钱。"
                 + "不做汇率换算（那是 052 的范围）。");
         m.put("B05", "数据只存在本机（SharedPreferences），不上传、不联网、不需要账号。"
-                + "支持记账增删改查、报销状态与收据备注、按周期记录付款。"
-                + "周期付款只做「还有几天到期」的记录与计算：不会在后台提醒、"
-                + "不会自动扣款、不发起任何网络请求。"
+                + "支持记账增删改查、分类/账户筛选、分类占比图表、月度预算、报销状态、周期付款，"
+                + "以及多人 AA 分账（均摊/份数/百分比/指定金额、多笔群组债务简化、最少转账与结清记录）。"
+                + "周期付款只做「还有几天到期」的记录与计算：不会在后台提醒、不会自动扣款、不发起任何网络请求。"
                 + "CSV 导出做了公式注入防护（以 = + - @ 开头的内容会被加上单引号）。"
-                + "删除必须先确认，且会先提示影响。");
+                + "删除与清空必须先确认。");
         return m;
     }
 
@@ -184,138 +183,13 @@ public final class MoneyTools implements LocalTool {
         return et;
     }
 
-    // ---------- B05 记账 ----------
+    // ---------- B05 记账与 AA 分账 ----------
 
     private void installLedger(LocalToolsActivity host) {
-        LocalStore store = new LocalStore(host);
-        host.uiNote("数据只存在本机，不上传、不联网、不需要账号。"
-                + "周期付款只记录并计算到期日：不会后台提醒、不会自动扣款。");
-
-        // 记一笔
-        EditText date = host.uiField("日期（留空用今天）", LedgerBook.todayIso());
-        EditText amount = host.uiField("金额（正数=支出，负数=收入）", "19.90");
-        EditText category = host.uiField("分类", "餐饮");
-        EditText note = host.uiField("备注", "午饭");
-        EditText receipt = host.uiField("收据编号/文件名（可留空）", "");
-
-        host.uiButton("记一笔", () -> {
-            try {
-                String d = date.getText().toString().trim();
-                if (d.isEmpty()) {
-                    d = LedgerBook.todayIso();
-                }
-                LocalDate parsed = cn.xianhua.pocketkit.core.DateDiff.parse(d, "日期");
-                BigDecimal amt = MoneyTool.parse(amount.getText().toString(), "金额");
-                if (amt.signum() == 0) {
-                    throw new ToolException("金额为 0 的记录没有意义。请填写实际金额。");
-                }
-                LedgerBook.Entry e = new LedgerBook.Entry(
-                        LocalStore.newId(),
-                        parsed.toString(), amt,
-                        category.getText().toString().trim(),
-                        note.getText().toString().trim(), false,
-                        receipt.getText().toString().trim(), false);
-                store.add(e);
-                amount.setText("");
-                note.setText("");
-                receipt.setText("");
-                host.uiShow("已记录。" + summaryText(store));
-            } catch (ToolException ex) {
-                host.uiFail(ex);
-            }
-        });
-
-        host.uiButton("查看全部与统计", () -> host.uiShow(summaryText(store)));
-
-        // 报销
-        EditText target = host.uiField("要操作的记录编号（见统计列表）", "");
-        host.uiButton("标记为已报销", () -> {
-            try {
-                String id = target.getText().toString().trim();
-                LedgerBook.Entry e = find(store, id);
-                if (e.reimbursed) {
-                    host.uiShow("这条记录已经是已报销状态。");
-                    return;
-                }
-                store.update(new LedgerBook.Entry(e.id, e.date, e.amount, e.category,
-                        e.note, true, e.receipt, e.recurring));
-                host.uiShow("已标记为已报销。\n" + summaryText(store));
-            } catch (ToolException ex) {
-                host.uiFail(ex);
-            }
-        });
-
-        host.uiButton("导出 CSV（公式注入已防护）", () -> {
-            try {
-                String csv = store.exportCsv();
-                host.uiShow(csv.length() > 4000
-                        ? csv.substring(0, 4000) + "\n…（共 " + csv.length() + " 字符，完整内容请用「保存备份」）"
-                        : csv);
-            } catch (ToolException ex) {
-                host.uiFail(ex);
-            }
-        });
-
-        host.uiButton("删除一条记录", () -> {
-            String id = target.getText().toString().trim();
-            try {
-                LedgerBook.Entry e = find(store, id);
-                new AlertDialog.Builder(host)
-                        .setTitle("确认删除")
-                        .setMessage("将删除：\n" + e.date + "  " + MoneyTool.display(e.amount)
-                                + "  " + e.category + "  " + e.note
-                                + "\n\n删除后无法恢复。要继续吗？")
-                        .setPositiveButton("删除", (d, w) -> {
-                            try {
-                                store.delete(id, true);
-                                host.uiShow("已删除。\n" + summaryText(store));
-                            } catch (ToolException ex) {
-                                host.uiFail(ex);
-                            }
-                        })
-                        .setNegativeButton("取消", null)
-                        .show();
-            } catch (ToolException ex) {
-                host.uiFail(ex);
-            }
-        });
-
-        // 周期付款
-        host.uiNote("周期付款：只记录与计算到期日，不做后台提醒、不自动扣款。");
-        EditText rName = host.uiField("周期项目名", "房租");
-        EditText rAmount = host.uiField("每次金额", "2000");
-        EditText rStart = host.uiField("首次到期日", LedgerBook.todayIso());
-        android.widget.Spinner rCycle = host.uiSelect("周期",
-                "每月", "每季", "每年", "每周", "每天");
-        android.widget.Spinner rCat = host.uiSelect("分类", "住房", "订阅", "保险", "教育", "其他");
-
-        host.uiButton("添加周期付款", () -> {
-            try {
-                String n = rName.getText().toString().trim();
-                if (n.isEmpty()) {
-                    throw new ToolException("请填写周期项目名。");
-                }
-                BigDecimal amt = MoneyTool.parse(rAmount.getText().toString(), "金额");
-                if (amt.signum() <= 0) {
-                    throw new ToolException("周期金额必须大于 0。");
-                }
-                LocalDate start = cn.xianhua.pocketkit.core.DateDiff.parse(
-                        rStart.getText().toString(), "首次到期日");
-                LedgerBook.Cycle cycle = cycleOf(rCycle.getSelectedItemPosition());
-                store.addRecurring(new LedgerBook.Recurring(
-                        LocalStore.newId(), n, amt,
-                        start.toString(), cycle, String.valueOf(rCat.getSelectedItem()),
-                        true));
-                host.uiShow("已添加。\n" + recurringText(store));
-            } catch (ToolException ex) {
-                host.uiFail(ex);
-            }
-        });
-
-        host.uiButton("查看到期情况", () -> host.uiShow(recurringText(store)));
+        LedgerWorkbenchUi.install(host);
     }
 
-    private static LedgerBook.Cycle cycleOf(int index) {
+    static LedgerBook.Cycle cycleOf(int index) {
         switch (index) {
             case 0: return LedgerBook.Cycle.MONTHLY;
             case 1: return LedgerBook.Cycle.QUARTERLY;
@@ -325,20 +199,7 @@ public final class MoneyTools implements LocalTool {
         }
     }
 
-    private static LedgerBook.Entry find(LocalStore store, String id) throws ToolException {
-        if (id.isEmpty()) {
-            throw new ToolException("请先在上面填写要操作的记录编号。"
-                    + "编号可以在「查看全部与统计」里看到。");
-        }
-        for (LedgerBook.Entry e : store.entries()) {
-            if (e.id.equals(id)) {
-                return e;
-            }
-        }
-        throw new ToolException("没有找到编号为 " + id + " 的记录。");
-    }
-
-    private static String summaryText(LocalStore store) {
+    static String summaryText(LocalStore store) {
         List<LedgerBook.Entry> entries = store.entries();
         LedgerBook.Summary s = LedgerBook.summarize(entries);
         StringBuilder sb = new StringBuilder();
@@ -385,7 +246,7 @@ public final class MoneyTools implements LocalTool {
         }
     }
 
-    private static String recurringText(LocalStore store) {
+    static String recurringText(LocalStore store) {
         List<LedgerBook.Recurring> plans = store.recurring();
         if (plans.isEmpty()) {
             return "还没有周期付款计划。\n"
