@@ -37,6 +37,7 @@ public final class ToolDescriptions {
         COPY.put("D02", "编码转换、JWT/JSON/正则/哈希、进制/Base64/摩斯");
         COPY.put("D03", "加密随机口令与信息熵评估、UUID v7 生成、分享链接去追踪净化");
         COPY.put("D05", "OpenAI 兼容 API 连通性延迟测试、参数预设与多轮流式对话");
+        COPY.put("D06", "Argon2id + AES-256-GCM 零知识离线密码与安全笔记保险库，支持生物识别解锁、文档暂存提取、加密备份与密文同步");
         COPY.put("104", "查询词语的近义词和反义词");
         COPY.put("105", "查询地区邮政编码");
         COPY.put("106", "查询历史上的当天事件");

@@ -5,9 +5,11 @@ import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipDescription;
 import android.content.ClipboardManager;
+import android.content.Intent;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -27,8 +29,11 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import cn.xianhua.pocketkit.ToolUi;
+import cn.xianhua.pocketkit.TotpQrScannerActivity;
 import cn.xianhua.pocketkit.WindowInsetsHelper;
+import cn.xianhua.pocketkit.media.Cancel;
 import cn.xianhua.pocketkit.vault.TotpConfig;
+import cn.xianhua.pocketkit.vault.TotpQrDecoder;
 import cn.xianhua.pocketkit.vault.VaultAuthenticatorItem;
 import cn.xianhua.pocketkit.vault.VaultDocument;
 import cn.xianhua.pocketkit.vault.VaultException;
@@ -36,6 +41,7 @@ import cn.xianhua.pocketkit.vault.VaultSessionManager;
 import cn.xianhua.pocketkit.vault.VaultStore;
 import cn.xianhua.pocketkit.vault.totp.Base32Codec;
 import cn.xianhua.pocketkit.vault.totp.OtpAuthUriParser;
+import cn.xianhua.pocketkit.vault.totp.TotpAlgorithm;
 import cn.xianhua.pocketkit.vault.totp.TotpSpec;
 
 import java.util.ArrayList;
@@ -65,6 +71,8 @@ import java.util.concurrent.Executors;
 public final class TotpActivity extends Activity {
 
     private static final long TICK_INTERVAL_MS = 1_000L;
+    private static final int REQ_SCAN_TOTP_QR = 4201;
+    private static final int REQ_PICK_TOTP_QR_IMAGE = 4202;
 
     private static final int COLOR_DARK_INK = 0xFFE7EEFC;
     private static final int COLOR_LIGHT_INK = 0xFF172D4D;
@@ -775,6 +783,145 @@ public final class TotpActivity extends Activity {
         if (sessionManager == null || !sessionManager.isUnlocked() || busy) {
             return;
         }
+        String[] methods = new String[] {
+                "扫描二维码（离线相机 · ZXing）",
+                "从相册 / 截图导入二维码图片",
+                "粘贴 otpauth:// 链接或手动输入 Base32 密钥"
+        };
+        AlertDialog chooser = new AlertDialog.Builder(this)
+                .setTitle("添加动态口令")
+                .setItems(methods, (d, which) -> {
+                    if (which == 0) {
+                        launchTotpQrScanner();
+                    } else if (which == 1) {
+                        launchTotpQrImagePicker();
+                    } else {
+                        showManualAddAccountDialog(null);
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .create();
+        showSecureDialog(chooser);
+    }
+
+    private void launchTotpQrScanner() {
+        if (sessionManager == null || !sessionManager.isUnlocked()) {
+            return;
+        }
+        Intent intent = new Intent(this, TotpQrScannerActivity.class);
+        startActivityForResult(intent, REQ_SCAN_TOTP_QR);
+    }
+
+    private void launchTotpQrImagePicker() {
+        if (sessionManager == null || !sessionManager.isUnlocked()) {
+            return;
+        }
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("image/*")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try {
+            startActivityForResult(intent, REQ_PICK_TOTP_QR_IMAGE);
+        } catch (RuntimeException ex) {
+            Toast.makeText(this, "无法打开图片选择器", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_SCAN_TOTP_QR) {
+            if (resultCode == RESULT_OK && data != null) {
+                String issuer = data.getStringExtra(TotpQrScannerActivity.EXTRA_ISSUER);
+                String account = data.getStringExtra(TotpQrScannerActivity.EXTRA_ACCOUNT);
+                String secret = data.getStringExtra(TotpQrScannerActivity.EXTRA_SECRET);
+                String algoName = data.getStringExtra(TotpQrScannerActivity.EXTRA_ALGORITHM);
+                int digits = data.getIntExtra(TotpQrScannerActivity.EXTRA_DIGITS, TotpSpec.DEFAULT_DIGITS);
+                int period = data.getIntExtra(TotpQrScannerActivity.EXTRA_PERIOD, TotpSpec.DEFAULT_PERIOD_SECONDS);
+                try {
+                    TotpAlgorithm alg = algoName == null || algoName.isEmpty()
+                            ? TotpAlgorithm.SHA1
+                            : TotpAlgorithm.fromUriName(algoName);
+                    TotpConfig config = new TotpConfig(
+                            secret,
+                            TotpConfig.Algorithm.fromTotpAlgorithm(alg),
+                            digits,
+                            period);
+                    persistAddedTotp(issuer == null ? "" : issuer, account == null ? "" : account, config);
+                } catch (IllegalArgumentException | VaultException ex) {
+                    Toast.makeText(this, "二维码参数无效：" + ex.getMessage(), Toast.LENGTH_SHORT).show();
+                }
+            } else if (data != null) {
+                String fallback = data.getStringExtra(TotpQrScannerActivity.EXTRA_FALLBACK_ACTION);
+                if (TotpQrScannerActivity.FALLBACK_IMPORT_IMAGE.equals(fallback)) {
+                    launchTotpQrImagePicker();
+                } else if (TotpQrScannerActivity.FALLBACK_PASTE_URI.equals(fallback)
+                        || TotpQrScannerActivity.FALLBACK_MANUAL.equals(fallback)) {
+                    showManualAddAccountDialog(null);
+                }
+            }
+            return;
+        }
+        if (requestCode == REQ_PICK_TOTP_QR_IMAGE && resultCode == RESULT_OK && data != null && data.getData() != null) {
+            decodeTotpQrImageUri(data.getData());
+        }
+    }
+
+    private void decodeTotpQrImageUri(Uri uri) {
+        if (sessionManager == null || !sessionManager.isUnlocked() || busy) {
+            return;
+        }
+        busy = true;
+        final long generation = sessionGeneration;
+        workers.execute(() -> {
+            String decodedText = null;
+            String error = null;
+            try {
+                TotpQrDecoder decoder = new TotpQrDecoder();
+                decodedText = decoder.decodeImageUri(getApplicationContext(), uri, new Cancel());
+                if (decodedText == null || decodedText.trim().isEmpty()) {
+                    error = "未在所选图片中识别到有效的二维码";
+                }
+            } catch (Exception ex) {
+                error = "读取二维码图片失败：" + ex.getMessage();
+            }
+            final String finalText = decodedText;
+            final String finalError = error;
+            runOnUiThread(() -> {
+                busy = false;
+                if (isDestroyed() || isFinishing() || !sessionManager.isUnlocked() || generation != sessionGeneration) {
+                    return;
+                }
+                if (finalError != null) {
+                    Toast.makeText(this, finalError, Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                try {
+                    TotpSpec spec = OtpAuthUriParser.parse(finalText);
+                    byte[] rawSecret = spec.getSecret();
+                    String base32Secret;
+                    try {
+                        base32Secret = Base32Codec.encode(rawSecret, false);
+                    } finally {
+                        Base32Codec.wipe(rawSecret);
+                    }
+                    TotpConfig config = new TotpConfig(
+                            base32Secret,
+                            TotpConfig.Algorithm.fromTotpAlgorithm(spec.getAlgorithm()),
+                            spec.getDigits(),
+                            spec.getPeriodSeconds());
+                    persistAddedTotp(spec.getIssuer(), spec.getAccountName(), config);
+                } catch (IllegalArgumentException | VaultException ex) {
+                    Toast.makeText(this, "二维码不是有效的 otpauth://totp/ 链接：" + ex.getMessage(), Toast.LENGTH_SHORT).show();
+                }
+            });
+        });
+    }
+
+    private void showManualAddAccountDialog(String prefillUri) {
+        if (sessionManager == null || !sessionManager.isUnlocked() || busy) {
+            return;
+        }
         LinearLayout form = new LinearLayout(this);
         form.setOrientation(LinearLayout.VERTICAL);
         form.setPadding(dp(20), dp(8), dp(20), dp(8));
@@ -784,6 +931,9 @@ public final class TotpActivity extends Activity {
         EditText uriInput = new EditText(this);
         uriInput.setHint("粘贴 otpauth://totp/...（可选）");
         uriInput.setSingleLine(true);
+        if (prefillUri != null) {
+            uriInput.setText(prefillUri);
+        }
         applyInputHardening(uriInput);
         form.addView(uriInput);
 

@@ -116,14 +116,14 @@ public final class ToolCatalogTest {
             require(found.contains(archivedId), "archived id absent from selected-tools.json: " + archivedId);
             require(!ToolCatalog.isAlias(archivedId), "archived id must not collide with alias: " + archivedId);
         }
-        require(found.size() == 124, "catalog did not load expected 124 tools, got " + found.size());
+        require(found.size() == 125, "catalog did not load expected 125 tools, got " + found.size());
         require(aliases == 55, "expected 3 legacy aliases + 52 consolidated tools = 55 aliases, got " + aliases);
         require(archived == 0, "expected 0 archived tools in unified catalog, got " + archived);
         require(hidden == aliases && hidden == 55,
                 "expected only 55 aliases hidden in unified catalog, got " + hidden);
-        require(found.size() - hidden == 69, "expected 69 visible tools in unified catalog, got " + (found.size() - hidden));
-        require(searchCanonicalFalse.size() == 69 && searchCanonicalTrue.size() == 69,
-                "expected 69 unique searchable tools regardless of Labs toggle");
+        require(found.size() - hidden == 70, "expected 70 visible tools in unified catalog, got " + (found.size() - hidden));
+        require(searchCanonicalFalse.size() == 70 && searchCanonicalTrue.size() == 70,
+                "expected 70 unique searchable tools regardless of Labs toggle");
         require(ToolCatalog.canonicalId("072").equals("067"), "ruler tool 072 belongs to sensor workbench 067");
         require(ToolCatalog.visibleInSearch("010", false) && ToolCatalog.visibleInSearch("010", true),
                 "restored visible tool 010 must be searchable");
@@ -138,8 +138,10 @@ public final class ToolCatalogTest {
             require(!"D03".equals(tab.id), "D02 workbench must not include D03 tab");
         }
         require(ToolCatalog.tabsFor("D02").size() == 4, "D02 workbench must retain its 4 tabs (D02, 036, 039, 043)");
-        require(ToolCatalog.visible("A04") && ToolCatalog.visible("D03") && ToolCatalog.visible("N02"),
-                "all 3 安全与隐私 tools (A04, D03, N02) must be visible");
+        require(ToolCatalog.visible("A04") && ToolCatalog.visible("D03") && ToolCatalog.visible("D06") && ToolCatalog.visible("N02"),
+                "all 4 安全与隐私 tools (A04, D03, D06, N02) must be visible");
+        require(found.contains("D06") && ToolCatalog.category("D06", "").equals("安全与隐私"), "offline password vault entry");
+        require(ToolCatalog.keywords("D06").contains("vault") && ToolCatalog.keywords("D06").contains("pkv1"), "offline password vault searchable");
         require(found.contains("D05") && ToolCatalog.category("D05", "").equals("开发与文本"), "AI chat and API tester entry");
         require(ToolCatalog.keywords("D05").contains("openai") && ToolCatalog.keywords("D05").contains("sse"), "AI chat and API tester searchable");
         String[][] legacyWorkbenchNames = {
@@ -221,6 +223,7 @@ public final class ToolCatalogTest {
         String manifest = new String(Files.readAllBytes(root.resolve("app/src/main/AndroidManifest.xml")), java.nio.charset.StandardCharsets.UTF_8);
         require(manifest.contains("android:name=\".PatchEditorActivity\""), "picture text repair activity registered");
         require(manifest.contains("android:name=\".ScreenTestActivity\""), "screen test activity registered");
+        require(manifest.contains("android:name=\".VaultActivity\""), "vault activity registered");
         require(ToolCatalog.keywords("V01").contains("文字转语音") && ToolCatalog.keywords("V01").contains("视频提取音频"), "merged AV search aliases");
         String main = new String(Files.readAllBytes(root.resolve("app/src/main/java/cn/xianhua/pocketkit/MainActivity.java")), java.nio.charset.StandardCharsets.UTF_8);
         require(main.contains("ToolCatalog.canonicalId(id)") && main.contains("putStringSet(\"pinned\""), "pin migration/persistence");

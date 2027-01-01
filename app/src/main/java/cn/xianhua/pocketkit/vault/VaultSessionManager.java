@@ -244,10 +244,14 @@ public final class VaultSessionManager {
         List<SessionListener> listenersToNotify = null;
         synchronized (this) {
             if (activeSession != null && !activeSession.isLocked()) {
-                if (!activeSession.matchesPassword(masterPassword)) {
-                    throw new VaultException(
-                            VaultException.ErrorCode.AUTHENTICATION_FAILED,
-                            "Master password verification failed");
+                if (activeSession.hasMasterPassword()) {
+                    if (!activeSession.matchesPassword(masterPassword)) {
+                        throw new VaultException(
+                                VaultException.ErrorCode.AUTHENTICATION_FAILED,
+                                "Master password verification failed");
+                    }
+                } else {
+                    activeSession.attachMasterPassword(masterPassword);
                 }
                 cancelPendingTimeoutLocked();
                 backgroundedAtElapsedMs = -1L;
@@ -263,6 +267,45 @@ public final class VaultSessionManager {
         }
         notifyDocumentUpdated(listenersToNotify, doc);
         return session;
+    }
+
+    /**
+     * Unlocks the local vault using a biometrically unwrapped 32-byte master key and establishes
+     * the single authoritative {@link VaultSession}.
+     */
+    public VaultSession unlockWithMasterKey(byte[] masterKey) throws VaultException {
+        VaultSession session;
+        VaultDocument doc;
+        List<SessionListener> listenersToNotify;
+        synchronized (this) {
+            if (activeSession != null && !activeSession.isLocked()) {
+                cancelPendingTimeoutLocked();
+                backgroundedAtElapsedMs = -1L;
+                return activeSession;
+            }
+            session = VaultSession.unlockWithMasterKey(store, masterKey);
+            attachInternalListeners(session);
+            activeSession = session;
+            cancelPendingTimeoutLocked();
+            backgroundedAtElapsedMs = -1L;
+            doc = session.getDocument();
+            listenersToNotify = new ArrayList<>(listeners);
+        }
+        notifyDocumentUpdated(listenersToNotify, doc);
+        return session;
+    }
+
+    public boolean hasMasterPassword() {
+        VaultSession session = getActiveSession();
+        return session != null && session.hasMasterPassword();
+    }
+
+    public byte[] copyMasterKey() throws VaultException {
+        return requireUnlockedSession().copyMasterKey();
+    }
+
+    public void attachMasterPassword(char[] masterPassword) throws VaultException {
+        requireUnlockedSession().attachMasterPassword(masterPassword);
     }
 
     /**
@@ -282,6 +325,23 @@ public final class VaultSessionManager {
 
     public VaultDocument deleteEntry(String entryId, long deletedAtEpochMs) throws VaultException {
         return requireUnlockedSession().deleteEntry(entryId, deletedAtEpochMs);
+    }
+
+    public VaultDocument stageSecureNote(
+            String title,
+            String category,
+            String decodedText,
+            String sourceFormat) throws VaultException {
+        return requireUnlockedSession().stageSecureNote(title, category, decodedText, sourceFormat);
+    }
+
+    public VaultDocument confirmExtractCredential(
+            String sourceNoteId,
+            Set<Integer> selectedLineIndices,
+            VaultEntry confirmedCredential,
+            SecureNoteLineEditor.PostExtractAction postAction) throws VaultException {
+        return requireUnlockedSession().confirmExtractCredential(
+                sourceNoteId, selectedLineIndices, confirmedCredential, postAction);
     }
 
     public VaultSyncEngine.SyncResult sync(VaultSyncTransport transport) throws VaultException {
@@ -314,6 +374,10 @@ public final class VaultSessionManager {
 
     public VaultDocument changeMasterPassword(char[] newPassword) throws VaultException {
         return requireUnlockedSession().changeMasterPassword(newPassword);
+    }
+
+    public VaultDocument changeMasterPassword(char[] currentPassword, char[] newPassword) throws VaultException {
+        return requireUnlockedSession().changeMasterPassword(currentPassword, newPassword);
     }
 
     /**

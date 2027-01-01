@@ -107,6 +107,18 @@ public final class VaultDocument {
         return withEntries(next);
     }
 
+    public VaultEntry findEntryById(String entryId) {
+        if (entryId == null || entryId.isEmpty()) {
+            return null;
+        }
+        for (VaultEntry entry : entries) {
+            if (entryId.equals(entry.getId())) {
+                return entry;
+            }
+        }
+        return null;
+    }
+
     public VaultDocument withUpsertedEntry(VaultEntry entry) {
         Objects.requireNonNull(entry, "entry");
         List<VaultEntry> next = new ArrayList<>(entries.size() + 1);
@@ -121,6 +133,24 @@ public final class VaultDocument {
         }
         if (!replaced) {
             next.add(entry);
+        }
+        return withEntries(next);
+    }
+
+    public VaultDocument withUpdatedEntry(VaultEntry updated) {
+        Objects.requireNonNull(updated, "updated");
+        return withUpsertedEntry(updated);
+    }
+
+    public VaultDocument withRemovedEntry(String entryId) {
+        if (entryId == null || entryId.isEmpty()) {
+            return this;
+        }
+        List<VaultEntry> next = new ArrayList<>(entries.size());
+        for (VaultEntry existing : entries) {
+            if (!entryId.equals(existing.getId())) {
+                next.add(existing);
+            }
         }
         return withEntries(next);
     }

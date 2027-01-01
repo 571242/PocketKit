@@ -77,6 +77,9 @@ public final class GitHubVaultSyncTransport implements VaultSyncTransport {
                 .connectTimeout(20, TimeUnit.SECONDS)
                 .readTimeout(30, TimeUnit.SECONDS)
                 .writeTimeout(30, TimeUnit.SECONDS)
+                .followSslRedirects(false)
+                .addInterceptor(HttpsOnlyInterceptor.INSTANCE)
+                .addNetworkInterceptor(HttpsOnlyInterceptor.INSTANCE)
                 .build();
     }
 
