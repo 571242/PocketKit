@@ -82,7 +82,7 @@ public final class LauncherPolishTest {
     }
 
     @Test
-    public void all55MergedSubToolsAreDirectlySearchable() throws Exception {
+    public void allMergedSubToolsAreDirectlySearchable() throws Exception {
         Path root = TestPaths.repoRoot();
         JSONArray array = new JSONArray(TestPaths.readUtf8(root.resolve("app/src/main/assets/selected-tools.json")));
         int aliasCount = 0;
@@ -98,7 +98,7 @@ public final class LauncherPolishTest {
             assertTrue("Sub-tool searchText must match its own ID: " + entry.id,
                     entry.searchText.contains(entry.id.toLowerCase(Locale.ROOT)));
         }
-        assertEquals("Expected 55 merged sub-tools directly searchable", 55, aliasCount);
+        assertEquals("Expected 56 merged sub-tools directly searchable", 56, aliasCount);
     }
 
     @Test

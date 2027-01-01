@@ -22,7 +22,7 @@ public final class AvWorkbenchTest {
 
     @Test
     public void verifyActivityHostJvmContracts() {
-        for (String id : new String[]{"048", "V01", "V02", "080", "A08", "V03"}) {
+        for (String id : new String[]{"048", "V01", "V02", "080", "A08", "V03", "V04"}) {
             require(AvWorkbenchActivity.supports(id), "Expected AvWorkbenchActivity.supports(" + id + ") == true");
             String lim = AvWorkbenchActivity.limitation(id);
             require(lim != null && !lim.trim().isEmpty(), "Expected non-empty limitation for " + id);
@@ -63,9 +63,29 @@ public final class AvWorkbenchTest {
         String overlay = readUtf8(root.resolve("app/src/main/java/cn/xianhua/pocketkit/VoiceOverlayActivity.java"));
         require(!overlay.contains("AvWorkbenchActivity"),
                 "VoiceOverlayActivity must not be converted into a redirect stub");
-        String catalog = readUtf8(root.resolve("app/src/main/assets/selected-tools.json"));
-        require(!catalog.contains("AvWorkbenchActivity"),
-                "selected-tools.json must not re-route existing tools without explicit owner approval");
+        org.json.JSONArray catalogArray = new org.json.JSONArray(
+                readUtf8(root.resolve("app/src/main/assets/selected-tools.json")));
+        boolean sawV04 = false;
+        for (int i = 0; i < catalogArray.length(); i++) {
+            org.json.JSONObject entry = catalogArray.getJSONObject(i);
+            String id = entry.getString("id");
+            String module = entry.getString("module");
+            if ("048".equals(id) || "V01".equals(id) || "V02".equals(id)) {
+                require("AiVoiceToolsActivity".equals(module),
+                        "Existing voice tool " + id + " must remain on AiVoiceToolsActivity without owner approval, got " + module);
+            } else if ("V03".equals(id)) {
+                require("VoiceOverlayActivity".equals(module),
+                        "Existing V03 must remain on VoiceOverlayActivity, got " + module);
+            } else if ("080".equals(id) || "A08".equals(id)) {
+                require("MediaToolsActivity".equals(module),
+                        "Existing " + id + " must remain on MediaToolsActivity, got " + module);
+            } else if ("V04".equals(id)) {
+                require("AvWorkbenchActivity".equals(module),
+                        "V04 additive entry must route to AvWorkbenchActivity, got " + module);
+                sawV04 = true;
+            }
+        }
+        require(sawV04, "Expected additive V04 entry wiring AvWorkbenchActivity in selected-tools.json");
         require(Files.isRegularFile(root.resolve("tools/voice-selftest/run.sh")),
                 "voice-selftest runner must remain intact");
     }

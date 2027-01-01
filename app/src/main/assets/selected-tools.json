@@ -913,5 +913,23 @@
     "enhancements": [
       "零知识 PKV1 加密存储（Argon2id + AES-256-GCM）、账号密码与安全笔记分类检索、生物识别解锁、文档暂存与逐行凭据提取、内置高强度密码生成、加密备份导入导出与 WebDAV/GitHub 密文同步"
     ]
+  },
+  {
+    "id": "D07",
+    "name": "TOTP 动态口令验证器",
+    "category": "安全与隐私",
+    "module": "totp.TotpActivity",
+    "enhancements": [
+      "离线 PKV1 加密存储、RFC 6238 TOTP 动态口令生成、相机/图片离线扫码导入 otpauth://、防截屏 FLAG_SECURE 与 30 秒剪贴板自动清除"
+    ]
+  },
+  {
+    "id": "V04",
+    "name": "影音时间轴工作台",
+    "category": "影音工作台",
+    "module": "AvWorkbenchActivity",
+    "enhancements": [
+      "离线音视频时间轴预览、无损裁剪压缩、音轨提取静音替换、流式录音与本地 DSP 变声、格式转换与批量导出"
+    ]
   }
 ]
