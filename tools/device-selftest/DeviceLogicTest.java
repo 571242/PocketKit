@@ -1,5 +1,4 @@
 import cn.xianhua.pocketkit.device.FileRules;
-import cn.xianhua.pocketkit.device.QqChatTool;
 import cn.xianhua.pocketkit.device.WifiAddress;
 
 import java.net.InetAddress;
@@ -22,8 +21,6 @@ public final class DeviceLogicTest {
         bigFileRules();
         emptyDirRules();
         privateAddressRules();
-        qqUinRules();
-        uinDescribe();
 
         System.out.println();
         System.out.println("通过 " + passed + " 项，失败 " + failed + " 项");
@@ -85,34 +82,6 @@ public final class DeviceLogicTest {
         check("223.5.5.5 公网被拒绝", !WifiAddress.isPrivate(InetAddress.getByName("223.5.5.5")));
         check("IPv6 被拒绝（FTP 不绑 IPv6）", !WifiAddress.isPrivate(InetAddress.getByName("::1")));
         check("0.0.0.0 不被接受", !WifiAddress.isPrivate(InetAddress.getByName("0.0.0.0")));
-    }
-
-    /** QQ 号必须是纯数字且长度合理，否则不能拼进 URI。 */
-    private static void qqUinRules() {
-        check("正常 QQ 号", QqChatTool.isValidUin("10001"));
-        check("10 位 QQ 号", QqChatTool.isValidUin("1234567890"));
-        check("最短 5 位", QqChatTool.isValidUin("12345"));
-        check("最长 12 位", QqChatTool.isValidUin("123456789012"));
-        check("拒绝 4 位", !QqChatTool.isValidUin("1234"));
-        check("拒绝 13 位", !QqChatTool.isValidUin("1234567890123"));
-        check("拒绝空", !QqChatTool.isValidUin(""));
-        check("拒绝 null", !QqChatTool.isValidUin(null));
-        check("拒绝字母", !QqChatTool.isValidUin("12345a"));
-        check("拒绝中文", !QqChatTool.isValidUin("一二三四五"));
-        // 关键：不允许把参数/路径拼进 URI。
-        check("拒绝注入 &", !QqChatTool.isValidUin("10001&x=1"));
-        check("拒绝注入 ?", !QqChatTool.isValidUin("10001?chat_type=group"));
-        // 粘贴时常见的首尾空格会被去掉，这是有意的：去空格后仍只含数字，拼接依旧安全。
-        check("带首尾空格会被 trim 后接受", QqChatTool.isValidUin("10001 "));
-        check("带前导空格会被 trim 后接受", QqChatTool.isValidUin(" 10001"));
-        check("拒绝带减号", !QqChatTool.isValidUin("100-01"));
-        check("拒绝小数点", !QqChatTool.isValidUin("100.01"));
-    }
-
-    private static void uinDescribe() {
-        check("描述单聊", QqChatTool.describe("10001", false).contains("单聊"));
-        check("描述群聊", QqChatTool.describe("10001", true).contains("群聊"));
-        check("空号码也有可读描述", QqChatTool.describe("", false).contains("未填"));
     }
 
     private static void check(String name, boolean condition) {

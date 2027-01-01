@@ -546,23 +546,9 @@
     "enhancements": []
   },
   {
-    "id": "095",
-    "name": "每日60s看世界",
-    "category": "日常效率",
-    "module": "DeviceToolsActivity",
-    "enhancements": []
-  },
-  {
     "id": "096",
     "name": "对联生成",
     "category": "开发与文本",
-    "module": "DeviceToolsActivity",
-    "enhancements": []
-  },
-  {
-    "id": "097",
-    "name": "快递查询",
-    "category": "日常效率",
     "module": "DeviceToolsActivity",
     "enhancements": []
   },
@@ -576,20 +562,6 @@
   {
     "id": "105",
     "name": "邮编查询",
-    "category": "日常效率",
-    "module": "DeviceToolsActivity",
-    "enhancements": []
-  },
-  {
-    "id": "106",
-    "name": "历史上的今天",
-    "category": "日常效率",
-    "module": "DeviceToolsActivity",
-    "enhancements": []
-  },
-  {
-    "id": "111",
-    "name": "QQ强制会话",
     "category": "日常效率",
     "module": "DeviceToolsActivity",
     "enhancements": []

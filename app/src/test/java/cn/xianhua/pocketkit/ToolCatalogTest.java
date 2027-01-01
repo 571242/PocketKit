@@ -57,16 +57,18 @@ public final class ToolCatalogTest {
                         "cross-category alias detected: " + id + " (" + activeCategory + ") -> "
                                 + canonical + " (" + ToolCatalog.category(canonical, "") + ")");
             }
-            if (ToolCatalog.archived(id)) archived++;
+            boolean isArchived = ToolCatalog.archived(id);
+            if (isArchived) archived++;
 
             boolean inSearchDefault = ToolCatalog.visibleInSearch(id, false);
             boolean inSearchLabs = ToolCatalog.visibleInSearch(id, true);
             require(inSearchDefault == ToolCatalog.visible(id),
                     "visibleInSearch(false) must match visible() for " + id);
-            require(inSearchLabs == ToolCatalog.visible(id),
-                    "visibleInSearch(true) must match visible() for " + id);
+            require(inSearchLabs == !ToolCatalog.isAlias(id),
+                    "visibleInSearch(true) must include active and archived non-alias tools for " + id);
             if (inSearchDefault) {
                 require(!ToolCatalog.isAlias(id), "alias must not appear in default search: " + id);
+                require(!isArchived, "archived tool must not appear in default search: " + id);
                 require(searchCanonicalFalse.add(canonical), "duplicate canonical entry in default search: " + id + " -> " + canonical);
             }
             if (inSearchLabs) {
@@ -79,12 +81,26 @@ public final class ToolCatalogTest {
             require(entry.rawName.equals(rawName), "entry.rawName must preserve selected-tools.json name for " + id);
             if (!ToolCatalog.visible(id)) {
                 hidden++;
-                require(ToolCatalog.isAlias(id), "every non-alias tool must be visible in unified catalog: " + id);
-                require(!canonical.equals(id), "hidden alias must redirect to canonical id: " + id);
-                require(!ToolCatalog.keywords(canonical).trim().isEmpty(),
-                        "canonical target missing keywords for hidden alias " + id + " -> " + canonical);
+                require(ToolCatalog.isAlias(id) || isArchived, "hidden tool must be an alias or archived in Labs: " + id);
+                if (ToolCatalog.isAlias(id)) {
+                    require(!isArchived, "archived tool must not also be an alias: " + id);
+                    require(!canonical.equals(id), "hidden alias must redirect to canonical id: " + id);
+                    require(!ToolCatalog.keywords(canonical).trim().isEmpty(),
+                            "canonical target missing keywords for hidden alias " + id + " -> " + canonical);
+                } else {
+                    require(ToolDescriptions.has(id), "missing description in ToolDescriptions.COPY for archived tool: " + id);
+                    String desc = ToolDescriptions.get(entry).trim();
+                    require(!desc.isEmpty(), "empty description for archived tool: " + id);
+                    require(!desc.equals(entry.name) && !desc.equals(rawName),
+                            "description duplicates title for archived tool: " + id + " (" + desc + ")");
+                    require(!ToolCatalog.keywords(id).trim().isEmpty(),
+                            "missing search keywords in ToolCatalog.keywords() for archived tool: " + id);
+                    require(entry.searchText.contains(rawName.toLowerCase(Locale.ROOT)),
+                            "searchText must preserve raw selected-tools.json name for archived tool " + id + ": " + rawName);
+                }
             } else {
                 require(!ToolCatalog.isAlias(id), "visible tool must not be an alias: " + id);
+                require(!isArchived, "visible tool must not be archived: " + id);
                 require(ToolDescriptions.has(id), "missing description in ToolDescriptions.COPY for visible tool: " + id);
                 String desc = ToolDescriptions.get(entry).trim();
                 require(!desc.isEmpty(), "empty description for visible tool: " + id);
@@ -99,31 +115,73 @@ public final class ToolCatalogTest {
         for (ToolRegistry.Entry entry : entries) {
             String canonical = ToolCatalog.canonicalId(entry.id);
             require(found.contains(canonical), "canonical target absent from selected-tools.json: " + entry.id + " -> " + canonical);
-            require(ToolCatalog.visible(canonical), "canonical target must be visible: " + entry.id + " -> " + canonical);
+            if (ToolCatalog.isAlias(entry.id)) {
+                require(ToolCatalog.visible(canonical), "alias canonical target must be visible: " + entry.id + " -> " + canonical);
+            }
+            require(ToolCatalog.visibleInSearch(canonical, true), "canonical target must remain reachable: " + entry.id + " -> " + canonical);
         }
         for (String describedId : ToolDescriptions.definedIds()) {
             require(found.contains(describedId), "orphaned id in ToolDescriptions.COPY absent from selected-tools.json: " + describedId);
         }
-        for (String removedId : Arrays.asList("009", "093", "098", "099", "110", "112")) {
+        for (String removedId : Arrays.asList("009", "093", "095", "097", "098", "099", "106", "110", "111", "112")) {
+            require(!found.contains(removedId), "retired/removed tool id must not remain in selected-tools.json: " + removedId);
             require(!ToolDescriptions.has(removedId), "removed tool id must not remain in ToolDescriptions.COPY: " + removedId);
+            require(!ToolCatalog.archived(removedId), "removed tool id must not appear in ToolCatalog.ARCHIVED: " + removedId);
         }
-        for (String restoredId : Arrays.asList("010", "022", "072", "095", "097", "106", "111", "113")) {
-            require(found.contains(restoredId), "restored tool missing from selected-tools.json: " + restoredId);
-            require(ToolDescriptions.has(restoredId), "restored tool missing description in ToolDescriptions.COPY: " + restoredId);
+        for (String retiredTierA : Arrays.asList("095", "097", "106", "111")) {
+            require(!DeviceToolsActivity.supports(retiredTierA), "retired Tier A tool must not be supported in DeviceToolsActivity: " + retiredTierA);
         }
-        require(ToolCatalog.ARCHIVED.isEmpty(), "ToolCatalog.ARCHIVED must remain empty without explicit owner approval, got " + ToolCatalog.ARCHIVED);
+        require(!Files.exists(root.resolve("app/src/main/java/cn/xianhua/pocketkit/device/DailyNews.java")),
+                "retired 095 DailyNews.java must be removed");
+        require(!Files.exists(root.resolve("app/src/main/java/cn/xianhua/pocketkit/device/QqChatTool.java")),
+                "retired 111 QqChatTool.java must be removed");
+
+        // Dedicated protection assertions for owner-kept tools 072, 010, 022, 113.
+        for (String protectedId : Arrays.asList("072", "010", "022", "113")) {
+            require(found.contains(protectedId), "protected tool missing from selected-tools.json: " + protectedId);
+            require(ToolDescriptions.has(protectedId), "protected tool missing description in ToolDescriptions.COPY: " + protectedId);
+            require(!ToolCatalog.archived(protectedId), "protected tool must never be archived into Labs: " + protectedId);
+        }
+        for (String standaloneProtected : Arrays.asList("010", "022", "113")) {
+            require(ToolCatalog.visible(standaloneProtected), "protected tool must stay visible in main grid: " + standaloneProtected);
+            require(ToolCatalog.visibleInSearch(standaloneProtected, false) && ToolCatalog.visibleInSearch(standaloneProtected, true),
+                    "protected tool must stay searchable: " + standaloneProtected);
+        }
+        require(DeviceToolsActivity.supports("072"), "protected ruler tool 072 must remain supported");
+        require(DeviceToolsActivity.supports("113"), "protected anime search tool 113 must remain supported");
+        require(Files.isRegularFile(root.resolve("app/src/main/java/cn/xianhua/pocketkit/device/RulerTool.java")),
+                "protected RulerTool.java must exist");
+        require(Files.isRegularFile(root.resolve("app/src/main/java/cn/xianhua/pocketkit/media/ImageLinkTool.java")),
+                "protected ImageLinkTool.java must exist");
+        require(Files.isRegularFile(root.resolve("app/src/main/java/cn/xianhua/pocketkit/media/Uploader.java")),
+                "protected Uploader.java must exist");
+        require(Files.isRegularFile(root.resolve("app/src/main/java/cn/xianhua/pocketkit/media/ImageSearchTool.java")),
+                "protected ImageSearchTool.java must exist");
+        require(Files.isRegularFile(root.resolve("app/src/main/java/cn/xianhua/pocketkit/device/AnimeSearchTool.java")),
+                "protected AnimeSearchTool.java must exist");
+
+        // Tier B reversible Labs demotion checks.
+        Set<String> expectedArchived = new HashSet<>(Arrays.asList(
+                "096", "054", "056", "060", "061", "027", "024", "042",
+                "044", "046", "059", "035", "014", "033", "026", "105"));
+        require(ToolCatalog.ARCHIVED.equals(expectedArchived),
+                "ToolCatalog.ARCHIVED must match approved Tier B list, got " + ToolCatalog.ARCHIVED);
         for (String archivedId : ToolCatalog.ARCHIVED) {
             require(found.contains(archivedId), "archived id absent from selected-tools.json: " + archivedId);
             require(!ToolCatalog.isAlias(archivedId), "archived id must not collide with alias: " + archivedId);
+            require(!ToolCatalog.visible(archivedId), "archived id must be hidden from main grid: " + archivedId);
+            require(!ToolCatalog.visibleInSearch(archivedId, false), "archived id must be hidden in default search: " + archivedId);
+            require(ToolCatalog.visibleInSearch(archivedId, true), "archived id must appear in Labs-enabled search: " + archivedId);
         }
-        require(found.size() == 125, "catalog did not load expected 125 tools, got " + found.size());
+        require(found.size() == 121, "catalog did not load expected 121 tools, got " + found.size());
         require(aliases == 55, "expected 3 legacy aliases + 52 consolidated tools = 55 aliases, got " + aliases);
-        require(archived == 0, "expected 0 archived tools in unified catalog, got " + archived);
-        require(hidden == aliases && hidden == 55,
-                "expected only 55 aliases hidden in unified catalog, got " + hidden);
-        require(found.size() - hidden == 70, "expected 70 visible tools in unified catalog, got " + (found.size() - hidden));
-        require(searchCanonicalFalse.size() == 70 && searchCanonicalTrue.size() == 70,
-                "expected 70 unique searchable tools regardless of Labs toggle");
+        require(archived == 16, "expected 16 Tier B archived tools in Labs, got " + archived);
+        require(hidden == aliases + archived && hidden == 71,
+                "expected 55 aliases + 16 archived = 71 hidden in main grid, got " + hidden);
+        require(found.size() - hidden == 50, "expected 50 visible tools in main grid, got " + (found.size() - hidden));
+        require(searchCanonicalFalse.size() == 50 && searchCanonicalTrue.size() == 66,
+                "expected 50 default searchable and 66 Labs-enabled searchable tools, got "
+                        + searchCanonicalFalse.size() + " / " + searchCanonicalTrue.size());
         require(ToolCatalog.canonicalId("072").equals("067"), "ruler tool 072 belongs to sensor workbench 067");
         require(ToolCatalog.visibleInSearch("010", false) && ToolCatalog.visibleInSearch("010", true),
                 "restored visible tool 010 must be searchable");

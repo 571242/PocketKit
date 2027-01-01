@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -11,10 +12,12 @@ import java.util.Set;
 /** 按用途组织的导航分组、合并工作台映射、显示名与搜索同义词词典（独立于具体实现 Activity）。 */
 public final class ToolCatalog {
     /**
-     * 实验室 / 归档工具编号集合（默认为空，保留公开常量签名以兼容调用方）。
+     * 实验室 / 归档工具编号集合（非破坏性隐藏：移出主目录，保留代码与目录项，可在 LabsSheet 与可选搜索中访问）。
      * 未经所有者明确书面审批（Plan -> Independent review -> Owner review -> Implement），禁止向此集合添加任何工具。
      */
-    public static final Set<String> ARCHIVED = Collections.emptySet();
+    public static final Set<String> ARCHIVED = Collections.unmodifiableSet(new LinkedHashSet<>(Arrays.asList(
+            "096", "054", "056", "060", "061", "027", "024", "042",
+            "044", "046", "059", "035", "014", "033", "026", "105")));
 
     /** 合并工作台内的子功能标签定义（纯 Java，无 Android 依赖，供宿主机测试与运行时共用）。 */
     public static final class TabSpec {
@@ -49,7 +52,7 @@ public final class ToolCatalog {
         group("安全与隐私", "A04 D03 D06 N02");
         group("开发与文本", "035 036 038 039 040 042 043 044 046 094 096 104 D02 D05");
         group("设备与系统", "067 068 069 070 072 073 077 L01 L02 D01 D04 U01 071 C01 C02");
-        group("日常效率", "037 050 051 052 053 059 060 063 066 B02 057 062 064 065 087 054 056 061 095 097 105 106 111 113 B05");
+        group("日常效率", "037 050 051 052 053 059 060 063 066 B02 057 062 064 065 087 054 056 061 105 113 B05");
 
         // 既有合并别名（沿用同一单页工作台）
         alias("048", "V01", "V01", "文字转语音");
@@ -292,10 +295,13 @@ public final class ToolCatalog {
 
     public static boolean archived(String id) { return id != null && ARCHIVED.contains(id); }
 
-    public static boolean visible(String id) { return id != null && canonicalId(id).equals(id); }
+    public static boolean visible(String id) {
+        return id != null && canonicalId(id).equals(id) && !archived(id);
+    }
 
     public static boolean visibleInSearch(String id, boolean includeLabs) {
-        return id != null && canonicalId(id).equals(id);
+        if (id == null || !canonicalId(id).equals(id)) return false;
+        return includeLabs || !archived(id);
     }
 
     /** 返回工具所属合并工作台的全部子标签；若该工具未参与多标签合并则返回空列表。 */
@@ -351,7 +357,6 @@ public final class ToolCatalog {
             case "064": return "时间与专注";
             case "L01": return "模拟定位与足迹";
             case "N01": return "局域网互传";
-            case "111": return "QQ 会话跳转";
             case "P01": return "网络代理与测速";
             case "N04": return "网络诊断工具箱";
             case "N05": return "脚本浏览器";
@@ -484,13 +489,9 @@ public final class ToolCatalog {
             case "088": return "短链 短网址 还原 重定向 追踪 redirect tinyurl";
             case "089": return "HTML 源码 抓包 查看网页 source curl";
             case "094": return "字典 汉字 拼音 释义";
-            case "095": return "新闻 RSS 60秒 资讯";
             case "096": return "春联 横批 对子 诗词 过年 couplet duilian";
-            case "097": return "快递 物流 运单 查询";
             case "104": return "近义词 反义词 同义词 词语 词典 synonym antonym jinyici";
             case "105": return "邮编 邮政编码 区号";
-            case "106": return "历史上的今天 维基百科 历史 事件 百科 往年今日 history today lishi";
-            case "111": return "QQ 临时会话 聊天 跳转 好友 qq chat session huihua";
             case "113": return "搜番 二次元 识图 anime";
             case "A01": return "PDF 合并 拆分 旋转 删页";
             case "A02": return "图片转PDF PDF转图片";

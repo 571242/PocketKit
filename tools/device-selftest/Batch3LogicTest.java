@@ -1,4 +1,3 @@
-import cn.xianhua.pocketkit.device.DailyNews;
 import cn.xianhua.pocketkit.device.LexiconTool;
 import cn.xianhua.pocketkit.device.Pingze;
 import cn.xianhua.pocketkit.device.RssReader;
@@ -24,7 +23,6 @@ public final class Batch3LogicTest {
         duilianRules();
         lexicon();
         sourceAssessment();
-        newsSources();
 
         System.out.println();
         System.out.println("通过 " + passed + " 项，失败 " + failed + " 项");
@@ -169,27 +167,6 @@ public final class Batch3LogicTest {
         check("未知来源要求先核实", unknown.contains("未核实"), unknown);
         check("null 来源不可用", LexiconTool.assessSource(null).startsWith("来源未标明"),
                 LexiconTool.assessSource(null));
-    }
-
-    private static void newsSources() {
-        check("新闻来源数量", DailyNews.sourceCount() >= 3, String.valueOf(DailyNews.sourceCount()));
-        for (String label : new String[]{"人民网·时政", "新华网·时政", "中新网·即时"}) {
-            String desc = DailyNews.describeSource(label);
-            check(label + " 使用 HTTPS（明文会被系统拦截）", desc.contains("https://"), desc);
-        }
-        String summaryRss = "<?xml version=\"1.0\"?><rss><channel><title>每日 60s 读懂世界</title>"
-                + "<item><title>📅 2026-10-13 星期二</title><link>https://60s-static.viki.moe?date=2026-10-13</link>"
-                + "<pubDate>Tue, 13 Oct 2026 00:00:00 +0800</pubDate>"
-                + "<description><![CDATA[<p>1. 今日要点甲</p><p>2. 今日要点乙</p>]]></description></item>"
-                + "</channel></rss>";
-        RssReader.Feed summaryFeed = RssReader.parse(summaryRss);
-        String rendered = DailyNews.renderDailySummary("https://60s.viki.moe/v2/60s/rss", summaryFeed);
-        check("每日60s摘要保留日期", rendered.contains("2026-10-13"), rendered);
-        check("每日60s摘要保留发布时间", rendered.contains("2026-10-13 00:00"), rendered);
-        check("每日60s摘要保留要点", rendered.contains("今日要点甲") && rendered.contains("今日要点乙"), rendered);
-        check("每日60s摘要标注来源", rendered.contains("https://60s-static.viki.moe?date=2026-10-13"), rendered);
-        RssReader.Feed emptySummary = RssReader.parse("<rss><channel><title>x</title><item><title>2026-10-13</title><link>fixture</link></item></channel></rss>");
-        check("每日60s摘要空正文不伪造", DailyNews.renderDailySummary("fixture", emptySummary).contains("来源条目没有摘要"), "");
     }
 
     private static void expectThrow(String name, Runnable action) {
