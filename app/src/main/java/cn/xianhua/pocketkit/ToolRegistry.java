@@ -29,7 +29,7 @@ public final class ToolRegistry {
             rawName = json.getString("name");
             name = ToolCatalog.name(id, rawName);
             category = ToolCatalog.category(id, json.getString("category"));
-            module = "048".equals(id) ? "AiVoiceToolsActivity" : json.getString("module");
+            module = json.getString("module");
             optionalPack = false;
             packDescription = "";
             JSONArray extras = json.optJSONArray("enhancements");

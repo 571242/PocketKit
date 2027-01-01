@@ -216,6 +216,27 @@ public final class ToolCatalogTest {
         require(ToolCatalog.category("N02", "").equals("安全与隐私"), "private browser in security category");
         require(found.contains("D01") && ToolCatalog.category("D01", "").equals("设备与系统"), "camera rangefinder entry");
         require(found.contains("D04") && ToolCatalog.category("D04", "").equals("设备与系统"), "screen and input test entry");
+
+        // Behavioral routing checks for 048, V01, and V02 (migrated from standalone VoiceSelfTest).
+        require(!Files.exists(root.resolve("app/src/main/java/cn/xianhua/pocketkit/voice/ai")), "AI voice package removed");
+        require(!Files.exists(root.resolve("app/src/main/assets/voice-ai")), "AI voice assets removed");
+        require(!json.contains("OpenVoice"), "catalog names no AI engine");
+        require(AiVoiceToolsActivity.class.getSuperclass() == VoiceToolsActivity.class, "legacy voice route aliases VoiceToolsActivity");
+        Set<String> voiceRouted = new HashSet<>();
+        for (int i = 0; i < array.length(); i++) {
+            ToolRegistry.Entry entry = new ToolRegistry.Entry(array.getJSONObject(i));
+            if ("048".equals(entry.id) || "V01".equals(entry.id) || "V02".equals(entry.id)) {
+                require("AiVoiceToolsActivity".equals(entry.module),
+                        "expected " + entry.id + " to route to AiVoiceToolsActivity, got " + entry.module);
+                require(entry.activityClass() == AiVoiceToolsActivity.class,
+                        "expected " + entry.id + " activityClass to be AiVoiceToolsActivity");
+                require(AiVoiceToolsActivity.supports(entry.id), "AiVoiceToolsActivity must support " + entry.id);
+                require(!VoiceToolsActivity.limitation(entry.id).isEmpty(), "VoiceToolsActivity must describe " + entry.id);
+                voiceRouted.add(entry.id);
+            }
+        }
+        require(voiceRouted.size() == 3, "expected 048, V01, and V02 in catalog, found " + voiceRouted);
+        require(!LocalToolsActivity.supports("048"), "dead 048 TTS code must be removed from LocalToolsActivity");
         require(ToolCatalog.keywords("D04").contains("坏点") && ToolCatalog.keywords("D04").contains("gamepad"), "screen and input test searchable");
         require(found.contains("I02") && ToolCatalog.category("I02", "").equals("图片处理"), "picture text repair entry");
         require(ToolCatalog.keywords("I02").contains("去字"), "picture text repair searchable");
