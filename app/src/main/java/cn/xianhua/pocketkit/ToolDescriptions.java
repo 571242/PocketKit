@@ -140,9 +140,6 @@ public final class ToolDescriptions {
     private ToolDescriptions() {}
     public static String get(ToolRegistry.Entry entry) {
         if (entry == null) return "";
-        if (entry.optionalPack && entry.packDescription != null && !entry.packDescription.isEmpty()) {
-            return entry.packDescription;
-        }
         String value = COPY.get(entry.id);
         return value == null ? entry.name : value;
     }
