@@ -11,6 +11,8 @@ import android.graphics.Color;
 import android.os.Build;
 import android.os.Bundle;
 import android.text.TextUtils;
+import android.text.method.LinkMovementMethod;
+import android.text.util.Linkify;
 import android.view.View;
 import android.view.WindowInsets;
 import android.widget.*;
@@ -136,6 +138,10 @@ public abstract class BaseToolActivity extends Activity {
         output = new TextView(this);
         ToolUi.text(output, ink, 16);
         output.setTextIsSelectable(true);
+        output.setAutoLinkMask(Linkify.WEB_URLS);
+        output.setLinksClickable(true);
+        output.setLinkTextColor(accent);
+        output.setMovementMethod(LinkMovementMethod.getInstance());
         output.setPadding(dp(14), dp(14), dp(14), dp(14));
         output.setBackground(ToolUi.fill(surface, dp(14), outline, dp(1)));
         setContentView(root);
@@ -232,6 +238,8 @@ public abstract class BaseToolActivity extends Activity {
             body.addView(output, lp);
         }
         output.setText(safe);
+        Linkify.addLinks(output, Linkify.WEB_URLS);
+        output.setMovementMethod(LinkMovementMethod.getInstance());
         boolean actionable = isActionableOutput(safe);
         if (copyOutputBtn != null) {
             copyOutputBtn.setVisibility(actionable ? View.VISIBLE : View.GONE);

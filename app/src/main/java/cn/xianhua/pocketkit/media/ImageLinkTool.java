@@ -1,15 +1,27 @@
 package cn.xianhua.pocketkit.media;
 
 import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
 import android.net.Uri;
+import android.view.View;
+import android.widget.Button;
 import android.widget.EditText;
 import android.widget.Spinner;
+import android.widget.Toast;
 
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
+import java.net.SocketTimeoutException;
+import java.net.UnknownHostException;
+import java.security.cert.CertificateException;
 import java.util.ArrayList;
 import java.util.List;
+
+import javax.net.ssl.SSLException;
 
 /**
  * 010 图片转链接：把图片上传到公开图床，得到可分享的 URL。
@@ -35,6 +47,13 @@ import java.util.List;
 public final class ImageLinkTool implements Tool {
 
     private final Host host;
+    private Button copyLinkBtn;
+    private Button copyMarkdownBtn;
+    private Button saveTxtBtn;
+    private String lastUploadedLink;
+    private String lastUploadedName;
+    private String lastUploadedSummary;
+    private EditText outNameField;
 
     public ImageLinkTool(Host host) {
         this.host = host;
@@ -66,6 +85,7 @@ public final class ImageLinkTool implements Tool {
         final Spinner secrecy = host.select("链接形式（仅 0x0.st 支持）",
                 "短链接（易猜，推荐分享）", "长链接（难猜，更私密）");
         final EditText outName = host.field("保存的链接文本文件名（可留空）", "例如 link.txt");
+        outNameField = outName;
 
         host.button("上传并获取链接", () -> {
             Uri uri = source[0];
@@ -102,15 +122,65 @@ public final class ImageLinkTool implements Tool {
 
             AlertDialog dialog = Uploader.consentDialog(host.activity(),
                     "确认上传到 " + serviceName + "？", description, consequence,
-                    () -> doUpload(uri, useCatbox, expiresHours, wantSecret, outName.getText().toString()));
+                    () -> doUpload(uri, useCatbox, expiresHours, wantSecret));
             dialog.show();
         });
+
+        copyLinkBtn = host.button("复制链接", () -> {
+            String link = lastUploadedLink;
+            if (link == null || link.isEmpty()) {
+                host.show("未完成：还没有可复制的链接。");
+                return;
+            }
+            copyToClipboard("图片链接", link, "已复制链接到剪贴板");
+        });
+        copyLinkBtn.setVisibility(View.GONE);
+
+        copyMarkdownBtn = host.button("复制 Markdown", () -> {
+            String link = lastUploadedLink;
+            if (link == null || link.isEmpty()) {
+                host.show("未完成：还没有可复制的链接。");
+                return;
+            }
+            copyToClipboard("Markdown 图片链接", formatMarkdown(lastUploadedName, link), "已复制 Markdown 到剪贴板");
+        });
+        copyMarkdownBtn.setVisibility(View.GONE);
+
+        saveTxtBtn = host.button("另存为 TXT", () -> {
+            String link = lastUploadedLink;
+            if (link == null || link.isEmpty()) {
+                host.show("未完成：还没有可保存的链接。");
+                return;
+            }
+            String rawName = outNameField == null ? "" : outNameField.getText().toString();
+            String suggested = rawName.trim().isEmpty() ? "link.txt" : rawName.trim();
+            String finalName = suggested.endsWith(".txt") ? suggested : suggested + ".txt";
+            String summary = lastUploadedSummary == null ? "" : lastUploadedSummary;
+            host.createDocument(finalName, "text/plain", target -> host.background(() -> {
+                try {
+                    File text = MediaIo.scratch(host.activity(), ".txt");
+                    try (FileOutputStream os = new FileOutputStream(text)) {
+                        os.write((link + "\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    }
+                    MediaIo.publish(host.activity(), target, text);
+                    text.delete();
+                    host.post(() -> host.show(summary + "\n\n已保存链接文件。"));
+                } catch (Exception ex) {
+                    host.post(() -> host.fail(ex));
+                }
+            }));
+        });
+        saveTxtBtn.setVisibility(View.GONE);
 
         host.note("上传成功后可以保存链接为 TXT，也可以直接复制。链接一旦公开，请把它当作公开信息对待。");
     }
 
-    private void doUpload(Uri uri, boolean useCatbox, long expiresHours, boolean wantSecret, String fileName) {
+    private void doUpload(Uri uri, boolean useCatbox, long expiresHours, boolean wantSecret) {
         final Cancel cancel = new Cancel();
+        lastUploadedLink = null;
+        lastUploadedName = null;
+        lastUploadedSummary = null;
+        setPostUploadActionsVisible(false);
         host.onCancel(cancel::cancel);
         host.setRunning(true);
         host.background(() -> {
@@ -172,26 +242,18 @@ public final class ImageLinkTool implements Tool {
                         ? "\n0x0.st 会在有效期后自动清理；到期时间由服务控制。"
                         : "\ncatbox.moe 上匿名文件长期保留，本应用无法删除。");
                 final String finalLink = link;
+                final String finalName = safeName;
                 final String finalSummary = summary;
-                final String suggested = fileName == null || fileName.trim().isEmpty()
-                        ? "link.txt" : fileName.trim();
                 host.post(() -> {
+                    if (host.activity().isFinishing() || host.activity().isDestroyed()) {
+                        return;
+                    }
                     host.setRunning(false);
-                    host.show(finalSummary + "\n\n可把链接保存为 TXT 文件。");
-                    host.createDocument(suggested.endsWith(".txt") ? suggested : suggested + ".txt",
-                            "text/plain", target -> host.background(() -> {
-                                try {
-                                    File text = MediaIo.scratch(host.activity(), ".txt");
-                                    try (FileOutputStream os = new FileOutputStream(text)) {
-                                        os.write((finalLink + "\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
-                                    }
-                                    MediaIo.publish(host.activity(), target, text);
-                                    text.delete();
-                                    host.post(() -> host.show(finalSummary + "\n\n已保存链接文件。"));
-                                } catch (Exception ex) {
-                                    host.post(() -> host.fail(ex));
-                                }
-                            }));
+                    lastUploadedLink = finalLink;
+                    lastUploadedName = finalName;
+                    lastUploadedSummary = finalSummary;
+                    setPostUploadActionsVisible(true);
+                    host.show(finalSummary + "\n\n可点「复制链接」「复制 Markdown」或「另存为 TXT」。");
                 });
             } catch (Cancel.Stop stopped) {
                 host.post(() -> {
@@ -212,26 +274,60 @@ public final class ImageLinkTool implements Tool {
         });
     }
 
+    private void setPostUploadActionsVisible(boolean visible) {
+        int visibility = visible ? View.VISIBLE : View.GONE;
+        if (copyLinkBtn != null) {
+            copyLinkBtn.setVisibility(visibility);
+        }
+        if (copyMarkdownBtn != null) {
+            copyMarkdownBtn.setVisibility(visibility);
+        }
+        if (saveTxtBtn != null) {
+            saveTxtBtn.setVisibility(visibility);
+        }
+    }
+
+    private void copyToClipboard(String label, String text, String toastMessage) {
+        ClipboardManager cm = (ClipboardManager) host.activity().getSystemService(Context.CLIPBOARD_SERVICE);
+        if (cm != null) {
+            cm.setPrimaryClip(ClipData.newPlainText(label, text));
+            Toast.makeText(host.activity(), toastMessage, Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    /** Formats an uploaded image link as Markdown image syntax. */
+    public static String formatMarkdown(String fileName, String link) {
+        String alt = fileName == null ? "" : fileName.trim().replace("[", "").replace("]", "");
+        if (alt.isEmpty()) {
+            alt = "image";
+        }
+        return "![" + alt + "](" + (link == null ? "" : link.trim()) + ")";
+    }
+
     /** Turns a network failure into a sentence a person can act on. */
     public static String describe(Exception ex) {
+        if (ex == null) {
+            return "未知错误。";
+        }
+        if (ex instanceof UnknownHostException) {
+            return "无法解析服务地址（可能是断网或 DNS 问题）。请检查网络后重试。";
+        }
+        if (ex instanceof SocketTimeoutException) {
+            return "连接服务超时。可能是网络慢或服务繁忙，请稍后重试。";
+        }
+        if (ex instanceof SSLException
+                || ex instanceof CertificateException
+                || ex.getCause() instanceof CertificateException) {
+            return "HTTPS 握手失败（证书或系统时间问题）。请检查系统时间是否正确。";
+        }
+        if (ex instanceof IOException) {
+            return "网络传输中断。请检查网络连接后重试。";
+        }
         String message = ex.getMessage();
         if (message != null && !message.trim().isEmpty()) {
             return message;
         }
-        String name = ex.getClass().getSimpleName();
-        if (name.contains("UnknownHost")) {
-            return "无法解析服务地址（可能是断网或 DNS 问题）。请检查网络后重试。";
-        }
-        if (name.contains("SocketTimeout")) {
-            return "连接服务超时。可能是网络慢或服务繁忙，请稍后重试。";
-        }
-        if (name.contains("SSL") || name.contains("Certificate")) {
-            return "HTTPS 握手失败（证书或系统时间问题）。请检查系统时间是否正确。";
-        }
-        if (name.contains("IOException")) {
-            return "网络传输中断。请检查网络连接后重试。";
-        }
-        return "错误类型：" + name;
+        return "错误类型：" + ex.getClass().getSimpleName();
     }
 
     /** Services return the URL as plain text; anything else is treated as a failure, not a link. */
