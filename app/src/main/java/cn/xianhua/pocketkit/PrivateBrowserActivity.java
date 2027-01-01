@@ -100,10 +100,13 @@ public final class PrivateBrowserActivity extends Activity {
     private JSONObject session;
     private int active = -1;
     private FrameLayout root, viewport, sheetHost;
-    private LinearLayout column, chrome, findBar, startPage, busyView;
+    private LinearLayout column, chrome, addressPill, findBar, startPage, busyView;
+    private View chromeDivider;
     private EditText address, findInput;
-    private TextView backGlyph, forwardGlyph, actionGlyph, tabCount, menuGlyph, findCount;
+    private TextView backGlyph, forwardGlyph, actionGlyph, tabCount, menuGlyph, findCount, findPrevGlyph, findNextGlyph, findCloseGlyph;
     private ProgressBar progress;
+    private ToolUi.Palette palette;
+    private int lastNightMode;
     private int ink, muted, surface, accent, base, outline;
     private boolean busy, leaving, initialized, exitCompleted;
     private volatile boolean destroyed;
@@ -156,14 +159,81 @@ public final class PrivateBrowserActivity extends Activity {
 
     // ---------------------------------------------------------------- layout
 
+    private void applyPaletteTokens(ToolUi.Palette next) {
+        palette = next;
+        ink = next.ink;
+        muted = next.muted;
+        surface = next.surface;
+        accent = next.accent;
+        base = next.base;
+        outline = next.outline;
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        if (newConfig == null) return;
+        int nightMode = newConfig.uiMode & Configuration.UI_MODE_NIGHT_MASK;
+        if (nightMode == lastNightMode) return;
+        lastNightMode = nightMode;
+        applyPaletteTokens(ToolUi.Palette.from(newConfig));
+        applyThemeToViews();
+        if (Build.VERSION.SDK_INT >= 30) {
+            WindowInsetsHelper.applySystemBarAppearance(getWindow().getInsetsController(), !palette.dark);
+        }
+    }
+
+    private void applyThemeToViews() {
+        if (root != null) root.setBackgroundColor(base);
+        if (chrome != null) chrome.setBackgroundColor(surface);
+        if (addressPill != null) addressPill.setBackground(ToolUi.ripple(this, base, dp(17), Color.TRANSPARENT, 0));
+        if (address != null) {
+            address.setTextColor(ink);
+            address.setHintTextColor(muted);
+        }
+        if (backGlyph != null) backGlyph.setBackground(ToolUi.ripple(this, Color.TRANSPARENT, dp(16), Color.TRANSPARENT, 0));
+        if (forwardGlyph != null) forwardGlyph.setBackground(ToolUi.ripple(this, Color.TRANSPARENT, dp(16), Color.TRANSPARENT, 0));
+        if (actionGlyph != null) {
+            actionGlyph.setTextColor(ink);
+            actionGlyph.setBackground(ToolUi.ripple(this, Color.TRANSPARENT, dp(16), Color.TRANSPARENT, 0));
+        }
+        if (tabCount != null) {
+            tabCount.setTextColor(ink);
+            tabCount.setBackground(ToolUi.ripple(this, base, dp(12), Color.TRANSPARENT, 0));
+        }
+        if (menuGlyph != null) {
+            menuGlyph.setTextColor(ink);
+            menuGlyph.setBackground(ToolUi.ripple(this, Color.TRANSPARENT, dp(16), Color.TRANSPARENT, 0));
+        }
+        if (chromeDivider != null) chromeDivider.setBackgroundColor(outline);
+        if (findBar != null) findBar.setBackgroundColor(surface);
+        if (findInput != null) {
+            findInput.setTextColor(ink);
+            findInput.setHintTextColor(muted);
+            findInput.setBackground(ToolUi.ripple(this, base, dp(14), Color.TRANSPARENT, 0));
+        }
+        if (findCount != null) findCount.setTextColor(muted);
+        if (findPrevGlyph != null) findPrevGlyph.setTextColor(ink);
+        if (findNextGlyph != null) findNextGlyph.setTextColor(ink);
+        if (findCloseGlyph != null) findCloseGlyph.setTextColor(ink);
+        if (startPage != null) {
+            startPage.setBackgroundColor(base);
+            if (initialized) rebuildStartPage();
+        }
+        if (busyView != null) {
+            busyView.setBackground(ToolUi.fill(surface, dp(18), outline, dp(1)));
+            TextView busyText = busyView.findViewById(android.R.id.text1);
+            if (busyText != null) busyText.setTextColor(ink);
+        }
+        syncNav();
+        syncActionGlyph();
+    }
+
     private void buildUi() {
-        boolean dark = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
-        ink = Color.parseColor(dark ? "#E7EEFC" : "#172D4D");
-        muted = Color.parseColor(dark ? "#A8B8D1" : "#61718A");
-        surface = Color.parseColor(dark ? "#1B293E" : "#FFFFFF");
-        accent = Color.parseColor(dark ? "#9BBCFF" : "#2264DC");
-        base = Color.parseColor(dark ? "#101B2B" : "#F3F6FB");
-        outline = Color.parseColor(dark ? "#40516C" : "#D7E0ED");
+        Configuration config = getResources().getConfiguration();
+        lastNightMode = config.uiMode & Configuration.UI_MODE_NIGHT_MASK;
+        applyPaletteTokens(ToolUi.Palette.from(config));
+        boolean dark = palette.dark;
 
         root = new FrameLayout(this);
         root.setBackgroundColor(base);
@@ -339,7 +409,7 @@ public final class PrivateBrowserActivity extends Activity {
             return false;
         });
 
-        LinearLayout addressPill = new LinearLayout(this);
+        addressPill = new LinearLayout(this);
         addressPill.setOrientation(LinearLayout.HORIZONTAL);
         addressPill.setGravity(Gravity.CENTER_VERTICAL);
         addressPill.setBackground(ToolUi.ripple(this, base, dp(17), Color.TRANSPARENT, 0));
@@ -366,9 +436,9 @@ public final class PrivateBrowserActivity extends Activity {
         menuLayout.setMargins(dp(2), 0, 0, 0);
         row.addView(menuGlyph, menuLayout);
 
-        View divider = new View(this);
-        divider.setBackgroundColor(outline);
-        bar.addView(divider, new LinearLayout.LayoutParams(-1, Math.max(1, dp(0.5f))));
+        chromeDivider = new View(this);
+        chromeDivider.setBackgroundColor(outline);
+        bar.addView(chromeDivider, new LinearLayout.LayoutParams(-1, Math.max(1, dp(0.5f))));
 
         progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         progress.setVisibility(View.INVISIBLE);
@@ -415,17 +485,17 @@ public final class PrivateBrowserActivity extends Activity {
         findCount.setPadding(dp(8), 0, dp(4), 0);
         bar.addView(findCount, new LinearLayout.LayoutParams(-2, -2));
 
-        TextView prev = glyph("↑", 16);
-        prev.setOnClickListener(v -> { Tab t = current(); if (t != null && t.view != null) t.view.findNext(false); });
-        bar.addView(prev, new LinearLayout.LayoutParams(dp(34), dp(34)));
+        findPrevGlyph = glyph("↑", 16);
+        findPrevGlyph.setOnClickListener(v -> { Tab t = current(); if (t != null && t.view != null) t.view.findNext(false); });
+        bar.addView(findPrevGlyph, new LinearLayout.LayoutParams(dp(34), dp(34)));
 
-        TextView next = glyph("↓", 16);
-        next.setOnClickListener(v -> { Tab t = current(); if (t != null && t.view != null) t.view.findNext(true); });
-        bar.addView(next, new LinearLayout.LayoutParams(dp(34), dp(34)));
+        findNextGlyph = glyph("↓", 16);
+        findNextGlyph.setOnClickListener(v -> { Tab t = current(); if (t != null && t.view != null) t.view.findNext(true); });
+        bar.addView(findNextGlyph, new LinearLayout.LayoutParams(dp(34), dp(34)));
 
-        TextView close = glyph("✕", 15);
-        close.setOnClickListener(v -> closeFindBar());
-        bar.addView(close, new LinearLayout.LayoutParams(dp(34), dp(34)));
+        findCloseGlyph = glyph("✕", 15);
+        findCloseGlyph.setOnClickListener(v -> closeFindBar());
+        bar.addView(findCloseGlyph, new LinearLayout.LayoutParams(dp(34), dp(34)));
         return bar;
     }
 

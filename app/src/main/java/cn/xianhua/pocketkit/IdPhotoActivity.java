@@ -63,8 +63,16 @@ public final class IdPhotoActivity extends Activity {
     private final AtomicInteger bgSeq = new AtomicInteger();
     private final AtomicInteger sheetSeq = new AtomicInteger();
 
+    private ToolUi.Palette palette;
+    private int lastNightMode;
     private int ink, muted, accent, surface, base, outline;
     private boolean dark;
+    private LinearLayout root;
+    private final java.util.List<View> surfacePanels = new java.util.ArrayList<>();
+    private final java.util.List<TextView> inkTexts = new java.util.ArrayList<>();
+    private final java.util.List<TextView> mutedTexts = new java.util.ArrayList<>();
+    private final java.util.LinkedHashMap<Button, Boolean> buttonPrimaryStates = new java.util.LinkedHashMap<>();
+    private final java.util.List<Spinner> themedSpinners = new java.util.ArrayList<>();
 
     private final Button[] tabBtns = new Button[2];
     private final View[] tabPanels = new View[2];
@@ -110,22 +118,58 @@ public final class IdPhotoActivity extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
-        dark = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
-                == Configuration.UI_MODE_NIGHT_YES;
-        ink = Color.parseColor(dark ? "#E7EEFC" : "#172D4D");
-        muted = Color.parseColor(dark ? "#A8B8D1" : "#61718A");
-        accent = Color.parseColor(dark ? "#9BBCFF" : "#2264DC");
-        surface = Color.parseColor(dark ? "#1B293E" : "#FFFFFF");
-        base = Color.parseColor(dark ? "#101B2B" : "#F3F6FB");
-        outline = Color.parseColor(dark ? "#40516C" : "#D7E0ED");
+        Configuration config = getResources().getConfiguration();
+        lastNightMode = config.uiMode & Configuration.UI_MODE_NIGHT_MASK;
+        applyPaletteTokens(ToolUi.Palette.from(config));
         buildUi();
         switchTab(TAB_CROP);
         updateCropHint();
         updateSheetHeader();
     }
 
+    private void applyPaletteTokens(ToolUi.Palette next) {
+        palette = next;
+        dark = next.dark;
+        ink = next.ink;
+        muted = next.muted;
+        accent = next.accent;
+        surface = next.surface;
+        base = next.base;
+        outline = next.outline;
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        if (newConfig == null) return;
+        int nightMode = newConfig.uiMode & Configuration.UI_MODE_NIGHT_MASK;
+        if (nightMode == lastNightMode) return;
+        lastNightMode = nightMode;
+        applyPaletteTokens(ToolUi.Palette.from(newConfig));
+        applyThemeToViews();
+        if (Build.VERSION.SDK_INT >= 30) {
+            WindowInsetsHelper.applySystemBarAppearance(getWindow().getInsetsController(), !palette.dark);
+        }
+    }
+
+    private void applyThemeToViews() {
+        if (root != null) root.setBackgroundColor(base);
+        for (View panel : surfacePanels) panel.setBackgroundColor(surface);
+        for (TextView tv : inkTexts) tv.setTextColor(ink);
+        for (TextView tv : mutedTexts) tv.setTextColor(muted);
+        for (java.util.Map.Entry<Button, Boolean> entry : buttonPrimaryStates.entrySet()) {
+            applyButtonStyle(entry.getKey(), Boolean.TRUE.equals(entry.getValue()));
+        }
+        for (Spinner spinner : themedSpinners) {
+            spinner.setBackground(ToolUi.ripple(this, surface, dp(10), outline, dp(1)));
+            if (spinner.getAdapter() instanceof ArrayAdapter<?>) {
+                ((ArrayAdapter<?>) spinner.getAdapter()).notifyDataSetChanged();
+            }
+        }
+    }
+
     private void buildUi() {
-        LinearLayout root = new LinearLayout(this);
+        root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(base);
         root.setOnApplyWindowInsetsListener((v, insets) -> {
@@ -146,6 +190,7 @@ public final class IdPhotoActivity extends Activity {
 
         TextView title = new TextView(this);
         ToolUi.text(title, ink, 18);
+        inkTexts.add(title);
         title.setTypeface(null, android.graphics.Typeface.BOLD);
         title.setText("证件照制作");
         title.setPadding(dp(8), 0, dp(8), 0);
@@ -203,6 +248,7 @@ public final class IdPhotoActivity extends Activity {
 
         ScrollView ctrlScroll = new ScrollView(this);
         ctrlScroll.setBackgroundColor(surface);
+        surfacePanels.add(ctrlScroll);
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
         panel.setPadding(dp(10), dp(8), dp(10), dp(10));
@@ -300,6 +346,7 @@ public final class IdPhotoActivity extends Activity {
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
         panel.setBackgroundColor(surface);
+        surfacePanels.add(panel);
         panel.setPadding(dp(10), dp(8), dp(10), dp(10));
 
         LinearLayout optRow = row();
@@ -810,6 +857,8 @@ public final class IdPhotoActivity extends Activity {
         TextView tv = new TextView(this);
         tv.setText(text);
         ToolUi.text(tv, color, sp);
+        if (color == ink) inkTexts.add(tv);
+        else if (color == muted) mutedTexts.add(tv);
         return tv;
     }
 
@@ -828,7 +877,12 @@ public final class IdPhotoActivity extends Activity {
     }
 
     private void styleButton(Button b, boolean primary) {
-        ToolUi.text(b, primary ? (dark ? base : Color.WHITE) : ink, 12.5f);
+        buttonPrimaryStates.put(b, primary);
+        applyButtonStyle(b, primary);
+    }
+
+    private void applyButtonStyle(Button b, boolean primary) {
+        ToolUi.text(b, primary ? palette.onAccent : ink, 12.5f);
         b.setBackground(ToolUi.ripple(this, primary ? accent : surface, dp(10),
                 primary ? Color.TRANSPARENT : outline, primary ? 0 : dp(1)));
     }
@@ -857,6 +911,7 @@ public final class IdPhotoActivity extends Activity {
         s.setAdapter(adapter);
         s.setBackground(ToolUi.ripple(this, surface, dp(10), outline, dp(1)));
         s.setPadding(dp(6), 0, dp(6), 0);
+        themedSpinners.add(s);
         return s;
     }
 

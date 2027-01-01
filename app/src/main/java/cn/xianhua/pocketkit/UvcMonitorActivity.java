@@ -7,6 +7,7 @@ import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
+import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Matrix;
@@ -157,7 +158,9 @@ public final class UvcMonitorActivity extends Activity {
     private int rotationDegrees = 0;
     private boolean mirrored = false;
     private boolean hudVisible = true;
+    private ToolUi.Palette palette;
     private int accentColor;
+    private int lastNightMode;
 
     private ScaleGestureDetector scaleGestureDetector;
     private GestureDetector tapGestureDetector;
@@ -232,10 +235,10 @@ public final class UvcMonitorActivity extends Activity {
         setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
 
-        boolean dark = (getResources().getConfiguration().uiMode
-                & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
-                == android.content.res.Configuration.UI_MODE_NIGHT_YES;
-        accentColor = Color.parseColor(dark ? "#9BBCFF" : "#2264DC");
+        Configuration config = getResources().getConfiguration();
+        lastNightMode = config.uiMode & Configuration.UI_MODE_NIGHT_MASK;
+        palette = ToolUi.Palette.from(config);
+        accentColor = palette.accent;
 
         usbHostSupported = UvcUsbHelper.hasUsbHostSupport(this);
         if (usbHostSupported) {
@@ -327,6 +330,24 @@ public final class UvcMonitorActivity extends Activity {
     }
 
     @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        if (newConfig != null) {
+            int nightMode = newConfig.uiMode & Configuration.UI_MODE_NIGHT_MASK;
+            if (nightMode != lastNightMode) {
+                lastNightMode = nightMode;
+                palette = ToolUi.Palette.from(newConfig);
+                accentColor = palette.accent;
+                if (statusActionBtn != null) {
+                    statusActionBtn.setTextColor(palette.onAccent);
+                    statusActionBtn.setBackground(ToolUi.ripple(this, accentColor, dp(10), Color.TRANSPARENT, 0));
+                }
+            }
+        }
+        applyImmersiveMode();
+    }
+
+    @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         if (requestCode == REQ_RECORD_AUDIO) {
@@ -392,7 +413,7 @@ public final class UvcMonitorActivity extends Activity {
 
         statusActionBtn = new Button(this);
         statusActionBtn.setAllCaps(false);
-        ToolUi.text(statusActionBtn, Color.WHITE, 14f);
+        ToolUi.text(statusActionBtn, ToolUi.onAccentColor(accentColor), 14f);
         statusActionBtn.setBackground(ToolUi.ripple(this, accentColor, dp(10), Color.TRANSPARENT, 0));
         statusActionBtn.setPadding(dp(20), dp(8), dp(20), dp(8));
         ToolUi.touch(statusActionBtn, dp(44));
