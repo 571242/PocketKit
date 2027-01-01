@@ -1,6 +1,7 @@
 package cn.xianhua.pocketkit.totp;
 
 import cn.xianhua.pocketkit.TestPaths;
+import cn.xianhua.pocketkit.vault.TotpConfig;
 import cn.xianhua.pocketkit.vault.VaultDocument;
 import cn.xianhua.pocketkit.vault.VaultEntry;
 import cn.xianhua.pocketkit.vault.VaultStore;
@@ -233,5 +234,123 @@ public class TotpSessionStateTest {
         // Requirement 4b: TotpActivity must not call VaultKeyDerivation.deriveMasterKey directly.
         assertFalse("TotpActivity must not derive master key a second time on unlock",
                 source.contains("VaultKeyDerivation.deriveMasterKey("));
+    }
+
+    @Test
+    public void totpActivityIsDeclaredInManifestAndWiredInMainActivity() throws Exception {
+        String manifest = TestPaths.readRepoFile("app/src/main/AndroidManifest.xml");
+        assertTrue("AndroidManifest.xml must declare .totp.TotpActivity",
+                manifest.contains("android:name=\".totp.TotpActivity\""));
+        int totpIdx = manifest.indexOf("android:name=\".totp.TotpActivity\"");
+        int tagEnd = manifest.indexOf('>', totpIdx);
+        assertTrue(totpIdx > 0 && tagEnd > totpIdx);
+        String activityTag = manifest.substring(totpIdx, tagEnd);
+        assertTrue("TotpActivity must declare android:exported=\"false\"",
+                activityTag.contains("android:exported=\"false\""));
+        assertTrue("TotpActivity must declare android:windowSoftInputMode=\"adjustResize\"",
+                activityTag.contains("android:windowSoftInputMode=\"adjustResize\""));
+
+        String mainActivity = TestPaths.readRepoFile(
+                "app/src/main/java/cn/xianhua/pocketkit/MainActivity.java");
+        int secIdx = mainActivity.indexOf("private void renderSecurityTab(");
+        int nextIdx = mainActivity.indexOf("private String previewNames(", secIdx);
+        assertTrue(secIdx > 0 && nextIdx > secIdx);
+        String renderSecurityBody = mainActivity.substring(secIdx, nextIdx);
+        assertTrue("renderSecurityTab must wire PKV1 hub card to openSecurityHub",
+                renderSecurityBody.contains("this::openSecurityHub"));
+        assertFalse("renderSecurityTab must not show placeholder Toast",
+                renderSecurityBody.contains("Toast.makeText("));
+
+        int hubIdx = mainActivity.indexOf("private void openSecurityHub(");
+        assertTrue("MainActivity must define openSecurityHub()", hubIdx > 0);
+        int hubEnd = mainActivity.indexOf("private void openId(", hubIdx);
+        assertTrue(hubEnd > hubIdx);
+        String openSecurityHubBody = mainActivity.substring(hubIdx, hubEnd);
+        assertTrue("openSecurityHub must show SecurityHubSheet launching T01 (TotpActivity)",
+                openSecurityHubBody.contains("new SecurityHubSheet(")
+                        && openSecurityHubBody.contains("openId(\"T01\")"));
+    }
+
+    @Test
+    public void unlockFromDocumentProjectsAuthenticatorItemsAndZeroesSecretBuffersOnLock() throws Exception {
+        VaultEntry standalone = VaultEntry.newTotp(
+                        "GitHub",
+                        "alice@example.com",
+                        TotpConfig.ofDefault("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"))
+                .id("totp-standalone")
+                .build();
+        VaultEntry credWith2fa = VaultEntry.newCredential("Cloudflare")
+                .id("cred-with-2fa")
+                .username("ops@example.com")
+                .password("CfPass!2026")
+                .totp(new TotpConfig(
+                        "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZA====",
+                        TotpConfig.Algorithm.SHA256,
+                        8,
+                        30))
+                .build();
+        VaultDocument doc = VaultDocument.of(Arrays.asList(standalone, credWith2fa));
+
+        char[] password = "UnifiedSessionPassword!2026".toCharArray();
+        TotpSessionState session = new TotpSessionState();
+        session.unlockFromDocument(password, doc);
+
+        assertTrue(session.isUnlocked());
+        List<TotpSessionState.SessionAuthenticatorItem> items = session.getAuthenticatorItems();
+        assertEquals(2, items.size());
+        TotpSessionState.SessionAuthenticatorItem item0 = items.get(0);
+        TotpSessionState.SessionAuthenticatorItem item1 = items.get(1);
+        assertEquals("287082", item0.generateCode(59L));
+        assertTrue(item0.isStandaloneTotp());
+        assertEquals("46119246", item1.generateCode(59L));
+        assertFalse(item1.isStandaloneTotp());
+
+        byte[] buf0 = item0.secretBufferForTest();
+        byte[] buf1 = item1.secretBufferForTest();
+
+        session.lock();
+
+        assertFalse(session.isUnlocked());
+        assertTrue(session.getAuthenticatorItems().isEmpty());
+        assertArrayEquals(new char[password.length], password);
+        assertArrayEquals(new byte[buf0.length], buf0);
+        assertArrayEquals(new byte[buf1.length], buf1);
+        assertTrue(item0.isWiped());
+        assertTrue(item1.isWiped());
+        try {
+            item0.generateCode(59L);
+            fail("Wiped SessionAuthenticatorItem must refuse code generation");
+        } catch (IllegalStateException expected) {
+            // expected
+        }
+    }
+
+    @Test
+    public void totpActivityRemoveTotpEntryDetachesCredential2faAndTombstonesStandalone() throws Exception {
+        VaultEntry standalone = VaultEntry.newTotp(
+                        "GitHub",
+                        "alice@example.com",
+                        TotpConfig.ofDefault("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"))
+                .id("standalone-1")
+                .build();
+        VaultEntry credWith2fa = VaultEntry.newCredential("Bank")
+                .id("cred-1")
+                .username("alice")
+                .password("BankSecret!42")
+                .totp(TotpConfig.ofDefault("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"))
+                .build();
+        VaultDocument initial = VaultDocument.of(Arrays.asList(standalone, credWith2fa));
+
+        VaultDocument afterDetach = TotpActivity.removeTotpEntry(initial, "cred-1", 1_700_000_000_000L);
+        VaultEntry preservedCred = afterDetach.getEntries().get(1);
+        assertFalse(preservedCred.isDeleted());
+        assertFalse(preservedCred.hasTotp());
+        assertEquals("alice", preservedCred.getUsername());
+        assertEquals("BankSecret!42", preservedCred.getPassword());
+        assertEquals(1, afterDetach.listAuthenticatorItems().size());
+
+        VaultDocument afterDelete = TotpActivity.removeTotpEntry(afterDetach, "standalone-1", 1_700_000_001_000L);
+        assertTrue(afterDelete.getEntries().get(0).isDeleted());
+        assertTrue(afterDelete.listAuthenticatorItems().isEmpty());
     }
 }

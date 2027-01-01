@@ -1,6 +1,7 @@
 package cn.xianhua.pocketkit.manager;
 
 import android.app.AlertDialog;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -335,13 +336,84 @@ public final class BookmarkHistoryManager {
                             prefs.edit().putString(KEY_BOOKMARKS, reordered.toString()).apply();
                             reloadSelf.run();
                         } else if (which == 2) {
+                            String removedUri = item.optString("uri", "");
                             arr.remove(pos);
-                            prefs.edit().putString(KEY_BOOKMARKS, arr.toString()).apply();
+                            String remainingJson = arr.toString();
+                            prefs.edit().putString(KEY_BOOKMARKS, remainingJson).apply();
+                            releaseBookmarkGrantIfUnused(removedUri, remainingJson);
                             reloadSelf.run();
                         }
                     } catch (Exception ignored) {}
                 })
                 .show();
+    }
+
+    /**
+     * Pure-Java decision helper: returns true if {@code removedUri} is a {@code content://} URI
+     * that is no longer referenced by any remaining bookmark or saved ManagerActivity pane.
+     */
+    public static boolean shouldReleaseBookmarkGrant(
+            String removedUri, String remainingBookmarksJson, String... savedPanes) {
+        if (removedUri == null || !removedUri.startsWith("content://")) {
+            return false;
+        }
+        if (remainingBookmarksJson != null && !remainingBookmarksJson.isEmpty()) {
+            try {
+                JSONArray remaining = new JSONArray(remainingBookmarksJson);
+                for (int i = 0; i < remaining.length(); i++) {
+                    JSONObject obj = remaining.optJSONObject(i);
+                    if (obj != null && uriReferencesGrant(obj.optString("uri", ""), removedUri)) {
+                        return false;
+                    }
+                }
+            } catch (Exception ignored) {
+                return false;
+            }
+        }
+        if (savedPanes != null) {
+            for (String savedPane : savedPanes) {
+                if (savedPane == null || savedPane.isEmpty()) {
+                    continue;
+                }
+                if (savedPane.startsWith("[")) {
+                    try {
+                        JSONArray chain = new JSONArray(savedPane);
+                        for (int i = 0; i < chain.length(); i++) {
+                            if (uriReferencesGrant(chain.optString(i, ""), removedUri)) {
+                                return false;
+                            }
+                        }
+                    } catch (Exception ignored) {
+                        return false;
+                    }
+                } else if (uriReferencesGrant(savedPane, removedUri)) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    private static boolean uriReferencesGrant(String candidateUri, String grantUri) {
+        if (candidateUri == null || candidateUri.isEmpty()) {
+            return false;
+        }
+        return grantUri.equals(candidateUri) || candidateUri.startsWith(grantUri + "/");
+    }
+
+    private void releaseBookmarkGrantIfUnused(String removedUri, String remainingBookmarksJson) {
+        String pane0 = prefs.getString("pane0", "");
+        String pane1 = prefs.getString("pane1", "");
+        if (!shouldReleaseBookmarkGrant(removedUri, remainingBookmarksJson, pane0, pane1)) {
+            return;
+        }
+        try {
+            activity.getContentResolver().releasePersistableUriPermission(
+                    Uri.parse(removedUri),
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+        } catch (SecurityException | IllegalArgumentException ignored) {
+            // Grant may already be transient or released.
+        }
     }
 
     private void populateHistory(

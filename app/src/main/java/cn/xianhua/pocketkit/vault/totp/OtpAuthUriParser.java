@@ -140,7 +140,8 @@ public final class OtpAuthUriParser {
             String rawKey = pair.substring(0, eq);
             String rawVal = pair.substring(eq + 1);
             String key = percentDecode(rawKey, "query key").toLowerCase(Locale.ROOT);
-            String value = percentDecode(rawVal, "secret".equals(key) ? "secret parameter" : "query value");
+            String valueInput = "secret".equals(key) ? rawVal : rawVal.replace('+', ' ');
+            String value = percentDecode(valueInput, "secret".equals(key) ? "secret parameter" : "query value");
             if (params.containsKey(key) && isCriticalParam(key)) {
                 throw new IllegalArgumentException("Duplicate '" + key + "' parameter in otpauth URI");
             }
@@ -193,6 +194,16 @@ public final class OtpAuthUriParser {
             return normalizedQuery;
         }
         return pathIssuer == null ? "" : pathIssuer.trim();
+    }
+
+    /**
+     * Strict RFC 3986 UTF-8 percent-decoding. Preserves literal {@code +} characters.
+     */
+    public static String percentDecode(String input) {
+        if (input == null || input.isEmpty()) {
+            return "";
+        }
+        return percentDecode(input, "URI");
     }
 
     /**

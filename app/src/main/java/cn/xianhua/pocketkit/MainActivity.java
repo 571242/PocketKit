@@ -953,6 +953,7 @@ public final class MainActivity extends BaseToolActivity {
 
     private void openSecurityHub() {
         if (isFinishing() || isDestroyed()) return;
+        hideKeyboard();
         new SecurityHubSheet(this, ink, muted, surface, accent,
                 SecurityHubSheet.defaultVaultLauncher(),
                 () -> openId("T01")).show();
