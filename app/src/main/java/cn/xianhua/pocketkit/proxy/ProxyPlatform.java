@@ -16,14 +16,17 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.UnknownHostException;
 import java.util.*;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 
 /** Android network integration; every core socket must escape its own TUN. */
 final class ProxyPlatform implements PlatformInterface {
     private static final long NETWORK_DEBOUNCE_MS = 250L;
+    static final long LOCAL_DNS_EXCHANGE_TIMEOUT_MS = 10_000L;
     private static final int DNS_RCODE_SERVFAIL = 2;
     private static final int DNS_RCODE_NXDOMAIN = 3;
 
@@ -651,6 +654,171 @@ final class ProxyPlatform implements PlatformInterface {
         return usable(active) ? active : null;
     }
 
+    interface RawDnsExchangeContext {
+        void onCancel(Runnable cancelAction);
+        void rawSuccess(byte[] answer);
+        void errnoCode(int errno);
+        void errorCode(int rcode);
+    }
+
+    interface RawDnsCallback {
+        void onAnswer(byte[] answer, int rcode);
+        void onErrno(int errno);
+        void onError();
+    }
+
+    @FunctionalInterface
+    interface RawDnsQueryLauncher {
+        void launch(RawDnsCallback callback) throws Exception;
+    }
+
+    /**
+     * Synchronously bridges an asynchronous raw DNS query onto a blocking {@link LocalDNSTransport#exchange}
+     * call. Guarantees at most one terminal writer to {@code ctx} and ensures {@code exchange()} never returns
+     * while a callback is still writing to {@code ctx}.
+     */
+    static void executeRawDnsExchange(
+            RawDnsExchangeContext ctx,
+            Runnable cancelSignal,
+            RawDnsQueryLauncher launcher,
+            long timeoutMs) throws Exception {
+        CountDownLatch latch = new CountDownLatch(1);
+        AtomicBoolean completed = new AtomicBoolean(false);
+
+        ctx.onCancel(() -> {
+            if (completed.compareAndSet(false, true)) {
+                try {
+                    cancelSafely(cancelSignal);
+                } finally {
+                    latch.countDown();
+                }
+            }
+        });
+
+        if (completed.get()) {
+            awaitLatchUninterruptibly(latch);
+            return;
+        }
+
+        RawDnsCallback callback = new RawDnsCallback() {
+            @Override
+            public void onAnswer(byte[] answer, int rcode) {
+                if (!completed.compareAndSet(false, true)) {
+                    return;
+                }
+                try {
+                    if (answer != null && answer.length > 0) {
+                        ctx.rawSuccess(answer);
+                    } else {
+                        ctx.errorCode(rcode != 0 ? rcode : DNS_RCODE_SERVFAIL);
+                    }
+                } finally {
+                    latch.countDown();
+                }
+            }
+
+            @Override
+            public void onErrno(int errno) {
+                if (!completed.compareAndSet(false, true)) {
+                    return;
+                }
+                try {
+                    ctx.errnoCode(errno);
+                } finally {
+                    latch.countDown();
+                }
+            }
+
+            @Override
+            public void onError() {
+                if (!completed.compareAndSet(false, true)) {
+                    return;
+                }
+                try {
+                    ctx.errorCode(DNS_RCODE_SERVFAIL);
+                } finally {
+                    latch.countDown();
+                }
+            }
+        };
+
+        try {
+            launcher.launch(callback);
+        } catch (Throwable error) {
+            if (completed.compareAndSet(false, true)) {
+                try {
+                    if (cancelSignal != null) {
+                        cancelSignal.run();
+                    }
+                } catch (Throwable cancelError) {
+                    error.addSuppressed(cancelError);
+                } finally {
+                    latch.countDown();
+                }
+            } else {
+                awaitLatchUninterruptibly(latch);
+            }
+            if (error instanceof Exception) {
+                throw (Exception) error;
+            }
+            throw (Error) error;
+        }
+
+        try {
+            if (!latch.await(timeoutMs, TimeUnit.MILLISECONDS)) {
+                if (completed.compareAndSet(false, true)) {
+                    try {
+                        cancelSafely(cancelSignal);
+                        ctx.errorCode(DNS_RCODE_SERVFAIL);
+                    } finally {
+                        latch.countDown();
+                    }
+                } else {
+                    awaitLatchUninterruptibly(latch);
+                }
+            }
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            if (completed.compareAndSet(false, true)) {
+                try {
+                    cancelSafely(cancelSignal);
+                    ctx.errorCode(DNS_RCODE_SERVFAIL);
+                } finally {
+                    latch.countDown();
+                }
+            } else {
+                awaitLatchUninterruptibly(latch);
+            }
+        }
+    }
+
+    private static void cancelSafely(Runnable cancelSignal) {
+        if (cancelSignal == null) {
+            return;
+        }
+        try {
+            cancelSignal.run();
+        } catch (RuntimeException ignored) { }
+    }
+
+    private static void awaitLatchUninterruptibly(CountDownLatch latch) {
+        boolean interrupted = Thread.interrupted();
+        try {
+            while (true) {
+                try {
+                    latch.await();
+                    return;
+                } catch (InterruptedException ignored) {
+                    interrupted = true;
+                }
+            }
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
     /**
      * Android 平台本地 DNS 传输层实现：绑定底层物理 Network 绕过 TUN，
      * API 29+ 走 {@link DnsResolver#rawQuery}，API 26–28 走 {@link Network#getAllByName}。
@@ -666,6 +834,9 @@ final class ProxyPlatform implements PlatformInterface {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
                 throw new UnsupportedOperationException("Raw local DNS exchange requires Android 10+");
             }
+            if (ctx == null) {
+                throw new IOException("Missing DNS exchange context");
+            }
             if (message == null || message.length == 0) {
                 throw new IOException("Empty DNS query message");
             }
@@ -674,33 +845,52 @@ final class ProxyPlatform implements PlatformInterface {
                 throw new IOException("No underlying physical network available for local DNS");
             }
             CancellationSignal signal = new CancellationSignal();
-            ctx.onCancel(signal::cancel);
-            DnsResolver.getInstance().rawQuery(
-                    network,
-                    message,
-                    DnsResolver.FLAG_NO_RETRY,
-                    dnsExecutor,
-                    signal,
-                    new DnsResolver.Callback<byte[]>() {
+            executeRawDnsExchange(
+                    new RawDnsExchangeContext() {
                         @Override
-                        public void onAnswer(byte[] answer, int rcode) {
-                            if (answer != null && answer.length > 0) {
-                                ctx.rawSuccess(answer);
-                            } else {
-                                ctx.errorCode(rcode != 0 ? rcode : DNS_RCODE_SERVFAIL);
-                            }
+                        public void onCancel(Runnable cancelAction) {
+                            ctx.onCancel(cancelAction::run);
                         }
 
                         @Override
-                        public void onError(DnsResolver.DnsException error) {
-                            Throwable cause = error != null ? error.getCause() : null;
-                            if (cause instanceof ErrnoException) {
-                                ctx.errnoCode(((ErrnoException) cause).errno);
-                            } else {
-                                ctx.errorCode(DNS_RCODE_SERVFAIL);
-                            }
+                        public void rawSuccess(byte[] answer) {
+                            ctx.rawSuccess(answer);
                         }
-                    });
+
+                        @Override
+                        public void errnoCode(int errno) {
+                            ctx.errnoCode(errno);
+                        }
+
+                        @Override
+                        public void errorCode(int rcode) {
+                            ctx.errorCode(rcode);
+                        }
+                    },
+                    signal::cancel,
+                    callback -> DnsResolver.getInstance().rawQuery(
+                            network,
+                            message,
+                            DnsResolver.FLAG_NO_RETRY,
+                            dnsExecutor,
+                            signal,
+                            new DnsResolver.Callback<byte[]>() {
+                                @Override
+                                public void onAnswer(byte[] answer, int rcode) {
+                                    callback.onAnswer(answer, rcode);
+                                }
+
+                                @Override
+                                public void onError(DnsResolver.DnsException error) {
+                                    Throwable cause = error != null ? error.getCause() : null;
+                                    if (cause instanceof ErrnoException) {
+                                        callback.onErrno(((ErrnoException) cause).errno);
+                                    } else {
+                                        callback.onError();
+                                    }
+                                }
+                            }),
+                    LOCAL_DNS_EXCHANGE_TIMEOUT_MS);
         }
 
         @Override
