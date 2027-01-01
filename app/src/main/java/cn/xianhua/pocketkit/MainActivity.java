@@ -18,7 +18,6 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.*;
-import cn.xianhua.pocketkit.totp.TotpActivity;
 import java.util.*;
 
 public final class MainActivity extends BaseToolActivity {
@@ -360,8 +359,16 @@ public final class MainActivity extends BaseToolActivity {
     }
 
     private void openCategory(String targetCategory) {
+        String normalized = normalizeCategory(targetCategory);
+        if (!ALL_CATEGORIES.equals(normalized)) {
+            ToolRegistry.Entry singleTool = LauncherRouting.singleToolForCategory(tools, normalized);
+            if (singleTool != null) {
+                open(singleTool);
+                return;
+            }
+        }
         scope = SCOPE_CATEGORIES;
-        category = normalizeCategory(targetCategory);
+        category = normalized;
         renderNow();
         scrollToTop();
     }
@@ -573,42 +580,42 @@ public final class MainActivity extends BaseToolActivity {
 
     private void renderFilesTab(List<ToolRegistry.Entry> fileTools) {
         resultCount.setText("文件与存储 · 共 " + fileTools.size() + " 个工具");
-        addFullWidthHubCard(new HubSpec(
-                "文件与存储", "文件与存储", "双窗口管理器", "核心入口",
-                "MT 风格双窗口浏览、ZIP/APK 免解压提取、文本对比与十六进制编辑",
-                () -> openId("M01")
-        ));
+        LauncherRouting.TabPlan plan = LauncherRouting.tabPlan(fileTools, LauncherRouting.FILES_HERO_ID);
+        if (plan.hero != null) {
+            ToolRegistry.Entry hero = plan.hero;
+            addFullWidthHubCard(new HubSpec(
+                    "文件与存储", "文件与存储", hero.name, "核心入口",
+                    ToolDescriptions.get(hero),
+                    () -> openId("M01")
+            ));
+        }
 
-        section("快捷操作", "");
-        List<HubSpec> shortcuts = Arrays.asList(
-                new HubSpec("文件与存储", "文件与存储", "压缩与解压", "F03", "ZIP / 7z / RAR 打包与解压", () -> openId("F03")),
-                new HubSpec("文件与存储", "文件与存储", "压缩包浏览", "M02", "免解压浏览与提取压缩包内容", () -> openId("M02")),
-                new HubSpec("文件与存储", "文件与存储", "大文件清理", "076", "扫描占用空间的大文件", () -> openId("076")),
-                new HubSpec("文件与存储", "文件与存储", "重复文件查找", "F01", "按 SHA-256 查重与清理", () -> openId("F01"))
-        );
-        addHubGrid(shortcuts);
-
-        section("全部文件与存储工具", "");
-        List<ToolRegistry.Entry> sorted = new ArrayList<>(fileTools);
-        sorted.sort(Comparator.comparingInt(e -> pinned.contains(e.id) ? 0 : 1));
-        addGrid(sorted);
+        if (!plan.gridTools.isEmpty()) {
+            section("其他文件与存储工具", "");
+            List<ToolRegistry.Entry> sorted = new ArrayList<>(plan.gridTools);
+            sorted.sort(Comparator.comparingInt(e -> pinned.contains(e.id) ? 0 : 1));
+            addGrid(sorted);
+        }
     }
 
     private void renderSecurityTab(List<ToolRegistry.Entry> securityTools) {
         resultCount.setText("安全与隐私 · 共 " + securityTools.size() + " 个工具");
-        addFullWidthHubCard(new HubSpec(
-                "安全与隐私", "安全与隐私", "本地加密保险库与验证器", "PKV1 安全域",
-                "离线 Argon2id + AES-256-GCM 本地加密保险库与 TOTP 动态口令验证器",
-                () -> {
-                    hideKeyboard();
-                    startActivity(new Intent(this, TotpActivity.class));
-                }
-        ));
+        LauncherRouting.TabPlan plan = LauncherRouting.tabPlan(securityTools, LauncherRouting.SECURITY_HERO_ID);
+        if (plan.hero != null) {
+            ToolRegistry.Entry hero = plan.hero;
+            addFullWidthHubCard(new HubSpec(
+                    "安全与隐私", "安全与隐私", hero.name, "PKV1 安全域",
+                    ToolDescriptions.get(hero),
+                    () -> openId("D06")
+            ));
+        }
 
-        section("安全与隐私工具", "离线本地处理，不上传敏感数据");
-        List<ToolRegistry.Entry> sorted = new ArrayList<>(securityTools);
-        sorted.sort(Comparator.comparingInt(e -> pinned.contains(e.id) ? 0 : 1));
-        addGrid(sorted);
+        if (!plan.gridTools.isEmpty()) {
+            section("其他安全与隐私工具", "离线本地处理，不上传敏感数据");
+            List<ToolRegistry.Entry> sorted = new ArrayList<>(plan.gridTools);
+            sorted.sort(Comparator.comparingInt(e -> pinned.contains(e.id) ? 0 : 1));
+            addGrid(sorted);
+        }
     }
 
     private String previewNames(List<ToolRegistry.Entry> entries) {
