@@ -1,40 +1,40 @@
 package cn.xianhua.pocketkit.totp;
 
-import java.io.ByteArrayOutputStream;
-import java.net.URI;
-import java.nio.ByteBuffer;
-import java.nio.charset.StandardCharsets;
-import java.security.GeneralSecurityException;
-import java.util.Arrays;
-import java.util.LinkedHashMap;
-import java.util.Locale;
-import java.util.Map;
+import cn.xianhua.pocketkit.vault.totp.Base32Codec;
+import cn.xianhua.pocketkit.vault.totp.OtpAuthUriParser;
+import cn.xianhua.pocketkit.vault.totp.TotpAlgorithm;
+import cn.xianhua.pocketkit.vault.totp.TotpSpec;
 
-import javax.crypto.Mac;
-import javax.crypto.spec.SecretKeySpec;
+import java.util.Locale;
 
 /**
- * Pure-Java 17 RFC 6238 / RFC 4226 TOTP generator, RFC 4648 Base32 decoder, and
- * {@code otpauth://totp/...} URI parser.
+ * Deprecated delegating wrapper over {@link cn.xianhua.pocketkit.vault.totp.TotpGenerator},
+ * {@link Base32Codec}, and {@link OtpAuthUriParser}.
+ *
+ * @deprecated Use {@link cn.xianhua.pocketkit.vault.totp.TotpGenerator},
+ * {@link Base32Codec}, and {@link OtpAuthUriParser} directly.
  */
+@Deprecated
 public final class TotpGenerator {
 
-    public static final int DEFAULT_DIGITS = 6;
-    public static final int DEFAULT_PERIOD_SECONDS = 30;
+    public static final int DEFAULT_DIGITS = cn.xianhua.pocketkit.vault.totp.TotpGenerator.DEFAULT_DIGITS;
+    public static final int DEFAULT_PERIOD_SECONDS = cn.xianhua.pocketkit.vault.totp.TotpGenerator.DEFAULT_PERIOD_SECONDS;
     public static final int MIN_DIGITS = 6;
     public static final int MAX_DIGITS = 8;
 
     public enum Algorithm {
-        SHA1("SHA1", "HmacSHA1"),
-        SHA256("SHA256", "HmacSHA256"),
-        SHA512("SHA512", "HmacSHA512");
+        SHA1("SHA1", "HmacSHA1", TotpAlgorithm.SHA1),
+        SHA256("SHA256", "HmacSHA256", TotpAlgorithm.SHA256),
+        SHA512("SHA512", "HmacSHA512", TotpAlgorithm.SHA512);
 
         private final String wireName;
         private final String jcaName;
+        private final TotpAlgorithm canonical;
 
-        Algorithm(String wireName, String jcaName) {
+        Algorithm(String wireName, String jcaName, TotpAlgorithm canonical) {
             this.wireName = wireName;
             this.jcaName = jcaName;
+            this.canonical = canonical;
         }
 
         public String getWireName() {
@@ -43,6 +43,25 @@ public final class TotpGenerator {
 
         public String getJcaName() {
             return jcaName;
+        }
+
+        TotpAlgorithm toCanonical() {
+            return canonical;
+        }
+
+        static Algorithm fromCanonical(TotpAlgorithm alg) {
+            if (alg == null) {
+                return SHA1;
+            }
+            switch (alg) {
+                case SHA256:
+                    return SHA256;
+                case SHA512:
+                    return SHA512;
+                case SHA1:
+                default:
+                    return SHA1;
+            }
         }
 
         public static Algorithm parse(String raw) {
@@ -115,10 +134,6 @@ public final class TotpGenerator {
         }
     }
 
-    private static final int[] DIGITS_POWER = {
-            1, 10, 100, 1_000, 10_000, 100_000, 1_000_000, 10_000_000, 100_000_000
-    };
-
     private TotpGenerator() {
     }
 
@@ -131,18 +146,13 @@ public final class TotpGenerator {
             int periodSeconds,
             int digits,
             Algorithm algorithm) {
-        if (secretBytes == null || secretBytes.length == 0) {
-            throw new IllegalArgumentException("TOTP secret must not be empty");
-        }
-        if (periodSeconds <= 0) {
-            throw new IllegalArgumentException("TOTP period must be positive");
-        }
-        if (digits < MIN_DIGITS || digits > MAX_DIGITS) {
-            throw new IllegalArgumentException("TOTP digits must be between 6 and 8");
-        }
         Algorithm alg = algorithm == null ? Algorithm.SHA1 : algorithm;
-        long counter = Math.floorDiv(epochSeconds, periodSeconds);
-        return generateHotp(secretBytes, counter, digits, alg);
+        return cn.xianhua.pocketkit.vault.totp.TotpGenerator.generateCode(
+                secretBytes,
+                epochSeconds,
+                alg.toCanonical(),
+                digits,
+                periodSeconds);
     }
 
     /**
@@ -153,51 +163,19 @@ public final class TotpGenerator {
             long counter,
             int digits,
             Algorithm algorithm) {
-        if (secretBytes == null || secretBytes.length == 0) {
-            throw new IllegalArgumentException("HOTP secret must not be empty");
-        }
-        if (digits < MIN_DIGITS || digits > MAX_DIGITS) {
-            throw new IllegalArgumentException("HOTP digits must be between 6 and 8");
-        }
         Algorithm alg = algorithm == null ? Algorithm.SHA1 : algorithm;
-        byte[] counterBytes = ByteBuffer.allocate(8).putLong(counter).array();
-        byte[] hmac = null;
-        try {
-            Mac mac = Mac.getInstance(alg.getJcaName());
-            mac.init(new SecretKeySpec(secretBytes, alg.getJcaName()));
-            hmac = mac.doFinal(counterBytes);
-            int offset = hmac[hmac.length - 1] & 0x0F;
-            int binary = ((hmac[offset] & 0x7F) << 24)
-                    | ((hmac[offset + 1] & 0xFF) << 16)
-                    | ((hmac[offset + 2] & 0xFF) << 8)
-                    | (hmac[offset + 3] & 0xFF);
-            int otp = binary % DIGITS_POWER[digits];
-            StringBuilder out = new StringBuilder(digits);
-            String raw = Integer.toString(otp);
-            for (int i = raw.length(); i < digits; i++) {
-                out.append('0');
-            }
-            out.append(raw);
-            return out.toString();
-        } catch (GeneralSecurityException ex) {
-            throw new IllegalStateException("HMAC algorithm unavailable: " + alg.getJcaName(), ex);
-        } finally {
-            Arrays.fill(counterBytes, (byte) 0);
-            if (hmac != null) {
-                Arrays.fill(hmac, (byte) 0);
-            }
-        }
+        return cn.xianhua.pocketkit.vault.totp.TotpGenerator.generateHotp(
+                secretBytes,
+                counter,
+                alg.toCanonical(),
+                digits);
     }
 
     /**
      * Returns the number of seconds remaining in the current TOTP window ({@code 1..periodSeconds}).
      */
     public static int remainingSeconds(long epochSeconds, int periodSeconds) {
-        if (periodSeconds <= 0) {
-            throw new IllegalArgumentException("TOTP period must be positive");
-        }
-        long elapsedInWindow = Math.floorMod(epochSeconds, periodSeconds);
-        return (int) (periodSeconds - elapsedInWindow);
+        return cn.xianhua.pocketkit.vault.totp.TotpGenerator.remainingSeconds(epochSeconds, periodSeconds);
     }
 
     /**
@@ -223,179 +201,36 @@ public final class TotpGenerator {
 
     /**
      * Decodes an RFC 4648 Base32 secret string into raw key bytes.
-     * Caller is responsible for wiping the returned array with {@link Arrays#fill(byte[], byte)}.
+     * Caller is responsible for wiping the returned array with {@link Base32Codec#wipe(byte[])}.
      */
     public static byte[] decodeBase32(String base32) {
-        String normalized = normalizeBase32(base32);
-        byte[] out = new byte[(normalized.length() * 5) / 8];
-        int buffer = 0;
-        int bitsLeft = 0;
-        int outIndex = 0;
-        for (int i = 0; i < normalized.length(); i++) {
-            char c = normalized.charAt(i);
-            int val;
-            if (c >= 'A' && c <= 'Z') {
-                val = c - 'A';
-            } else if (c >= '2' && c <= '7') {
-                val = 26 + (c - '2');
-            } else {
-                Arrays.fill(out, (byte) 0);
-                throw new IllegalArgumentException("Invalid Base32 character at index " + i);
-            }
-            buffer = (buffer << 5) | val;
-            bitsLeft += 5;
-            if (bitsLeft >= 8) {
-                bitsLeft -= 8;
-                out[outIndex++] = (byte) ((buffer >> bitsLeft) & 0xFF);
-            }
-        }
-        if (outIndex == 0) {
-            Arrays.fill(out, (byte) 0);
-            throw new IllegalArgumentException("Base32 secret is too short");
-        }
-        if (outIndex == out.length) {
-            return out;
-        }
-        byte[] trimmed = Arrays.copyOf(out, outIndex);
-        Arrays.fill(out, (byte) 0);
-        return trimmed;
+        return Base32Codec.decode(normalizeBase32(base32));
     }
 
     /**
-     * Parses a standard {@code otpauth://totp/...} URI.
+     * Parses a standard {@code otpauth://totp/...} URI by delegating to {@link OtpAuthUriParser}.
      */
     public static ParsedUri parseOtpAuthUri(String rawUri) {
-        if (rawUri == null || rawUri.trim().isEmpty()) {
-            throw new IllegalArgumentException("otpauth URI must not be empty");
+        TotpSpec spec = OtpAuthUriParser.parse(rawUri);
+        if (spec.getPeriodSeconds() > 3600) {
+            throw new IllegalArgumentException("Unsupported TOTP period: " + spec.getPeriodSeconds());
         }
-        URI uri;
+        byte[] secretBytes = spec.getSecret();
         try {
-            uri = URI.create(rawUri.trim());
-        } catch (IllegalArgumentException ex) {
-            throw new IllegalArgumentException("Malformed otpauth URI", ex);
+            String base32Secret = Base32Codec.encode(secretBytes, false);
+            return new ParsedUri(
+                    spec.getIssuer(),
+                    spec.getAccountName(),
+                    base32Secret,
+                    Algorithm.fromCanonical(spec.getAlgorithm()),
+                    spec.getDigits(),
+                    spec.getPeriodSeconds());
+        } finally {
+            Base32Codec.wipe(secretBytes);
         }
-        if (!"otpauth".equalsIgnoreCase(uri.getScheme())) {
-            throw new IllegalArgumentException("URI scheme must be otpauth");
-        }
-        if (!"totp".equalsIgnoreCase(uri.getHost())) {
-            throw new IllegalArgumentException("Only otpauth://totp URIs are supported");
-        }
-
-        String rawPath = uri.getRawPath();
-        String label = rawPath == null ? "" : rawPath;
-        if (label.startsWith("/")) {
-            label = label.substring(1);
-        }
-        label = urlDecode(label);
-
-        String labelIssuer = "";
-        String accountName = label;
-        int colon = label.indexOf(':');
-        if (colon >= 0) {
-            labelIssuer = label.substring(0, colon).trim();
-            accountName = label.substring(colon + 1).trim();
-        }
-
-        Map<String, String> params = parseQuery(uri.getRawQuery());
-        String secret = params.get("secret");
-        if (secret == null || secret.trim().isEmpty()) {
-            throw new IllegalArgumentException("otpauth URI missing secret parameter");
-        }
-        String normalizedSecret = normalizeBase32(secret);
-        // Validate Base32 immediately and wipe the test-decoded bytes.
-        byte[] probe = decodeBase32(normalizedSecret);
-        Arrays.fill(probe, (byte) 0);
-
-        String paramIssuer = params.get("issuer");
-        String issuer = (paramIssuer != null && !paramIssuer.trim().isEmpty())
-                ? paramIssuer.trim()
-                : labelIssuer;
-        Algorithm algorithm = Algorithm.parse(params.get("algorithm"));
-        int digits = parsePositiveInt(params.get("digits"), DEFAULT_DIGITS, "digits");
-        if (digits < MIN_DIGITS || digits > MAX_DIGITS) {
-            throw new IllegalArgumentException("Unsupported TOTP digits: " + digits);
-        }
-        int period = parsePositiveInt(params.get("period"), DEFAULT_PERIOD_SECONDS, "period");
-        if (period <= 0 || period > 3600) {
-            throw new IllegalArgumentException("Unsupported TOTP period: " + period);
-        }
-        return new ParsedUri(issuer, accountName, normalizedSecret, algorithm, digits, period);
-    }
-
-    private static Map<String, String> parseQuery(String rawQuery) {
-        Map<String, String> map = new LinkedHashMap<>();
-        if (rawQuery == null || rawQuery.isEmpty()) {
-            return map;
-        }
-        String[] pairs = rawQuery.split("&");
-        for (String pair : pairs) {
-            if (pair.isEmpty()) {
-                continue;
-            }
-            int eq = pair.indexOf('=');
-            String key = eq >= 0 ? decodeQueryComponent(pair.substring(0, eq)) : decodeQueryComponent(pair);
-            String value = eq >= 0 ? decodeQueryComponent(pair.substring(eq + 1)) : "";
-            map.put(key.toLowerCase(Locale.ROOT), value);
-        }
-        return map;
-    }
-
-    private static String decodeQueryComponent(String value) {
-        if (value == null || value.isEmpty()) {
-            return "";
-        }
-        return urlDecode(value.replace('+', ' '));
     }
 
     static String urlDecode(String value) {
-        if (value == null || value.isEmpty()) {
-            return "";
-        }
-        int len = value.length();
-        StringBuilder out = new StringBuilder(len);
-        ByteArrayOutputStream bytes = null;
-        int i = 0;
-        while (i < len) {
-            char c = value.charAt(i);
-            if (c != '%') {
-                out.append(c);
-                i++;
-                continue;
-            }
-            if (bytes == null) {
-                bytes = new ByteArrayOutputStream();
-            } else {
-                bytes.reset();
-            }
-            while (i < len && value.charAt(i) == '%') {
-                if (i + 2 >= len) {
-                    throw new IllegalArgumentException("Incomplete percent-encoding in URI");
-                }
-                int hi = Character.digit(value.charAt(i + 1), 16);
-                int lo = Character.digit(value.charAt(i + 2), 16);
-                if (hi < 0 || lo < 0) {
-                    throw new IllegalArgumentException("Invalid percent-encoding in URI");
-                }
-                bytes.write((hi << 4) | lo);
-                i += 3;
-            }
-            out.append(new String(bytes.toByteArray(), StandardCharsets.UTF_8));
-        }
-        return out.toString();
-    }
-
-    private static int parsePositiveInt(String raw, int defaultValue, String fieldName) {
-        if (raw == null || raw.trim().isEmpty()) {
-            return defaultValue;
-        }
-        try {
-            int parsed = Integer.parseInt(raw.trim());
-            if (parsed <= 0) {
-                throw new IllegalArgumentException("Invalid " + fieldName + ": " + raw);
-            }
-            return parsed;
-        } catch (NumberFormatException ex) {
-            throw new IllegalArgumentException("Invalid " + fieldName + ": " + raw, ex);
-        }
+        return OtpAuthUriParser.percentDecode(value);
     }
 }

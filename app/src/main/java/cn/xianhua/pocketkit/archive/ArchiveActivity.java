@@ -225,6 +225,15 @@ public class ArchiveActivity extends BaseToolActivity {
         if (requestCode == PICK_TREE) {
             Uri tree = data.getData();
             if (tree == null) return;
+            Uri previous = outputTree;
+            if (previous != null && !previous.equals(tree)) {
+                try {
+                    getContentResolver().releasePersistableUriPermission(previous,
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                } catch (SecurityException | IllegalArgumentException ignored) {
+                    // Prior grant may already be transient or released.
+                }
+            }
             try {
                 // 目录授权要持久化，否则重启后写入会静默失败。
                 getContentResolver().takePersistableUriPermission(tree,

@@ -160,6 +160,7 @@
         <activity android:name=".AutomationToolsActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".proxy.ProxyActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".llm.LlmChatActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".totp.TotpActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
         <service android:name=".proxy.PocketVpnService"
             android:icon="@mipmap/ic_pocketkit"
             android:permission="android.permission.BIND_VPN_SERVICE"
