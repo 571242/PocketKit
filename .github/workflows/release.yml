@@ -31,7 +31,7 @@ env:
   LIBBOX_RELEASE_TAG: deps-libbox-1.14.3
   LIBBOX_AAR_PATH: app/libs/libbox-1.14.3.aar
   BATCH_THRESHOLD: '5'
-  EXPECTED_RELEASE_CERT_SHA256: '36c01869c597c6a4a8db26612e75a2939d29ac2b2beca788b4c0f37fcb6347a4'
+  DEFAULT_RELEASE_CERT_SHA256: '36c01869c597c6a4a8db26612e75a2939d29ac2b2beca788b4c0f37fcb6347a4'
 
 jobs:
   decide:
@@ -248,8 +248,7 @@ jobs:
           set -euo pipefail
           OUT_APK="dist/PocketKit-${NEXT_NAME}.apk"
           BUILD_TOOLS="${ANDROID_HOME}/build-tools/36.0.0"
-          DEFAULT_CERT_SHA256="36c01869c597c6a4a8db26612e75a2939d29ac2b2beca788b4c0f37fcb6347a4"
-          EXPECTED_CERT_SHA256="$(printf '%s' "${EXPECTED_CERT_SHA256_INPUT:-${DEFAULT_CERT_SHA256}}" | tr -d '[:space:]:' | tr '[:upper:]' '[:lower:]')"
+          EXPECTED_CERT_SHA256="$(printf '%s' "${EXPECTED_CERT_SHA256_INPUT:-${DEFAULT_RELEASE_CERT_SHA256}}" | tr -d '[:space:]:' | tr '[:upper:]' '[:lower:]')"
           if [[ ! "${EXPECTED_CERT_SHA256}" =~ ^[0-9a-f]{64}$ ]]; then
             echo "::error::Invalid POCKETKIT_RELEASE_CERT_SHA256 format"
             exit 1
@@ -277,10 +276,10 @@ jobs:
             exit 1
           fi
 
-          # Fail closed if the packaged APK has unexpected package name or is debuggable (check both badging and binary manifest xmltree)
+          # Fail closed if the packaged APK has wrong package name or is debuggable (check both badging and binary manifest xmltree)
           BADGING_OUTPUT="$("${BUILD_TOOLS}/aapt2" dump badging "${OUT_APK}")"
           printf '%s\n' "${BADGING_OUTPUT}" | grep -Fq "package: name='cn.xianhua.pocketkit' " \
-            || { echo "::error::Unexpected release package name (expected cn.xianhua.pocketkit)"; exit 1; }
+            || { echo "::error::Release APK must have applicationId cn.xianhua.pocketkit"; exit 1; }
           if printf '%s\n' "${BADGING_OUTPUT}" | grep -Eq '(^|[[:space:]])application-debuggable([[:space:]]|$)'; then
             echo "::error::Release APK must not have android:debuggable=true (application-debuggable detected)"
             exit 1
@@ -304,8 +303,7 @@ jobs:
           MANIFEST="app/build/intermediates/merged_manifest/release/processReleaseMainManifest/AndroidManifest.xml"
           CLASSES="app/build/intermediates/javac/release/compileReleaseJavaWithJavac/classes"
           COV=".scratch/release-coverage.json"
-          DEFAULT_CERT_SHA256="36c01869c597c6a4a8db26612e75a2939d29ac2b2beca788b4c0f37fcb6347a4"
-          EXPECTED_CERT_SHA256="${EXPECTED_CERT_SHA256_INPUT:-${DEFAULT_CERT_SHA256}}"
+          EXPECTED_CERT_SHA256="${EXPECTED_CERT_SHA256_INPUT:-${DEFAULT_RELEASE_CERT_SHA256}}"
 
           python3 tools/release-coverage.py --classes "${CLASSES}" --catalog app/src/main/assets/selected-tools.json --out "${COV}"
           python3 tools/release-verify.py \
@@ -332,7 +330,7 @@ jobs:
         run: |
           set -euo pipefail
           RANGE="${LAST_TAG:+${LAST_TAG}..HEAD}"
-          RELEASE_CERT_SHA256="$(printf '%s' "${EXPECTED_CERT_SHA256_INPUT:-${EXPECTED_RELEASE_CERT_SHA256}}" | tr -d '[:space:]:' | tr '[:upper:]' '[:lower:]')"
+          CERT_SHA256="$(printf '%s' "${EXPECTED_CERT_SHA256_INPUT:-${DEFAULT_RELEASE_CERT_SHA256}}" | tr -d '[:space:]:' | tr '[:upper:]' '[:lower:]')"
           {
             echo "# PocketKit ${NEXT_NAME}"
             echo ""
@@ -348,14 +346,14 @@ jobs:
             echo ""
             echo "## 签名与升级说明"
             echo ""
-            echo "- 包名：\`cn.xianhua.pocketkit\`（非 debuggable 正式构建；Debug 构建已隔离为 \`cn.xianhua.pocketkit.debug\`，可并存安装）"
+            echo "- 包名：\`cn.xianhua.pocketkit\`（非 debuggable 正式构建；Debug 构建已隔离为 \`cn.xianhua.pocketkit.debug\`，可与正式版并存安装）"
             echo "- 签名证书：\`O=571242, CN=PocketKit\`"
-            echo "- 证书 SHA-256：\`${RELEASE_CERT_SHA256}\`（同时启用 APK 签名方案 V1 + V2 + V3）"
+            echo "- 证书 SHA-256：\`${CERT_SHA256}\`（Gradle 原生签名，同时启用 APK 签名方案 V1 + V2 + V3）"
             echo "- 升级指引：\`v0.15.0\` 及之后正式版可直接原地覆盖升级；若设备仍安装 \`v0.14.6\` 及更早版本（旧 Debug 签名）或历史未隔离 Debug 包，请先备份数据后卸载重装一次。"
             echo "- APK SHA-256：\`$(cat dist/PocketKit-${NEXT_NAME}.apk.sha256)\`"
             if [ -f "${RUNNER_TEMP}/apksigner-verify.txt" ]; then
               echo ""
-              echo "## 签名验证 (\`apksigner verify --verbose --print-certs --min-sdk-version 23\`)"
+              echo "### 签名验证 (\`apksigner verify --verbose --print-certs --min-sdk-version 23\`)"
               echo ""
               echo '```text'
               cat "${RUNNER_TEMP}/apksigner-verify.txt"
