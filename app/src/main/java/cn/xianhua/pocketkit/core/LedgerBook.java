@@ -1,10 +1,15 @@
 package cn.xianhua.pocketkit.core;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 
 /**
  * 极简记账 / 收据报销 / 周期付款（B05）的数据模型与纯计算。
@@ -363,5 +368,276 @@ public final class LedgerBook {
 
     public static String formatDate(LocalDate d) {
         return d.format(ISO);
+    }
+
+    // ---------- 搜索筛选 / 分类统计 / 月度预算 / 群组结清记录 ----------
+
+    /** 流水类型筛选条件。 */
+    public enum EntryType {
+        ALL("全部"),
+        EXPENSE("仅支出"),
+        INCOME("仅收入"),
+        PENDING_REIMBURSE("待报销");
+
+        public final String label;
+
+        EntryType(String label) {
+            this.label = label;
+        }
+    }
+
+    /** 离线搜索与多维筛选条件。 */
+    public static final class Filter {
+        public final String keyword;
+        public final String monthPrefix;
+        public final String category;
+        public final String account;
+        public final EntryType type;
+
+        public Filter(String keyword, String monthPrefix, String category,
+                      String account, EntryType type) {
+            this.keyword = keyword == null ? "" : keyword.trim().toLowerCase(Locale.ROOT);
+            this.monthPrefix = monthPrefix == null ? "" : monthPrefix.trim();
+            this.category = category == null ? "" : category.trim();
+            this.account = account == null ? "" : account.trim();
+            this.type = type == null ? EntryType.ALL : type;
+        }
+    }
+
+    /** 按关键词、月份、分类、账户与收支类型筛选账目。 */
+    public static List<Entry> filter(List<Entry> entries, Map<String, String> entryAccounts, Filter f) {
+        if (entries == null || entries.isEmpty()) {
+            return Collections.emptyList();
+        }
+        if (f == null) {
+            return new ArrayList<>(entries);
+        }
+        List<Entry> out = new ArrayList<>();
+        for (Entry e : entries) {
+            if (!f.monthPrefix.isEmpty() && !e.date.startsWith(f.monthPrefix)) {
+                continue;
+            }
+            if (!f.category.isEmpty() && !f.category.equals(e.category)) {
+                continue;
+            }
+            String acct = entryAccounts == null ? "" : entryAccounts.getOrDefault(e.id, "");
+            if (!f.account.isEmpty() && !f.account.equals(acct)) {
+                continue;
+            }
+            if (f.type == EntryType.EXPENSE && e.amount.signum() <= 0) {
+                continue;
+            }
+            if (f.type == EntryType.INCOME && e.amount.signum() >= 0) {
+                continue;
+            }
+            if (f.type == EntryType.PENDING_REIMBURSE && (e.amount.signum() <= 0 || e.reimbursed)) {
+                continue;
+            }
+            if (!f.keyword.isEmpty()) {
+                String hay = (e.id + " " + e.date + " " + e.category + " " + e.note + " "
+                        + e.receipt + " " + acct).toLowerCase(Locale.ROOT);
+                if (!hay.contains(f.keyword)) {
+                    continue;
+                }
+            }
+            out.add(e);
+        }
+        return out;
+    }
+
+    /** 单个分类的聚合统计，用于横向条形图与占比分析。 */
+    public static final class CategoryStat {
+        public final String category;
+        public final BigDecimal amount;
+        /** 占总支出/总收入的百分比（0.0 ~ 100.0）。 */
+        public final BigDecimal percent;
+        public final int count;
+
+        public CategoryStat(String category, BigDecimal amount, BigDecimal percent, int count) {
+            this.category = category;
+            this.amount = MoneyTool.round(amount);
+            this.percent = percent.setScale(1, RoundingMode.HALF_UP);
+            this.count = count;
+        }
+    }
+
+    /** 按分类汇总支出或收入并按金额降序排列。 */
+    public static List<CategoryStat> categoryBreakdown(List<Entry> entries, boolean expenseOnly) {
+        if (entries == null || entries.isEmpty()) {
+            return Collections.emptyList();
+        }
+        Map<String, BigDecimal> sums = new LinkedHashMap<>();
+        Map<String, Integer> counts = new LinkedHashMap<>();
+        BigDecimal total = BigDecimal.ZERO;
+        for (Entry e : entries) {
+            boolean match = expenseOnly ? (e.amount.signum() > 0) : (e.amount.signum() < 0);
+            if (!match) {
+                continue;
+            }
+            String cat = e.category.isEmpty() ? "未分类" : e.category;
+            BigDecimal abs = e.amount.abs();
+            sums.put(cat, sums.getOrDefault(cat, BigDecimal.ZERO).add(abs));
+            counts.put(cat, counts.getOrDefault(cat, 0) + 1);
+            total = total.add(abs);
+        }
+        if (total.signum() <= 0) {
+            return Collections.emptyList();
+        }
+        List<CategoryStat> stats = new ArrayList<>(sums.size());
+        BigDecimal hundred = BigDecimal.valueOf(100);
+        for (Map.Entry<String, BigDecimal> kv : sums.entrySet()) {
+            BigDecimal pct = kv.getValue().multiply(hundred)
+                    .divide(total, 1, RoundingMode.HALF_UP);
+            stats.add(new CategoryStat(kv.getKey(), kv.getValue(), pct, counts.get(kv.getKey())));
+        }
+        stats.sort((a, b) -> {
+            int cmp = b.amount.compareTo(a.amount);
+            return cmp != 0 ? cmp : a.category.compareTo(b.category);
+        });
+        return stats;
+    }
+
+    /** 月度预算执行状态。 */
+    public static final class BudgetStatus {
+        /** 空字符串代表总预算，否则为指定分类预算。 */
+        public final String category;
+        public final BigDecimal limit;
+        public final BigDecimal spent;
+        public final BigDecimal remaining;
+        public final BigDecimal percentUsed;
+        public final boolean overBudget;
+
+        public BudgetStatus(String category, BigDecimal limit, BigDecimal spent,
+                            BigDecimal remaining, BigDecimal percentUsed, boolean overBudget) {
+            this.category = category == null ? "" : category;
+            this.limit = MoneyTool.round(limit);
+            this.spent = MoneyTool.round(spent);
+            this.remaining = MoneyTool.round(remaining);
+            this.percentUsed = percentUsed.setScale(1, RoundingMode.HALF_UP);
+            this.overBudget = overBudget;
+        }
+    }
+
+    /** 计算指定月份（或全部流水）下的预算消耗。 */
+    public static BudgetStatus evaluateBudget(String category, BigDecimal limit, List<Entry> monthEntries)
+            throws ToolException {
+        if (limit == null || limit.signum() <= 0) {
+            throw new ToolException("预算限额必须大于 0。");
+        }
+        String cat = category == null ? "" : category.trim();
+        BigDecimal spent = BigDecimal.ZERO;
+        if (monthEntries != null) {
+            for (Entry e : monthEntries) {
+                if (e.amount.signum() <= 0) {
+                    continue;
+                }
+                if (cat.isEmpty() || cat.equals(e.category)) {
+                    spent = spent.add(e.amount);
+                }
+            }
+        }
+        spent = MoneyTool.round(spent);
+        BigDecimal roundedLimit = MoneyTool.round(limit);
+        BigDecimal remaining = MoneyTool.round(roundedLimit.subtract(spent));
+        BigDecimal pct = spent.multiply(BigDecimal.valueOf(100))
+                .divide(roundedLimit, 1, RoundingMode.HALF_UP);
+        return new BudgetStatus(cat, roundedLimit, spent, remaining, pct, spent.compareTo(roundedLimit) > 0);
+    }
+
+    /** 群组 AA 分账的结清记录。 */
+    public static final class SettleRecord {
+        public final String id;
+        public final String date;
+        public final String from;
+        public final String to;
+        public final BigDecimal amount;
+        public final String note;
+
+        public SettleRecord(String id, String date, String from, String to,
+                            BigDecimal amount, String note) {
+            this.id = id == null ? "" : id;
+            this.date = date == null ? "" : date;
+            this.from = from == null ? "" : from;
+            this.to = to == null ? "" : to;
+            this.amount = MoneyTool.round(amount);
+            this.note = note == null ? "" : note;
+        }
+    }
+
+    public static String encode(SettleRecord r) {
+        return String.join("\u0001", r.id, r.date, esc(r.from), esc(r.to),
+                r.amount.toPlainString(), esc(r.note));
+    }
+
+    public static SettleRecord decodeSettleRecord(String line) throws ToolException {
+        String[] f = line.split("\u0001", -1);
+        if (f.length < 6) {
+            throw new ToolException("结清记录格式不正确（字段数 " + f.length + "，应为 6）。");
+        }
+        try {
+            return new SettleRecord(f[0], f[1], unesc(f[2]), unesc(f[3]),
+                    new BigDecimal(f[4]), unesc(f[5]));
+        } catch (NumberFormatException ex) {
+            throw new ToolException("结清记录里的金额「" + f[4] + "」不是数字。");
+        }
+    }
+
+    /** 群组多笔账单序列化（使用 \u0001 分隔主字段，\u0002 分隔成员数组）。 */
+    public static String encodeGroupExpense(MoneyTool.GroupExpense exp) {
+        StringBuilder namesSb = new StringBuilder();
+        StringBuilder paidSb = new StringBuilder();
+        StringBuilder valsSb = new StringBuilder();
+        for (int i = 0; i < exp.names.size(); i++) {
+            if (i > 0) {
+                namesSb.append('\u0002');
+                paidSb.append('\u0002');
+            }
+            namesSb.append(escGroup(exp.names.get(i)));
+            paidSb.append(MoneyTool.round(exp.paidAmounts.get(i)).toPlainString());
+        }
+        for (int i = 0; i < exp.modeValues.size(); i++) {
+            if (i > 0) {
+                valsSb.append('\u0002');
+            }
+            valsSb.append(MoneyTool.round(exp.modeValues.get(i)).toPlainString());
+        }
+        return String.join("\u0001", exp.id, esc(exp.title), exp.date, exp.mode.name(),
+                namesSb.toString(), paidSb.toString(), valsSb.toString());
+    }
+
+    public static MoneyTool.GroupExpense decodeGroupExpense(String line) throws ToolException {
+        String[] f = line.split("\u0001", -1);
+        if (f.length < 7) {
+            throw new ToolException("群组账单格式不正确（字段数 " + f.length + "，应为 7）。");
+        }
+        try {
+            MoneyTool.SplitMode mode = MoneyTool.SplitMode.valueOf(f[3]);
+            String[] rawNames = f[4].isEmpty() ? new String[0] : f[4].split("\u0002", -1);
+            String[] rawPaid = f[5].isEmpty() ? new String[0] : f[5].split("\u0002", -1);
+            String[] rawVals = f[6].isEmpty() ? new String[0] : f[6].split("\u0002", -1);
+            List<String> names = new ArrayList<>(rawNames.length);
+            for (String n : rawNames) {
+                names.add(unescGroup(n));
+            }
+            List<BigDecimal> paid = new ArrayList<>(rawPaid.length);
+            for (String p : rawPaid) {
+                paid.add(new BigDecimal(p));
+            }
+            List<BigDecimal> vals = new ArrayList<>(rawVals.length);
+            for (String v : rawVals) {
+                vals.add(new BigDecimal(v));
+            }
+            return new MoneyTool.GroupExpense(f[0], unesc(f[1]), f[2], mode, names, paid, vals);
+        } catch (IllegalArgumentException ex) {
+            throw new ToolException("群组账单记录解析失败：" + ex.getMessage());
+        }
+    }
+
+    private static String escGroup(String s) {
+        return esc(s).replace("\u0002", "\\u0002");
+    }
+
+    private static String unescGroup(String s) {
+        return unesc(s.replace("\\u0002", "\u0002"));
     }
 }

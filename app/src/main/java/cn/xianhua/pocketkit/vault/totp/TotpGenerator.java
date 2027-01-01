@@ -135,6 +135,14 @@ public final class TotpGenerator {
     }
 
     /**
+     * Generates a zero-padded RFC 4226 HOTP code for the given 64-bit counter.
+     */
+    public static String generateHotp(byte[] secret, long counter, TotpAlgorithm algorithm, int digits) {
+        validateSecretAndDigits(secret, algorithm, digits);
+        return computeHotp(secret, counter, algorithm, digits);
+    }
+
+    /**
      * Computes the RFC 6238 time-step counter {@code floor(epochSeconds / periodSeconds)} with T0 = 0.
      */
     public static long timeStep(long epochSeconds, int periodSeconds) {
@@ -216,6 +224,11 @@ public final class TotpGenerator {
     }
 
     private static void validateParameters(byte[] secret, TotpAlgorithm algorithm, int digits, int periodSeconds) {
+        validateSecretAndDigits(secret, algorithm, digits);
+        validatePeriod(periodSeconds);
+    }
+
+    private static void validateSecretAndDigits(byte[] secret, TotpAlgorithm algorithm, int digits) {
         if (secret == null || secret.length == 0) {
             throw new IllegalArgumentException("TOTP secret must not be empty");
         }
@@ -225,7 +238,6 @@ public final class TotpGenerator {
         if (digits != 6 && digits != 8) {
             throw new IllegalArgumentException("Unsupported TOTP digit count: " + digits + " (supported: 6, 8)");
         }
-        validatePeriod(periodSeconds);
     }
 
     private static void validatePeriod(int periodSeconds) {

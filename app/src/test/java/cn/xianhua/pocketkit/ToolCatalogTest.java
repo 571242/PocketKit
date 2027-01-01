@@ -138,8 +138,13 @@ public final class ToolCatalogTest {
             require(!"D03".equals(tab.id), "D02 workbench must not include D03 tab");
         }
         require(ToolCatalog.tabsFor("D02").size() == 4, "D02 workbench must retain its 4 tabs (D02, 036, 039, 043)");
-        require(ToolCatalog.visible("A04") && ToolCatalog.visible("D03") && ToolCatalog.visible("N02"),
-                "all 3 安全与隐私 tools (A04, D03, N02) must be visible");
+        require(ToolCatalog.visible("A04") && ToolCatalog.visible("D03") && ToolCatalog.visible("D06")
+                        && ToolCatalog.visible("S02") && ToolCatalog.visible("N02"),
+                "all 5 安全与隐私 tools (A04, D03, D06, S02, N02) must be visible");
+        require(found.contains("D06") && ToolCatalog.category("D06", "").equals("安全与隐私"), "offline password vault entry");
+        require(ToolCatalog.keywords("D06").contains("vault") && ToolCatalog.keywords("D06").contains("pkv1"), "offline password vault searchable");
+        require(found.contains("S02") && ToolCatalog.category("S02", "").equals("安全与隐私"), "TOTP authenticator shortcut entry");
+        require(ToolCatalog.keywords("S02").contains("totp") && ToolCatalog.keywords("S02").contains("otpauth"), "TOTP authenticator shortcut searchable");
         require(found.contains("D05") && ToolCatalog.category("D05", "").equals("开发与文本"), "AI chat and API tester entry");
         require(ToolCatalog.keywords("D05").contains("openai") && ToolCatalog.keywords("D05").contains("sse"), "AI chat and API tester searchable");
         String[][] legacyWorkbenchNames = {
@@ -217,7 +222,6 @@ public final class ToolCatalogTest {
         require(ToolCatalog.keywords("D04").contains("坏点") && ToolCatalog.keywords("D04").contains("gamepad"), "screen and input test searchable");
         require(found.contains("I02") && ToolCatalog.category("I02", "").equals("图片处理"), "picture text repair entry");
         require(ToolCatalog.keywords("I02").contains("去字"), "picture text repair searchable");
-        require(found.contains("S01") && ToolCatalog.category("S01", "").equals("安全与隐私"), "encrypted vault entry");
         require(found.contains("S02") && ToolCatalog.category("S02", "").equals("安全与隐私"), "TOTP authenticator shortcut entry");
         require(ToolCatalog.keywords("S02").contains("totp") && ToolCatalog.keywords("S02").contains("动态口令"), "TOTP shortcut searchable");
         require(ToolDescriptions.has("N05") && ToolDescriptions.has("U01"), "flagship tools N05 and U01 have explicit descriptions");

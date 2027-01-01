@@ -86,8 +86,11 @@ public final class AudioWorkbenchEngine implements Closeable {
     private final Set<PcmTrackStore> ownedSources = new LinkedHashSet<>();
     private final List<EdlClip> clips = new ArrayList<>();
     private final Deque<List<EdlClip>> undoStack = new ArrayDeque<>();
+    private int activeRenders;
+    private boolean closed;
 
     public synchronized void addClip(PcmTrackStore source, String label) {
+        ensureNotClosed();
         if (source == null || source.totalFrames() <= 0) throw new IllegalArgumentException("无法添加空音频片段");
         pushUndo();
         ownedSources.add(source);
@@ -95,6 +98,7 @@ public final class AudioWorkbenchEngine implements Closeable {
     }
 
     public synchronized void replaceWithSingleClip(PcmTrackStore source, String label) {
+        ensureNotClosed();
         if (source == null || source.totalFrames() <= 0) throw new IllegalArgumentException("无法加载空音频");
         pushUndo();
         ownedSources.add(source);
@@ -260,17 +264,50 @@ public final class AudioWorkbenchEngine implements Closeable {
                                 DspNodes.MasterSettings master, File cacheDir,
                                 VoiceProcessor.ProgressListener progress,
                                 VoiceProcessor.Cancellation cancel) throws Exception {
-        PcmFrameSource edlSource = asFrameSource();
-        if (edlSource.totalFrames() <= 0) throw new IllegalArgumentException("时间线上没有可处理的音频片段");
-        PcmTrackStore out = PcmTrackStore.create(cacheDir, edlSource.sampleRate(), edlSource.channels());
-        try {
-            processor.processStream(edlSource, out, params, master, progress, cancel);
-            if (cancel != null) cancel.throwIfCancelled();
-            return out;
-        } catch (Exception | Error failure) {
-            out.close();
-            throw failure;
+        PcmFrameSource edlSource;
+        synchronized (this) {
+            ensureNotClosed();
+            edlSource = asFrameSource();
+            if (edlSource.totalFrames() <= 0) throw new IllegalArgumentException("时间线上没有可处理的音频片段");
+            activeRenders++;
         }
+        try {
+            PcmTrackStore out = PcmTrackStore.create(cacheDir, edlSource.sampleRate(), edlSource.channels());
+            try {
+                processor.processStream(edlSource, out, params, master, progress, cancel);
+                if (cancel != null) cancel.throwIfCancelled();
+                return out;
+            } catch (Exception | Error failure) {
+                out.close();
+                throw failure;
+            }
+        } finally {
+            finishRender();
+        }
+    }
+
+    public synchronized boolean isClosed() {
+        return closed;
+    }
+
+    private void ensureNotClosed() {
+        if (closed) throw new IllegalStateException("音频工作台已关闭");
+    }
+
+    private synchronized void finishRender() {
+        if (activeRenders > 0) {
+            activeRenders--;
+        }
+        if (closed && activeRenders == 0) {
+            closeOwnedSourcesLocked();
+        }
+    }
+
+    private void closeOwnedSourcesLocked() {
+        for (PcmTrackStore store : ownedSources) {
+            store.close();
+        }
+        ownedSources.clear();
     }
 
     private EdlClip getClipOrThrow(int index) {
@@ -294,12 +331,12 @@ public final class AudioWorkbenchEngine implements Closeable {
 
     @Override
     public synchronized void close() {
+        closed = true;
         clips.clear();
         undoStack.clear();
-        for (PcmTrackStore store : ownedSources) {
-            store.close();
+        if (activeRenders == 0) {
+            closeOwnedSourcesLocked();
         }
-        ownedSources.clear();
     }
 
     /** Random-access streaming view over an immutable snapshot of EDL clips. */

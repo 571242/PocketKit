@@ -906,12 +906,12 @@
     ]
   },
   {
-    "id": "S01",
-    "name": "加密密码库",
+    "id": "D06",
+    "name": "离线密码保险库",
     "category": "安全与隐私",
     "module": "VaultActivity",
     "enhancements": [
-      "主密码离线 Argon2id + AES-256-GCM 加密存储、密码与安全笔记、统一 TOTP 动态口令标签页、分类标签即时检索与 .pkv1 加密备份"
+      "零知识 PKV1 加密存储（Argon2id + AES-256-GCM）、账号密码与安全笔记分类检索、统一 TOTP 动态口令标签页、生物识别解锁、文档暂存与逐行凭据提取、内置高强度密码生成、加密备份导入导出与 WebDAV/GitHub 密文同步"
     ]
   },
   {

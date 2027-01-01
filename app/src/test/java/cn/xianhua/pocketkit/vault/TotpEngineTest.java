@@ -6,6 +6,11 @@ import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.List;
 
+import cn.xianhua.pocketkit.vault.totp.Base32Codec;
+import cn.xianhua.pocketkit.vault.totp.OtpAuthUriParser;
+import cn.xianhua.pocketkit.vault.totp.TotpAlgorithm;
+import cn.xianhua.pocketkit.vault.totp.TotpSpec;
+
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
@@ -67,23 +72,28 @@ public class TotpEngineTest {
 
     @Test
     public void otpauthUriParserExtractsFieldsAndRejectsInvalidUris() {
-        TotpUriParser.Spec spec = TotpUriParser.parse(
+        TotpSpec spec = OtpAuthUriParser.parse(
                 "otpauth://totp/GitHub:alice%40example.com?secret=jbsw-y3dp-ehpk-3pxp&issuer=GitHub&algorithm=SHA256&digits=8&period=60");
-        assertEquals("GitHub", spec.issuer);
-        assertEquals("alice@example.com", spec.accountName);
-        assertEquals("JBSWY3DPEHPK3PXP", spec.secret);
-        assertEquals(8, spec.digits);
-        assertEquals(60, spec.periodSeconds);
-        assertEquals(TotpEngine.Algorithm.SHA256, spec.algorithm);
+        assertEquals("GitHub", spec.getIssuer());
+        assertEquals("alice@example.com", spec.getAccountName());
+        byte[] secretBytes = spec.getSecret();
+        try {
+            assertEquals("JBSWY3DPEHPK3PXP", Base32Codec.encode(secretBytes, false));
+        } finally {
+            Base32Codec.wipe(secretBytes);
+        }
+        assertEquals(8, spec.getDigits());
+        assertEquals(60, spec.getPeriodSeconds());
+        assertEquals(TotpAlgorithm.SHA256, spec.getAlgorithm());
 
         // Fallback issuer from label prefix when query issuer is absent
-        TotpUriParser.Spec fallback = TotpUriParser.parse(
+        TotpSpec fallback = OtpAuthUriParser.parse(
                 "otpauth://totp/Cloudflare%3Abob%40corp.io?secret=JBSWY3DPEHPK3PXP");
-        assertEquals("Cloudflare", fallback.issuer);
-        assertEquals("bob@corp.io", fallback.accountName);
-        assertEquals(6, fallback.digits);
-        assertEquals(30, fallback.periodSeconds);
-        assertEquals(TotpEngine.Algorithm.SHA1, fallback.algorithm);
+        assertEquals("Cloudflare", fallback.getIssuer());
+        assertEquals("bob@corp.io", fallback.getAccountName());
+        assertEquals(6, fallback.getDigits());
+        assertEquals(30, fallback.getPeriodSeconds());
+        assertEquals(TotpAlgorithm.SHA1, fallback.getAlgorithm());
 
         assertInvalidUri("https://example.com");
         assertInvalidUri("otpauth://hotp/Test:user?secret=JBSWY3DPEHPK3PXP");
@@ -152,6 +162,11 @@ public class TotpEngineTest {
         assertEquals(2, VaultWorkspaceSession.filterEntries(all, VaultWorkspaceSession.TabMode.ALL, "开发", "github").size());
         assertEquals(1, VaultWorkspaceSession.filterEntries(all, VaultWorkspaceSession.TabMode.TOTP, "开发", "2fa").size());
         assertEquals(Arrays.asList("开发", "金融"), VaultWorkspaceSession.collectCategories(all));
+        assertEquals(2, VaultFilter.filter(all, VaultFilter.Scope.TOTP, "", "").size());
+        assertEquals(1, VaultFilter.filter(all, VaultFilter.Scope.TOTP, "", "2fa").size());
+        assertTrue(cn.xianhua.pocketkit.VaultActivity.supports("D06"));
+        assertTrue(cn.xianhua.pocketkit.VaultActivity.supports("S02"));
+        assertFalse(cn.xianhua.pocketkit.VaultActivity.limitation("S02").isEmpty());
 
         VaultWorkspaceSession session = new VaultWorkspaceSession();
         char[] pwd = "master-pass".toCharArray();
@@ -169,7 +184,7 @@ public class TotpEngineTest {
 
     private static void assertInvalidUri(String uri) {
         try {
-            TotpUriParser.parse(uri);
+            OtpAuthUriParser.parse(uri);
             fail("Expected IllegalArgumentException for: " + uri);
         } catch (IllegalArgumentException expected) {
             // expected

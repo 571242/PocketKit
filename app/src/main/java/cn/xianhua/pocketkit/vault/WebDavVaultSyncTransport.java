@@ -32,7 +32,7 @@ public final class WebDavVaultSyncTransport implements VaultSyncTransport {
     private final boolean allowCleartextHttp;
 
     public WebDavVaultSyncTransport(String fileUrl, String username, String password) {
-        this(defaultClient(), fileUrl, username, password, false);
+        this(defaultClient(false), fileUrl, username, password, false);
     }
 
     public WebDavVaultSyncTransport(
@@ -40,7 +40,7 @@ public final class WebDavVaultSyncTransport implements VaultSyncTransport {
             String username,
             String password,
             boolean allowCleartextHttp) {
-        this(defaultClient(), fileUrl, username, password, allowCleartextHttp);
+        this(defaultClient(allowCleartextHttp), fileUrl, username, password, allowCleartextHttp);
     }
 
     public WebDavVaultSyncTransport(OkHttpClient http, String fileUrl, String username, String password) {
@@ -86,12 +86,17 @@ public final class WebDavVaultSyncTransport implements VaultSyncTransport {
         throw new IllegalArgumentException(label + " must start with https://");
     }
 
-    private static OkHttpClient defaultClient() {
-        return new OkHttpClient.Builder()
+    private static OkHttpClient defaultClient(boolean allowCleartextHttp) {
+        OkHttpClient.Builder builder = new OkHttpClient.Builder()
                 .connectTimeout(20, TimeUnit.SECONDS)
                 .readTimeout(30, TimeUnit.SECONDS)
-                .writeTimeout(30, TimeUnit.SECONDS)
-                .build();
+                .writeTimeout(30, TimeUnit.SECONDS);
+        if (!allowCleartextHttp) {
+            builder.followSslRedirects(false)
+                    .addInterceptor(HttpsOnlyInterceptor.INSTANCE)
+                    .addNetworkInterceptor(HttpsOnlyInterceptor.INSTANCE);
+        }
+        return builder.build();
     }
 
     @Override

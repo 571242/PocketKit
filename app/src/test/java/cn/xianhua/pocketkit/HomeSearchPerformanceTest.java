@@ -16,7 +16,7 @@ public final class HomeSearchPerformanceTest {
     private static final String[] SAMPLE_QUERIES = {
             "pdf", "图片", "录音", "二维码", "base64", "md5", "vpn", "034", "v01",
             "代理", "压缩", "扫描", "json", "hex", "时钟", "倒计时", "尺子",
-            "音频", "文件管理", "不存在的工具xyz"
+            "音频", "文件管理", "保险库", "vault", "不存在的工具xyz"
     };
 
     private static final class FakeScheduler implements SearchDebouncer.Scheduler {
@@ -147,7 +147,7 @@ public final class HomeSearchPerformanceTest {
         }
         for (String vaultQuery : new String[]{"vault", "密码库", "pkv1"}) {
             List<String> hits = filterIndexed(entries, vaultQuery);
-            require(hits.contains("S01"), "Expected S01 to match query '" + vaultQuery + "', got " + hits);
+            require(hits.contains("D06"), "Expected D06 to match query '" + vaultQuery + "', got " + hits);
         }
         String[][] mergedQueries = {
                 {"九格切图", "013"},

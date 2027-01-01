@@ -7,6 +7,9 @@ import org.junit.Test;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.Assert.*;
 
@@ -130,6 +133,90 @@ public class AudioWorkbenchEngineTest {
                 rendered.close();
             }
         }
+    }
+
+    @Test
+    public void closeDuringActiveRenderDefersStoreClosureUntilRenderExits() throws Exception {
+        AudioWorkbenchEngine engine = new AudioWorkbenchEngine();
+        PcmTrackStore store = PcmTrackStore.create(tempDir, 16000, 1, 0L);
+        float[] buf = new float[32000];
+        for (int i = 0; i < buf.length; i++) {
+            buf[i] = (float) (0.25 * Math.sin(2.0 * Math.PI * 440.0 * i / 16000.0));
+        }
+        store.appendInterleavedFloats(buf, buf.length);
+        engine.addClip(store, "active");
+
+        CountDownLatch renderInProgress = new CountDownLatch(1);
+        CountDownLatch allowRenderFinish = new CountDownLatch(1);
+        AtomicReference<Throwable> renderError = new AtomicReference<>();
+        AtomicReference<PcmTrackStore> renderedRef = new AtomicReference<>();
+
+        Thread renderThread = new Thread(() -> {
+            try {
+                DspVoiceProcessor dsp = new DspVoiceProcessor();
+                PcmTrackStore rendered = engine.render(
+                        dsp,
+                        new VoiceProcessor.Params(VoiceProcessor.Preset.ORIGINAL, 0f, 1.0f),
+                        DspNodes.MasterSettings.neutral(),
+                        tempDir,
+                        (done, total) -> {
+                            renderInProgress.countDown();
+                            try {
+                                allowRenderFinish.await(5, TimeUnit.SECONDS);
+                            } catch (InterruptedException e) {
+                                Thread.currentThread().interrupt();
+                            }
+                        },
+                        () -> false);
+                renderedRef.set(rendered);
+            } catch (Throwable t) {
+                renderError.set(t);
+            }
+        });
+        renderThread.start();
+
+        assertTrue("render should start streaming", renderInProgress.await(5, TimeUnit.SECONDS));
+
+        long t0 = System.nanoTime();
+        engine.close();
+        long closeMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t0);
+
+        assertTrue("close() must not block waiting for render; took " + closeMs + "ms", closeMs < 200);
+        assertTrue("engine should report closed", engine.isClosed());
+        assertFalse("owned store must stay open while render is active", store.isClosed());
+
+        // Post-close mutations and renders must be rejected so late workers cannot attach new stores.
+        PcmTrackStore lateStore = PcmTrackStore.create(tempDir, 16000, 1, 0L);
+        try {
+            lateStore.appendInterleavedFloats(new float[]{0.1f, 0.2f}, 2);
+            try {
+                engine.addClip(lateStore, "late");
+                fail("addClip should fail after close");
+            } catch (IllegalStateException expected) {}
+            try {
+                engine.replaceWithSingleClip(lateStore, "late");
+                fail("replaceWithSingleClip should fail after close");
+            } catch (IllegalStateException expected) {}
+            try {
+                engine.render(new DspVoiceProcessor(),
+                        new VoiceProcessor.Params(VoiceProcessor.Preset.ORIGINAL, 0f, 1.0f),
+                        DspNodes.MasterSettings.neutral(), tempDir, null, () -> false);
+                fail("render should fail after close");
+            } catch (IllegalStateException expected) {}
+        } finally {
+            lateStore.close();
+        }
+
+        allowRenderFinish.countDown();
+        renderThread.join(5000);
+        assertFalse("render thread should exit cleanly", renderThread.isAlive());
+        assertNull("render should succeed without store-closed error: " + renderError.get(), renderError.get());
+        assertTrue("owned store must be closed once active render finishes", store.isClosed());
+
+        PcmTrackStore rendered = renderedRef.get();
+        assertNotNull(rendered);
+        assertEquals(32000, rendered.totalFrames());
+        rendered.close();
     }
 
     private static void deleteRecursively(File f) {
