@@ -317,7 +317,7 @@ public class MediaToolsActivity extends BaseToolActivity implements Host {
     }
 
     @Override public void post(Runnable action) {
-        runOnUiThread(action);
+        UiLifecycle.runIfAlive(this, action);
     }
 
     @Override public void pickDocument(String mimeType, Host.UriCallback onResult) {
@@ -327,7 +327,7 @@ public class MediaToolsActivity extends BaseToolActivity implements Host {
         intent.setType(mimeType == null ? "*/*" : mimeType);
         // Read access is enough; the app never needs to write back into the picked document.
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        startActivityForResult(intent, REQUEST_OPEN);
+        UiLifecycle.startActivityForResultSafe(this, intent, REQUEST_OPEN, () -> pendingOpen = null, this::fail);
     }
 
     @Override public void pickDocuments(String mimeType, Host.MultiUriCallback onResult) {
@@ -337,7 +337,7 @@ public class MediaToolsActivity extends BaseToolActivity implements Host {
         intent.setType(mimeType == null ? "*/*" : mimeType);
         intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        startActivityForResult(intent, REQUEST_OPEN_MULTI);
+        UiLifecycle.startActivityForResultSafe(this, intent, REQUEST_OPEN_MULTI, () -> pendingMulti = null, this::fail);
     }
 
     @Override public void createDocument(String suggestedName, String mimeType, Host.UriCallback onResult) {
@@ -347,7 +347,7 @@ public class MediaToolsActivity extends BaseToolActivity implements Host {
         intent.setType(mimeType == null ? "*/*" : mimeType);
         intent.putExtra(Intent.EXTRA_TITLE, suggestedName);
         intent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
-        startActivityForResult(intent, REQUEST_CREATE);
+        UiLifecycle.startActivityForResultSafe(this, intent, REQUEST_CREATE, () -> pendingCreate = null, this::fail);
     }
 
     @Override public void onCancel(Runnable c) {

@@ -529,7 +529,7 @@ public final class TotpQrScannerActivity extends Activity {
                 } finally {
                     Base32Codec.wipe(secretBytes);
                 }
-                runOnUiThread(() -> {
+                UiLifecycle.runIfAlive(TotpQrScannerActivity.this, () -> {
                     releaseCamera();
                     Intent result = new Intent();
                     result.putExtra(EXTRA_ISSUER, parsed.getIssuer());

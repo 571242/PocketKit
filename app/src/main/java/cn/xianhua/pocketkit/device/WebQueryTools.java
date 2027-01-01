@@ -1,5 +1,7 @@
 package cn.xianhua.pocketkit.device;
 
+
+import cn.xianhua.pocketkit.UiLifecycle;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -107,7 +109,7 @@ public final class WebQueryTools {
                 }
                 ui.background(() -> {
                     Http.Response response = Http.get("https://rdap.org/domain/" + domain, "application/rdap+json, application/json");
-                    ui.activity().runOnUiThread(() -> ui.show(renderDomain(domain, response)));
+                    UiLifecycle.runIfAlive(ui.activity(), () -> ui.show(renderDomain(domain, response)));
                 });
             });
             ui.show("输入域名后按「查询」。");
@@ -267,7 +269,7 @@ public final class WebQueryTools {
                     Http.Response response = Http.get(
                             ip.isEmpty() ? "https://ipwho.is/" : "https://ipwho.is/" + ip,
                             "application/json");
-                    ui.activity().runOnUiThread(() -> ui.show(renderIp(ip, response)));
+                    UiLifecycle.runIfAlive(ui.activity(), () -> ui.show(renderIp(ip, response)));
                 });
             });
             ui.show("输入 IP 后按「查询」，或直接留空查询本机。");
@@ -455,7 +457,7 @@ public final class WebQueryTools {
                         sb.append(String.format(Locale.US, "%s：%.2f Mbps（≈ %.2f MB/s，用时 %.2f 秒）\n",
                                 humanSize(size), mbps, mbps / 8d, seconds));
                         final String progressText = sb.toString();
-                        ui.activity().runOnUiThread(() -> ui.show(progressText));
+                        UiLifecycle.runIfAlive(ui.activity(), () -> ui.show(progressText));
                     }
                     if (bestMbps <= 0) {
                         sb.append("\n所有档位均未完成，无法得出速度。\n");
@@ -467,7 +469,7 @@ public final class WebQueryTools {
                     sb.append("\n结果受 Wi-Fi 信号、运营商与对端服务器影响，只代表本次测试当时的状况。");
 
                     final String text = sb.toString();
-                    ui.activity().runOnUiThread(() -> ui.show(text));
+                    UiLifecycle.runIfAlive(ui.activity(), () -> ui.show(text));
                 });
             });
 
@@ -479,7 +481,7 @@ public final class WebQueryTools {
                     long elapsed = System.nanoTime() - start;
                     if (!sample.ok()) {
                         String reason = sample.error != null ? sample.error : ("HTTP " + sample.status);
-                        ui.activity().runOnUiThread(() -> ui.fail(new java.io.IOException("测速失败：" + reason)));
+                        UiLifecycle.runIfAlive(ui.activity(), () -> ui.fail(new java.io.IOException("测速失败：" + reason)));
                         return;
                     }
                     double seconds = elapsed / 1_000_000_000d;
@@ -488,7 +490,7 @@ public final class WebQueryTools {
                             "下载 1 MB 用时 %.2f 秒\n约 %.2f Mbps（≈ %.2f MB/s）\n\n"
                                     + "单次小样本误差较大，需要更准请使用上面的完整测试或专业带宽测速台。",
                             seconds, mbps, mbps / 8d);
-                    ui.activity().runOnUiThread(() -> ui.show(text));
+                    UiLifecycle.runIfAlive(ui.activity(), () -> ui.show(text));
                 });
             });
 
@@ -567,7 +569,7 @@ public final class WebQueryTools {
                     final String text = resolved == null
                             ? "还原失败：无法跟随重定向，或该地址没有跳转。请确认它是可访问的短链。"
                             : "短链：" + url + "\n还原结果：\n" + resolved;
-                    ui.activity().runOnUiThread(() -> ui.show(text));
+                    UiLifecycle.runIfAlive(ui.activity(), () -> ui.show(text));
                 });
             });
             ui.show("输入网址后选择操作。");
@@ -605,7 +607,7 @@ public final class WebQueryTools {
                     }
                 }
                 final String result = text;
-                ui.activity().runOnUiThread(() -> ui.show(result));
+                UiLifecycle.runIfAlive(ui.activity(), () -> ui.show(result));
             });
         }
 
@@ -735,7 +737,7 @@ public final class WebQueryTools {
                         }
                         text = sb.toString();
                     }
-                    ui.activity().runOnUiThread(() -> ui.show(text));
+                    UiLifecycle.runIfAlive(ui.activity(), () -> ui.show(text));
                 });
             });
             ui.show("输入网址后按「获取源码」。");

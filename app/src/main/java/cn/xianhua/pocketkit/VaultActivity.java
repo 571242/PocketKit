@@ -2182,14 +2182,16 @@ public final class VaultActivity extends Activity {
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType("application/octet-stream");
         intent.putExtra(Intent.EXTRA_TITLE, "pocketkit-vault-" + stamp + ".pkv1");
-        startActivityForResult(intent, REQ_EXPORT_BACKUP);
+        UiLifecycle.startActivityForResultSafe(this, intent, REQ_EXPORT_BACKUP, null,
+                ex -> showBanner(ex.getMessage(), true));
     }
 
     private void launchImportBackupPicker() {
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType("*/*");
-        startActivityForResult(intent, REQ_IMPORT_BACKUP);
+        UiLifecycle.startActivityForResultSafe(this, intent, REQ_IMPORT_BACKUP, null,
+                ex -> showBanner(ex.getMessage(), true));
     }
 
     private void performBackupExport(Uri destinationUri) {

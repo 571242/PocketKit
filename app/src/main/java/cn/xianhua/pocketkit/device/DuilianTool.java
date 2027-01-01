@@ -1,5 +1,7 @@
 package cn.xianhua.pocketkit.device;
 
+
+import cn.xianhua.pocketkit.UiLifecycle;
 import java.util.List;
 import java.util.Locale;
 
@@ -96,7 +98,7 @@ public final class DuilianTool {
 
     /** 后台线程里生成，再回主线程显示。 */
     private static void finish(Ui ui, String text) {
-        ui.activity().runOnUiThread(() -> ui.show(text));
+        UiLifecycle.runIfAlive(ui.activity(), () -> ui.show(text));
     }
 
     /** 生成候选并渲染。 */

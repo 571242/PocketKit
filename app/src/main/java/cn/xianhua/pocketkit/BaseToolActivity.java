@@ -158,9 +158,9 @@ public abstract class BaseToolActivity extends Activity {
 
     protected void show(String text) {
         if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
-            runOnUiThread(() -> show(text)); return;
+            UiLifecycle.runIfAlive(this, () -> show(text)); return;
         }
-        if (isFinishing() || isDestroyed()) return;
+        if (!UiLifecycle.isAlive(this)) return;
         String safe = text == null ? "" : text;
         if (output.getParent() == null) {
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
@@ -180,7 +180,7 @@ public abstract class BaseToolActivity extends Activity {
 
     protected void background(Work job) {
         show("正在处理…");
-        workers.execute(() -> { try { job.run(); } catch (Exception | LinkageError ex) { runOnUiThread(() -> fail(ex)); } });
+        workers.execute(() -> { try { job.run(); } catch (Exception | LinkageError ex) { UiLifecycle.runIfAlive(this, () -> fail(ex)); } });
     }
 
     @Override protected void onDestroy() { workers.shutdownNow(); super.onDestroy(); }

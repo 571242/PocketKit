@@ -1,5 +1,7 @@
 package cn.xianhua.pocketkit.device;
 
+
+import cn.xianhua.pocketkit.UiLifecycle;
 import android.content.ContentResolver;
 import android.content.Intent;
 import android.database.Cursor;
@@ -76,7 +78,7 @@ public final class AnimeSearchTool {
                 }
             }
             final String result = text;
-            ui.activity().runOnUiThread(() -> quotaLabel.setText(result.replace('\n', ' ')));
+            UiLifecycle.runIfAlive(ui.activity(), () -> quotaLabel.setText(result.replace('\n', ' ')));
         }));
 
         ui.button("选择图片", () -> {
@@ -111,18 +113,18 @@ public final class AnimeSearchTool {
                     bytes = readBytes(ui.activity().getContentResolver(), picked[0]);
                     error = null;
                 } catch (Exception ex) {
-                    ui.activity().runOnUiThread(() -> ui.fail(new IllegalStateException(
+                    UiLifecycle.runIfAlive(ui.activity(), () -> ui.fail(new IllegalStateException(
                             "读取图片失败：" + ex.getMessage())));
                     return;
                 }
                 if (error == null && bytes.length > MAX_UPLOAD_BYTES) {
-                    ui.activity().runOnUiThread(() -> ui.fail(new IllegalStateException(String.format(
+                    UiLifecycle.runIfAlive(ui.activity(), () -> ui.fail(new IllegalStateException(String.format(
                             Locale.US, "图片太大（%s），超过单次上传上限 %s。请先裁剪或压缩后再试。",
                             cn.xianhua.pocketkit.core.SizeFmt.bytes(bytes.length),
                             cn.xianhua.pocketkit.core.SizeFmt.bytes(MAX_UPLOAD_BYTES)))));
                     return;
                 }
-                ui.activity().runOnUiThread(() -> confirmAndUpload(ui, bytes, pickedName[0]));
+                UiLifecycle.runIfAlive(ui.activity(), () -> confirmAndUpload(ui, bytes, pickedName[0]));
             });
         });
 
@@ -151,7 +153,7 @@ public final class AnimeSearchTool {
     private static void upload(Ui ui, byte[] bytes) {
         ui.background(() -> {
             Http.Response response = postImage(bytes);
-            ui.activity().runOnUiThread(() -> ui.show(render(response)));
+            UiLifecycle.runIfAlive(ui.activity(), () -> ui.show(render(response)));
         });
     }
 

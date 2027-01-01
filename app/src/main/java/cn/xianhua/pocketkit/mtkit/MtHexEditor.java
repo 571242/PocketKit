@@ -1,5 +1,7 @@
 package cn.xianhua.pocketkit.mtkit;
 
+
+import cn.xianhua.pocketkit.UiLifecycle;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.Dialog;
@@ -53,7 +55,7 @@ public final class MtHexEditor {
             try {
                 HexBuffer buffer = HexBuffer.open(host, source);
                 byte[] firstPage = buffer.readSlice(0L, PAGE_SIZE);
-                host.runOnUiThread(() -> {
+                UiLifecycle.runIfAlive(host, () -> {
                     if (!MtTheme.alive(host)) {
                         buffer.close();
                         return;
@@ -61,7 +63,7 @@ public final class MtHexEditor {
                     new Session(host, theme, source, buffer, firstPage, onSaved, saveAs).show();
                 });
             } catch (Throwable ex) {
-                host.runOnUiThread(() -> MtTheme.showError(host, "无法打开十六进制编辑器", ex));
+                UiLifecycle.runIfAlive(host, () -> MtTheme.showError(host, "无法打开十六进制编辑器", ex));
             } finally {
                 loader.shutdown();
             }
@@ -524,7 +526,7 @@ public final class MtHexEditor {
                         hit = buffer.searchForward(pattern, 0L, searchCancel);
                     }
                     final long found = hit;
-                    host.runOnUiThread(() -> {
+                    UiLifecycle.runIfAlive(host, () -> {
                         if (!MtTheme.alive(host)) return;
                         if (found >= 0) {
                             lastSearchOffset = found;
@@ -538,7 +540,7 @@ public final class MtHexEditor {
                         }
                     });
                 } catch (Throwable ex) {
-                    host.runOnUiThread(() -> MtTheme.showError(host, "检索失败", ex));
+                    UiLifecycle.runIfAlive(host, () -> MtTheme.showError(host, "检索失败", ex));
                 }
             });
         }
@@ -565,7 +567,7 @@ public final class MtHexEditor {
                             worker.execute(() -> {
                                 try {
                                     long newSize = buffer.save(backup);
-                                    host.runOnUiThread(() -> {
+                                    UiLifecycle.runIfAlive(host, () -> {
                                         if (!MtTheme.alive(host)) return;
                                         reloadCurrentPage(false);
                                         refreshHeaderAndButtons();
@@ -573,7 +575,7 @@ public final class MtHexEditor {
                                         if (onSaved != null) onSaved.onSaved(newSize);
                                     });
                                 } catch (Throwable ex) {
-                                    host.runOnUiThread(() -> MtTheme.showError(host, "写回失败", ex));
+                                    UiLifecycle.runIfAlive(host, () -> MtTheme.showError(host, "写回失败", ex));
                                 }
                             });
                         })
@@ -583,10 +585,10 @@ public final class MtHexEditor {
                 worker.execute(() -> {
                     try {
                         byte[] data = buffer.exportPatchedBytes(MAX_SAVE_AS_BYTES);
-                        host.runOnUiThread(() -> saveAs.saveAs(source.name(), data,
+                        UiLifecycle.runIfAlive(host, () -> saveAs.saveAs(source.name(), data,
                                 () -> Toast.makeText(host, "已另存到目标目录", Toast.LENGTH_SHORT).show()));
                     } catch (Throwable ex) {
-                        host.runOnUiThread(() -> MtTheme.showError(host, "导出失败", ex));
+                        UiLifecycle.runIfAlive(host, () -> MtTheme.showError(host, "导出失败", ex));
                     }
                 });
             } else {

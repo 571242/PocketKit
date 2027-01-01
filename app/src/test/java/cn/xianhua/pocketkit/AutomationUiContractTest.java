@@ -22,7 +22,7 @@ public final class AutomationUiContractTest {
         require(a.contains("extends BaseToolActivity")&&a.contains("supports(String id)"),"C01 host");
         require(a.replaceAll("\\s+", "").contains("pendingScriptId=current.id")&&a.contains("store.saveDraft(current)")&&a.contains("consumePickerResult")&&a.contains("store.load(scriptId)")&&a.contains("encodeDraft"),"picker draft save/reload");
         require(a.contains("script_id")&&a.contains("导出此脚本")&&a.contains("ACTION_CREATE_DOCUMENT"),"entry and export");
-        require(a.contains("new Thread")&&a.contains("readAll(in)")&&a.contains("TemplateStore(this).saveBytes"),"SAF off-main IO");
+        require(a.contains("workers.execute(")&&a.contains("readAll(in)")&&a.contains("TemplateStore(this).saveBytes"),"SAF off-main IO");
         require(a.contains("AutomationRuntime.addListener")&&a.contains("AutomationRuntime.removeListener")&&a.contains("POST_NOTIFICATIONS")&&a.contains("OnBackInvokedDispatcher")&&!a.contains("registerReceiver"),"runtime/lint/back lifecycle");
         require(e.contains("renderBranch(box,s,depth)")&&e.contains("otherwise?s.otherwise:s.children")&&e.contains("renderList(block,list,depth+1")&&e.contains("上移")&&e.contains("下移"),"branch containers render the nested tree and ordering");
         require(e.contains("后续动作使用最近匹配位置")&&e.contains("识别结果变量")&&e.contains("识别/循环间隔")&&e.contains("大于"),"runner controls");

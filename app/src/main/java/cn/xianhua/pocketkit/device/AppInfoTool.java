@@ -1,5 +1,7 @@
 package cn.xianhua.pocketkit.device;
 
+
+import cn.xianhua.pocketkit.UiLifecycle;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ClipData;
@@ -563,7 +565,7 @@ public final class AppInfoTool {
                     }
                 }
                 final long written = total;
-                ui.activity().runOnUiThread(() -> ui.show("已成功另存 APK（" + SizeFmt.bytes(written) + "）：\n" + fileName));
+                UiLifecycle.runIfAlive(ui.activity(), () -> ui.show("已成功另存 APK（" + SizeFmt.bytes(written) + "）：\n" + fileName));
             });
         });
     }
@@ -587,7 +589,7 @@ public final class AppInfoTool {
                     .authority(ui.activity().getPackageName() + ".manager.share")
                     .appendPath(staged.getName())
                     .build();
-            ui.activity().runOnUiThread(() -> {
+            UiLifecycle.runIfAlive(ui.activity(), () -> {
                 Intent send = new Intent(Intent.ACTION_SEND)
                         .setType("application/vnd.android.package-archive")
                         .putExtra(Intent.EXTRA_STREAM, contentUri)
@@ -627,7 +629,7 @@ public final class AppInfoTool {
                 } finally {
                     bitmap.recycle();
                 }
-                ui.activity().runOnUiThread(() -> ui.show("已保存应用图标（" + size + "×" + size + " PNG）：" + fileName));
+                UiLifecycle.runIfAlive(ui.activity(), () -> ui.show("已保存应用图标（" + size + "×" + size + " PNG）：" + fileName));
             });
         });
     }

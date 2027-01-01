@@ -1,5 +1,7 @@
 package cn.xianhua.pocketkit.remote;
 
+
+import cn.xianhua.pocketkit.UiLifecycle;
 import android.app.AlertDialog;
 import android.content.Context;
 import android.graphics.Color;
@@ -333,12 +335,12 @@ public final class RemotePanel {
                     pending.add(session);
                 }
                 if (context instanceof android.app.Activity) {
-                    ((android.app.Activity) context).runOnUiThread(() -> adopt(session));
+                    UiLifecycle.runIfAlive(((android.app.Activity) context), () -> adopt(session));
                 }
             } catch (SftpHostKeys.Rejected e) {
                 closeQuietly(session.client);
                 if (context instanceof android.app.Activity) {
-                    ((android.app.Activity) context).runOnUiThread(() -> confirmHostKey(saved, e));
+                    UiLifecycle.runIfAlive(((android.app.Activity) context), () -> confirmHostKey(saved, e));
                 } else say(e.getMessage());
             } catch (Exception e) {
                 closeQuietly(session.client);
@@ -446,7 +448,7 @@ public final class RemotePanel {
                 }
                 List<RemoteClient.Entry> entries = session.client.list(path);
                 if (context instanceof android.app.Activity) {
-                    ((android.app.Activity) context).runOnUiThread(() -> {
+                    UiLifecycle.runIfAlive(((android.app.Activity) context), () -> {
                         if (released) return;
                         session.path = path;
                         session.entries.clear();
@@ -613,7 +615,7 @@ public final class RemotePanel {
                 say("已上传 " + file.getName() + " → " + destination);
                 List<RemoteClient.Entry> entries = session.client.list(session.path);
                 if (context instanceof android.app.Activity) {
-                    ((android.app.Activity) context).runOnUiThread(() -> {
+                    UiLifecycle.runIfAlive(((android.app.Activity) context), () -> {
                         if (released) return;
                         session.entries.clear();
                         session.entries.addAll(entries);
@@ -834,7 +836,7 @@ public final class RemotePanel {
             return;
         }
         if (context instanceof android.app.Activity) {
-            ((android.app.Activity) context).runOnUiThread(() -> {
+            UiLifecycle.runIfAlive(((android.app.Activity) context), () -> {
                 if (!released && status != null) status.setText(message);
             });
         } else {
