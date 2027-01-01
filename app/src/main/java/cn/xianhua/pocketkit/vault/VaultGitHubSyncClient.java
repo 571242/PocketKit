@@ -96,6 +96,8 @@ public final class VaultGitHubSyncClient {
                 .writeTimeout(30, TimeUnit.SECONDS)
                 .followRedirects(false)
                 .followSslRedirects(false)
+                .addInterceptor(HttpsOnlyInterceptor.INSTANCE)
+                .addNetworkInterceptor(HttpsOnlyInterceptor.INSTANCE)
                 .addInterceptor(VaultGitHubSyncClient::enforceGitHubApiHost);
         if (testTransportInterceptor != null) {
             builder.addInterceptor(testTransportInterceptor);

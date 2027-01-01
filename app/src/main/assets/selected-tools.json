@@ -904,5 +904,14 @@
     "enhancements": [
       "OpenAI 兼容接口档案加密存储、模型列表拉取与一键连通性延迟测试、可折叠参数与提示词预设、多轮流式 SSE 对话（发送/停止/复制/重新生成/清空）及可选 CommonMark 渲染"
     ]
+  },
+  {
+    "id": "D06",
+    "name": "离线密码保险库",
+    "category": "安全与隐私",
+    "module": "VaultActivity",
+    "enhancements": [
+      "零知识 PKV1 加密存储（Argon2id + AES-256-GCM）、账号密码与安全笔记分类检索、生物识别解锁、文档暂存与逐行凭据提取、内置高强度密码生成、加密备份导入导出与 WebDAV/GitHub 密文同步"
+    ]
   }
 ]
