@@ -41,8 +41,10 @@ def main():
     if not supported: raise AssertionError('coverage has no supportedIds; compiled reflection evidence is required')
     assert supported == ids, f'compiled support mismatch missing={sorted(ids-supported)} extra={sorted(supported-ids)}'
     assert coverage.get('source') == 'compiled-reflection', 'coverage is not compiled reflection evidence'
-    removed = {'009','093','098','099','110','112','049','010','022','095','097','106','111','113'}
+    removed = {'009','093','098','099','110','112','049'}
+    restored = {'010','022','072','095','097','106','111','113'}
     assert not (ids & removed), f'removed IDs still in source catalog: {sorted(ids & removed)}'
+    assert restored.issubset(ids), f'restored tool IDs missing from source catalog: {sorted(restored - ids)}'
     assert '034' in ids, '034 (OCR) must be present in final catalog'
     with zipfile.ZipFile(args.apk) as z, args.apk.open('rb') as stream:
         names = z.namelist()
@@ -50,6 +52,7 @@ def main():
         assert apk_catalog == catalog, 'APK selected-tools.json differs from source catalog'
         apk_ids = {str(row['id']) for row in apk_catalog}
         assert not (apk_ids & removed), f'removed IDs in APK catalog: {sorted(apk_ids & removed)}'
+        assert restored.issubset(apk_ids), f'restored tool IDs missing from APK catalog: {sorted(restored - apk_ids)}'
         assert '034' in apk_ids, '034 (OCR) missing from APK catalog'
         dex = [n for n in names if n.startswith('classes') and n.endswith('.dex') and '/' not in n]
         assert dex and 'classes.dex' in dex, 'missing DEX'

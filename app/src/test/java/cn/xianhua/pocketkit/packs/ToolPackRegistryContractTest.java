@@ -1,6 +1,5 @@
 package cn.xianhua.pocketkit.packs;
 
-import cn.xianhua.pocketkit.RemovedToolNotice;
 import cn.xianhua.pocketkit.TestPaths;
 import cn.xianhua.pocketkit.ToolDescriptions;
 import cn.xianhua.pocketkit.ToolRegistry;
@@ -49,13 +48,13 @@ public final class ToolPackRegistryContractTest {
     }
 
     @Test
-    public void packCatalogAlignsWithRemovedToolNoticeAndPreservesGuardrails() throws Exception {
-        for (String retiredId : RemovedToolNotice.allIds()) {
-            PackCatalog.PackSpec spec = PackCatalog.findByToolId(retiredId);
-            assertNotNull("Missing optional pack spec for retired tool " + retiredId, spec);
-            assertEquals(retiredId, spec.toolId);
-            assertNotNull(PackCatalog.findByPackId(spec.packId));
-            assertTrue("Expected positive byte size for " + retiredId, spec.expectedBytes > 0);
+    public void packCatalogAndUiEntryPointsPreserveGuardrails() throws Exception {
+        assertFalse("PackCatalog must not be empty", PackCatalog.all().isEmpty());
+        for (PackCatalog.PackSpec spec : PackCatalog.all()) {
+            assertNotNull("Missing pack spec", spec);
+            assertEquals(spec, PackCatalog.findByToolId(spec.toolId));
+            assertEquals(spec, PackCatalog.findByPackId(spec.packId));
+            assertTrue("Expected positive byte size for " + spec.toolId, spec.expectedBytes > 0);
         }
 
         Path root = TestPaths.repoRoot();
@@ -66,10 +65,9 @@ public final class ToolPackRegistryContractTest {
         String downloader = TestPaths.readUtf8(root.resolve("app/src/main/java/cn/xianhua/pocketkit/packs/HttpPackDownloader.java"));
 
         assertTrue("MainActivity must wire openToolPackManager", mainActivity.contains("openToolPackManager("));
-        assertTrue("MainActivity must offer pack install CTA in RemovedToolNotice", mainActivity.contains("安装扩展包"));
         assertTrue("UpdateSheet must expose ToolPackManagerSheet entry", updateSheet.contains("打开扩展工具包管理"));
         assertTrue("LabsSheet must expose ToolPackManagerSheet entry", labsSheet.contains("扩展工具包管理"));
-        assertTrue("ToolPackManagerSheet must preserve DATA_SAFE_NOTE", managerSheet.contains("RemovedToolNotice.DATA_SAFE_NOTE"));
+        assertTrue("ToolPackManagerSheet must preserve DATA_SAFE_NOTE", managerSheet.contains("DATA_SAFE_NOTE"));
         assertFalse("ToolPackManagerSheet must not hand off downloads to ACTION_VIEW", managerSheet.contains("ACTION_VIEW"));
         assertFalse("HttpPackDownloader must not hand off downloads to ACTION_VIEW", downloader.contains("ACTION_VIEW"));
     }

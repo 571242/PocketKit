@@ -237,7 +237,12 @@ public final class SafeRemoteClient implements RemoteClient {
     private RemoteClient requireOpenClient() throws IOException {
         if (closed) throw new IOException("连接已关闭");
         RemoteClient current = delegate;
-        if (current == null) throw new IOException("连接已断开");
+        if (current == null || (current instanceof FtpClient && ((FtpClient) current).isPoisoned())) {
+            if (reconnector != null) {
+                return reconnectOnce(current);
+            }
+            if (current == null) throw new IOException("连接已断开");
+        }
         return current;
     }
 

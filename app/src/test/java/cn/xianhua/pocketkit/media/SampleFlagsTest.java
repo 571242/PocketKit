@@ -1,26 +1,20 @@
 package cn.xianhua.pocketkit.media;
 
+import android.media.MediaCodec;
+import android.media.MediaExtractor;
+
+import org.junit.Test;
+
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
-import android.media.MediaCodec;
-import android.media.MediaExtractor;
-import org.junit.Test;
-
-/** Pure-Java JUnit 4 tests for {@link SampleFlags}. */
-public final class SampleFlagsTest {
+public class SampleFlagsTest {
 
     @Test
-    public void zeroFlagsMapToZeroOnBothTargets() throws Exception {
-        assertEquals(0, SampleFlags.convert(0, SampleFlags.Target.MUXER));
-        assertEquals(0, SampleFlags.convert(0, SampleFlags.Target.DECODER_INPUT));
+    public void mapsSyncAndZeroFlagsForBothTargets() throws Exception {
         assertEquals(0, SampleFlags.forMuxer(0));
         assertEquals(0, SampleFlags.forDecoderInput(0));
-    }
-
-    @Test
-    public void syncFlagMapsToKeyFrameOnBothTargets() throws Exception {
         assertEquals(MediaCodec.BUFFER_FLAG_KEY_FRAME,
                 SampleFlags.forMuxer(MediaExtractor.SAMPLE_FLAG_SYNC));
         assertEquals(MediaCodec.BUFFER_FLAG_KEY_FRAME,
@@ -28,7 +22,43 @@ public final class SampleFlagsTest {
     }
 
     @Test
-    public void encryptedFlagIsRejectedOnBothTargets() {
+    public void partialFrameAllowedForDecoderButRefusedForMuxer() throws Exception {
+        int decoderFlags = SampleFlags.forDecoderInput(
+                MediaExtractor.SAMPLE_FLAG_SYNC | MediaExtractor.SAMPLE_FLAG_PARTIAL_FRAME);
+        assertEquals(MediaCodec.BUFFER_FLAG_KEY_FRAME | MediaCodec.BUFFER_FLAG_PARTIAL_FRAME, decoderFlags);
+
+        try {
+            SampleFlags.forMuxer(MediaExtractor.SAMPLE_FLAG_PARTIAL_FRAME);
+            fail("Expected SampleFlags.Unsupported for partial frame sent to muxer");
+        } catch (SampleFlags.Unsupported expected) {
+            // Expected
+        }
+    }
+
+    @Test
+    public void encryptedSamplesAreRefusedForBothTargets() {
+        try {
+            SampleFlags.forMuxer(MediaExtractor.SAMPLE_FLAG_ENCRYPTED);
+            fail("Expected SampleFlags.Unsupported for encrypted sample in muxer");
+        } catch (SampleFlags.Unsupported expected) {
+            // Expected
+        }
+        try {
+            SampleFlags.forDecoderInput(MediaExtractor.SAMPLE_FLAG_ENCRYPTED);
+            fail("Expected SampleFlags.Unsupported for encrypted sample in decoder");
+        } catch (SampleFlags.Unsupported expected) {
+            // Expected
+        }
+    }
+
+    @Test
+    public void zeroFlagsMapToZeroViaConvertOnBothTargets() throws Exception {
+        assertEquals(0, SampleFlags.convert(0, SampleFlags.Target.MUXER));
+        assertEquals(0, SampleFlags.convert(0, SampleFlags.Target.DECODER_INPUT));
+    }
+
+    @Test
+    public void encryptedFlagCombinationsAreRejectedWithDrmMessageOnBothTargets() {
         int[] cases = {
                 MediaExtractor.SAMPLE_FLAG_ENCRYPTED,
                 MediaExtractor.SAMPLE_FLAG_ENCRYPTED | MediaExtractor.SAMPLE_FLAG_SYNC,
@@ -51,7 +81,7 @@ public final class SampleFlagsTest {
     }
 
     @Test
-    public void partialFrameRejectedOnMuxerAndMappedOnDecoderInput() throws Exception {
+    public void partialFrameMuxerMessageAndDecoderCollisionSafety() throws Exception {
         try {
             SampleFlags.forMuxer(MediaExtractor.SAMPLE_FLAG_PARTIAL_FRAME);
             fail("Expected Unsupported on MUXER for PARTIAL_FRAME");
@@ -64,16 +94,12 @@ public final class SampleFlagsTest {
                     MediaExtractor.SAMPLE_FLAG_SYNC | MediaExtractor.SAMPLE_FLAG_PARTIAL_FRAME);
             fail("Expected Unsupported on MUXER for SYNC|PARTIAL_FRAME");
         } catch (SampleFlags.Unsupported expected) {
+            // Expected
         }
 
         int decodedPartial = SampleFlags.forDecoderInput(MediaExtractor.SAMPLE_FLAG_PARTIAL_FRAME);
         assertEquals(MediaCodec.BUFFER_FLAG_PARTIAL_FRAME, decodedPartial);
         // Must NOT collide with MediaCodec.BUFFER_FLAG_END_OF_STREAM (value 4).
         assertEquals(0, decodedPartial & MediaCodec.BUFFER_FLAG_END_OF_STREAM);
-
-        int decodedSyncPartial = SampleFlags.forDecoderInput(
-                MediaExtractor.SAMPLE_FLAG_SYNC | MediaExtractor.SAMPLE_FLAG_PARTIAL_FRAME);
-        assertEquals(MediaCodec.BUFFER_FLAG_KEY_FRAME | MediaCodec.BUFFER_FLAG_PARTIAL_FRAME,
-                decodedSyncPartial);
     }
 }

@@ -6,6 +6,7 @@ import cn.xianhua.pocketkit.vault.VaultDocument;
 import cn.xianhua.pocketkit.vault.VaultEntry;
 import cn.xianhua.pocketkit.vault.VaultException;
 import cn.xianhua.pocketkit.vault.VaultSession;
+import cn.xianhua.pocketkit.vault.VaultSessionManager;
 import cn.xianhua.pocketkit.vault.VaultStore;
 
 import java.io.File;
@@ -18,30 +19,58 @@ import java.util.Objects;
 
 /**
  * Vault-backed store for {@link LlmProfile} records persisted exclusively inside PocketKit's
- * {@code PKV1} encrypted vault via {@link VaultSession} and {@link VaultStore}.
+ * {@code PKV1} encrypted vault via {@link VaultSessionManager}, {@link VaultSession}, and
+ * {@link VaultStore}.
  *
- * <p>On Android, {@link #defaultStoreForContext(Context)} targets
- * {@code Context.getNoBackupFilesDir()/vault/vault.pkv1}. All profile writes use Argon2id
- * and AES-256-GCM with a fresh 32-byte salt and 12-byte nonce per save. When the underlying
- * {@link VaultSession} is locked or closed, all decrypted {@link LlmProfile} instances cached
- * or issued by this store are immediately zeroized and cleared from memory.
+ * <p>On Android, {@link #forContext(Context)} attaches to the process-wide
+ * {@link VaultSessionManager} targeting {@code Context.getNoBackupFilesDir()/vault/vault.pkv1}.
+ * All profile writes serialize through the authoritative {@link VaultSession} using Argon2id and
+ * AES-256-GCM with a fresh 32-byte salt and 12-byte nonce per save. When the underlying session
+ * is locked or closed, all decrypted {@link LlmProfile} instances cached or issued by this store
+ * are immediately zeroized and cleared from memory.
  */
 public final class VaultLlmProfileStore implements AutoCloseable {
 
-    private final VaultSession session;
-    private final Runnable lockListener;
+    private final VaultSessionManager sessionManager;
+    private final VaultSession directSession;
+    private final Runnable directLockListener;
+    private final VaultSession.DocumentListener directDocumentListener;
+    private final VaultSessionManager.SessionListener managerListener;
     private final List<WeakReference<LlmProfile>> trackedProfiles = new ArrayList<>();
     private VaultDocument cachedDocument;
     private List<LlmProfile> cachedAllProfiles = Collections.emptyList();
 
     private VaultLlmProfileStore(VaultSession session) {
-        this.session = Objects.requireNonNull(session, "session");
-        this.lockListener = this::clearDecryptedProfiles;
-        this.session.addLockListener(this.lockListener);
+        this.sessionManager = null;
+        this.directSession = Objects.requireNonNull(session, "session");
+        this.managerListener = null;
+        this.directLockListener = this::clearDecryptedProfiles;
+        this.directDocumentListener = this::onExternalDocumentUpdated;
+        this.directSession.addLockListener(this.directLockListener);
+        this.directSession.addDocumentListener(this.directDocumentListener);
+    }
+
+    private VaultLlmProfileStore(VaultSessionManager sessionManager) {
+        this.sessionManager = Objects.requireNonNull(sessionManager, "sessionManager");
+        this.directSession = null;
+        this.directLockListener = null;
+        this.directDocumentListener = null;
+        this.managerListener = new VaultSessionManager.SessionListener() {
+            @Override
+            public void onDocumentUpdated(VaultDocument document) {
+                onExternalDocumentUpdated(document);
+            }
+
+            @Override
+            public void onVaultLocked(VaultSessionManager.LockReason reason) {
+                clearDecryptedProfiles();
+            }
+        };
+        this.sessionManager.addListener(this.managerListener);
     }
 
     /**
-     * Opens the default local {@code PKV1} vault store under
+     * Opens the canonical default local {@code PKV1} vault store under
      * {@code context.getNoBackupFilesDir()/vault/vault.pkv1}.
      */
     public static VaultStore defaultStoreForContext(Context context) {
@@ -49,10 +78,26 @@ public final class VaultLlmProfileStore implements AutoCloseable {
     }
 
     /**
-     * Opens a host-JVM atomic {@code PKV1} vault store inside {@code directory}.
+     * Opens a canonical host-JVM atomic {@code PKV1} vault store inside {@code directory}.
      */
     public static VaultStore forDirectory(File directory) {
         return VaultStore.forDirectory(directory);
+    }
+
+    /**
+     * Attaches an LLM profile store view to the process-wide {@link VaultSessionManager} for
+     * {@code context}. Call {@link #detach()} or {@link #close()} when the owning screen stops
+     * to unregister listeners without locking the shared vault session.
+     */
+    public static VaultLlmProfileStore forContext(Context context) {
+        return open(VaultSessionManager.forContext(context));
+    }
+
+    /**
+     * Attaches an LLM profile store view to a shared {@link VaultSessionManager}.
+     */
+    public static VaultLlmProfileStore open(VaultSessionManager sessionManager) {
+        return new VaultLlmProfileStore(sessionManager);
     }
 
     /**
@@ -79,7 +124,10 @@ public final class VaultLlmProfileStore implements AutoCloseable {
     }
 
     public boolean isLocked() {
-        return session.isLocked();
+        if (sessionManager != null) {
+            return !sessionManager.isUnlocked();
+        }
+        return directSession.isLocked();
     }
 
     /**
@@ -109,7 +157,7 @@ public final class VaultLlmProfileStore implements AutoCloseable {
     public synchronized LlmProfile findProfileById(String profileId) throws VaultException {
         if (profileId == null || profileId.isEmpty()) {
             // Still enforce lock check so locked sessions fail closed consistently.
-            session.getDocument();
+            requireDocument();
             return null;
         }
         for (LlmProfile profile : loadAllProfilesLocked()) {
@@ -121,37 +169,40 @@ public final class VaultLlmProfileStore implements AutoCloseable {
     }
 
     /**
-     * Persists a new or updated {@link LlmProfile} through {@link VaultSession#upsertEntry(VaultEntry)}.
+     * Persists a new or updated {@link LlmProfile} atomically through {@link VaultSession#mutate}.
      */
     public synchronized LlmProfile saveProfile(LlmProfile profile) throws VaultException {
         if (profile == null) {
             throw new VaultException(VaultException.ErrorCode.INVALID_FORMAT, "LLM profile must not be null");
         }
-        VaultDocument current = session.getDocument();
-        VaultEntry existing = findVaultEntryById(current, profile.getId());
-        LlmProfile normalized = profile;
-        if (existing != null) {
-            if (!LlmProfileMapper.isLlmProfileEntry(existing)) {
-                throw new VaultException(
-                        VaultException.ErrorCode.INVALID_FORMAT,
-                        "Entry ID belongs to a non-LLM vault entry");
+        final VaultEntry[] savedEntryHolder = new VaultEntry[1];
+        VaultDocument savedDoc = mutateSession(current -> {
+            VaultEntry existing = findVaultEntryById(current, profile.getId());
+            LlmProfile normalized = profile;
+            if (existing != null) {
+                if (!LlmProfileMapper.isLlmProfileEntry(existing)) {
+                    throw new VaultException(
+                            VaultException.ErrorCode.INVALID_FORMAT,
+                            "Entry ID belongs to a non-LLM vault entry");
+                }
+                if (profile.getRevision() <= existing.getRevision()) {
+                    long nextUpdatedAt = profile.getUpdatedAtEpochMs() > existing.getUpdatedAtEpochMs()
+                            ? profile.getUpdatedAtEpochMs()
+                            : Math.max(System.currentTimeMillis(), existing.getUpdatedAtEpochMs() + 1L);
+                    normalized = profile.toBuilder()
+                            .createdAtEpochMs(existing.getCreatedAtEpochMs())
+                            .updatedAtEpochMs(nextUpdatedAt)
+                            .revision(existing.getRevision() + 1L)
+                            .build();
+                }
             }
-            if (profile.getRevision() <= existing.getRevision()) {
-                long nextUpdatedAt = profile.getUpdatedAtEpochMs() > existing.getUpdatedAtEpochMs()
-                        ? profile.getUpdatedAtEpochMs()
-                        : Math.max(System.currentTimeMillis(), existing.getUpdatedAtEpochMs() + 1L);
-                normalized = profile.toBuilder()
-                        .createdAtEpochMs(existing.getCreatedAtEpochMs())
-                        .updatedAtEpochMs(nextUpdatedAt)
-                        .revision(existing.getRevision() + 1L)
-                        .build();
-            }
-        }
-
-        VaultEntry entry = LlmProfileMapper.toVaultEntry(normalized);
-        VaultDocument savedDoc = session.upsertEntry(entry);
+            VaultEntry entry = LlmProfileMapper.toVaultEntry(normalized);
+            savedEntryHolder[0] = entry;
+            return current.withUpsertedEntry(entry);
+        });
         refreshCacheLocked(savedDoc);
 
+        VaultEntry entry = savedEntryHolder[0];
         for (LlmProfile saved : cachedAllProfiles) {
             if (saved.getId().equals(entry.getId())) {
                 return saved;
@@ -163,44 +214,96 @@ public final class VaultLlmProfileStore implements AutoCloseable {
     }
 
     /**
-     * Soft-deletes (tombstones) an LLM profile via {@link VaultSession#deleteEntry(String, long)}.
+     * Soft-deletes (tombstones) an LLM profile atomically through {@link VaultSession#mutate}.
      * Non-LLM vault entries are never modified.
      */
     public synchronized void deleteProfile(String profileId, long deletedAtEpochMs) throws VaultException {
         Objects.requireNonNull(profileId, "profileId");
-        VaultDocument current = session.getDocument();
-        VaultEntry existing = findVaultEntryById(current, profileId);
-        if (existing == null) {
-            return;
-        }
-        if (!LlmProfileMapper.isLlmProfileEntry(existing)) {
-            throw new VaultException(
-                    VaultException.ErrorCode.INVALID_FORMAT,
-                    "Entry ID belongs to a non-LLM vault entry");
-        }
-        VaultDocument savedDoc = session.deleteEntry(profileId, deletedAtEpochMs);
+        VaultDocument savedDoc = mutateSession(current -> {
+            VaultEntry existing = findVaultEntryById(current, profileId);
+            if (existing == null) {
+                return current;
+            }
+            if (!LlmProfileMapper.isLlmProfileEntry(existing)) {
+                throw new VaultException(
+                        VaultException.ErrorCode.INVALID_FORMAT,
+                        "Entry ID belongs to a non-LLM vault entry");
+            }
+            return current.withDeletedEntry(profileId, deletedAtEpochMs);
+        });
         refreshCacheLocked(savedDoc);
     }
 
     /**
-     * Locks the underlying {@link VaultSession}, zeroizing both the master password buffer
-     * and all decrypted {@link LlmProfile} secrets tracked by this store.
+     * Unregisters listeners from the underlying {@link VaultSessionManager} or {@link VaultSession}
+     * and clears cached decrypted profiles without locking a shared {@link VaultSessionManager}.
+     */
+    public void detach() {
+        if (sessionManager != null) {
+            sessionManager.removeListener(managerListener);
+        } else if (directSession != null) {
+            directSession.removeLockListener(directLockListener);
+            directSession.removeDocumentListener(directDocumentListener);
+        }
+        clearDecryptedProfiles();
+    }
+
+    /**
+     * Locks the underlying {@link VaultSessionManager} or {@link VaultSession}, zeroizing both the
+     * master password buffer and all decrypted {@link LlmProfile} secrets tracked by this store.
      */
     public void lock() {
-        session.lock();
+        if (sessionManager != null) {
+            sessionManager.lock();
+        } else {
+            directSession.lock();
+        }
     }
 
     @Override
     public void close() {
-        lock();
+        if (sessionManager != null) {
+            detach();
+        } else {
+            lock();
+        }
+    }
+
+    private VaultDocument requireDocument() throws VaultException {
+        if (sessionManager != null) {
+            return sessionManager.getDocument();
+        }
+        return directSession.getDocument();
+    }
+
+    private VaultDocument mutateSession(VaultSession.DocumentMutator mutator) throws VaultException {
+        if (sessionManager != null) {
+            return sessionManager.mutate(mutator);
+        }
+        return directSession.mutate(mutator);
     }
 
     private List<LlmProfile> loadAllProfilesLocked() throws VaultException {
-        VaultDocument doc = session.getDocument();
+        VaultDocument doc = requireDocument();
         if (doc != cachedDocument) {
             refreshCacheLocked(doc);
         }
         return cachedAllProfiles;
+    }
+
+    private synchronized void onExternalDocumentUpdated(VaultDocument doc) {
+        if (doc == null) {
+            return;
+        }
+        if (cachedDocument != null && doc.getRevision() < cachedDocument.getRevision()) {
+            return;
+        }
+        try {
+            refreshCacheLocked(doc);
+        } catch (VaultException ignored) {
+            // Invalidate cache so next explicit read surfaces any VaultException cleanly.
+            cachedDocument = null;
+        }
     }
 
     private void refreshCacheLocked(VaultDocument doc) throws VaultException {
@@ -248,7 +351,7 @@ public final class VaultLlmProfileStore implements AutoCloseable {
 
     @Override
     public synchronized String toString() {
-        return "VaultLlmProfileStore{locked=" + session.isLocked()
+        return "VaultLlmProfileStore{locked=" + isLocked()
                 + ", cachedProfiles=" + cachedAllProfiles.size()
                 + ", redacted=true}";
     }

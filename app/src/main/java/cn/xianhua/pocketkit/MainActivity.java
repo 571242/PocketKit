@@ -18,6 +18,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.*;
+import cn.xianhua.pocketkit.totp.TotpActivity;
 import java.util.*;
 
 public final class MainActivity extends BaseToolActivity {
@@ -231,9 +232,10 @@ public final class MainActivity extends BaseToolActivity {
         updateBtn.setPadding(0, 0, 0, 0);
         updateBtn.setMinWidth(dp(44)); updateBtn.setMinHeight(dp(44));
         updateBtn.setBackground(ToolUi.ripple(this, Color.TRANSPARENT, dp(12), Color.TRANSPARENT, 0));
-        updateBtn.setContentDescription("设置、实验室与更新");
+        boolean hasLabs = !ToolCatalog.ARCHIVED.isEmpty();
+        updateBtn.setContentDescription(hasLabs ? "设置、实验室与更新" : "关于、设置与更新");
         updateBtn.setOnClickListener(v -> new cn.xianhua.pocketkit.update.UpdateSheet(
-                this, ink, muted, surface, accent, this::openLabs, () -> openToolPackManager(null)).show());
+                this, ink, muted, surface, accent, hasLabs ? this::openLabs : null, () -> openToolPackManager(null)).show());
         heading.addView(updateBtn);
         topBar.addView(heading);
 
@@ -455,7 +457,8 @@ public final class MainActivity extends BaseToolActivity {
     }
 
     private void renderSearch(String query) {
-        boolean includeLabsInSearch = prefs != null && prefs.getBoolean(LabsSheet.PREF_SHOW_LABS_IN_SEARCH, false);
+        boolean includeLabsInSearch = !ToolCatalog.ARCHIVED.isEmpty()
+                && prefs != null && prefs.getBoolean(LabsSheet.PREF_SHOW_LABS_IN_SEARCH, false);
         List<ToolRegistry.Entry> filtered = new ArrayList<>();
         for (ToolRegistry.Entry e : tools) {
             if (!e.ready) continue;
@@ -507,20 +510,6 @@ public final class MainActivity extends BaseToolActivity {
                         () -> { scope = SCOPE_SECURITY; renderNow(); scrollToTop(); })
         );
         addHubGrid(workbenches);
-
-        List<RemovedToolNotice.Entry> retiredPins = new ArrayList<>();
-        for (String id : pinned) {
-            if (findEntry(id) != null) continue;
-            RemovedToolNotice.Entry notice = RemovedToolNotice.get(id);
-            if (notice != null) retiredPins.add(notice);
-        }
-        retiredPins.sort(Comparator.comparing(n -> n.id));
-        if (!retiredPins.isEmpty()) {
-            section("已下线置顶", "点击查看迁移说明，本地数据均未删除");
-            for (RemovedToolNotice.Entry notice : retiredPins) {
-                desiredResults.add(acquireAction(notice.name + "（" + notice.id + "）已下线 · 查看说明", () -> showRemovedToolNotice(notice)));
-            }
-        }
 
         List<ToolRegistry.Entry> pinnedEntries = new ArrayList<>();
         List<ToolRegistry.Entry> recentEntries = new ArrayList<>();
@@ -609,8 +598,11 @@ public final class MainActivity extends BaseToolActivity {
         resultCount.setText("安全与隐私 · 共 " + securityTools.size() + " 个工具");
         addFullWidthHubCard(new HubSpec(
                 "安全与隐私", "安全与隐私", "本地加密保险库与验证器", "PKV1 安全域",
-                "离线 Argon2id + AES-256-GCM 保险库与 TOTP 正在收口接入，所有隐私工具集中于此",
-                () -> Toast.makeText(this, "PKV1 加密保险库与 TOTP 入口已预留于安全与隐私中心", Toast.LENGTH_SHORT).show()
+                "离线 Argon2id + AES-256-GCM 本地加密保险库与 TOTP 动态口令验证器",
+                () -> {
+                    hideKeyboard();
+                    startActivity(new Intent(this, TotpActivity.class));
+                }
         ));
 
         section("安全与隐私工具", "离线本地处理，不上传敏感数据");
@@ -956,71 +948,11 @@ public final class MainActivity extends BaseToolActivity {
     }
 
     private void openLabs() {
+        if (ToolCatalog.ARCHIVED.isEmpty()) return;
         new LabsSheet(this, prefs, tools, ink, muted, surface, accent, new LabsSheet.Listener() {
             @Override public void onOpenArchivedTool(ToolRegistry.Entry entry) { open(entry); }
             @Override public void onShowInSearchChanged(boolean enabled) { renderNow(); }
         }, () -> openToolPackManager(null)).show();
-    }
-
-    private void showRemovedToolNotice(RemovedToolNotice.Entry notice) {
-        if (notice == null || isFinishing() || isDestroyed()) return;
-        boolean hasPack = cn.xianhua.pocketkit.packs.PackCatalog.findByToolId(notice.id) != null;
-        boolean hasStaleRef = (pinned != null && pinned.contains(notice.id)) || recent.contains(notice.id);
-        Runnable removeStale = () -> {
-            if (pinned != null) pinned.remove(notice.id);
-            recent.remove(notice.id);
-            if (prefs != null) {
-                prefs.edit()
-                        .putStringSet("pinned", new HashSet<>(pinned))
-                        .putString("recent", String.join(",", recent))
-                        .apply();
-            }
-            Toast.makeText(this, "已移除过期快捷记录", Toast.LENGTH_SHORT).show();
-            renderNow();
-        };
-
-        android.app.AlertDialog.Builder builder = new android.app.AlertDialog.Builder(this)
-                .setTitle(notice.name + " 已下线")
-                .setNegativeButton("知道了", null);
-
-        if (hasPack) {
-            builder.setPositiveButton("安装扩展包", (dialog, which) -> openToolPackManager(notice.id));
-            if (hasStaleRef && notice.suggestedToolId != null) {
-                LinearLayout body = new LinearLayout(this);
-                body.setOrientation(LinearLayout.VERTICAL);
-                body.setPadding(dp(24), dp(14), dp(24), dp(6));
-                body.addView(text(notice.dialogMessage(), ink, 14, false));
-                final android.app.AlertDialog[] dialogRef = new android.app.AlertDialog[1];
-                TextView removeAction = actionText("移除过期置顶与最近记录", () -> {
-                    if (dialogRef[0] != null) dialogRef[0].dismiss();
-                    removeStale.run();
-                });
-                body.addView(removeAction);
-                ScrollView scroll = new ScrollView(this);
-                scroll.addView(body);
-                builder.setView(scroll);
-                builder.setNeutralButton("打开替代工具", (dialog, which) -> openId(notice.suggestedToolId));
-                dialogRef[0] = builder.show();
-                return;
-            }
-            builder.setMessage(notice.dialogMessage());
-            if (hasStaleRef) {
-                builder.setNeutralButton("移除过期置顶", (dialog, which) -> removeStale.run());
-            } else if (notice.suggestedToolId != null) {
-                builder.setNeutralButton("打开替代工具", (dialog, which) -> openId(notice.suggestedToolId));
-            }
-            builder.show();
-            return;
-        }
-
-        builder.setMessage(notice.dialogMessage());
-        if (hasStaleRef) {
-            builder.setPositiveButton("移除过期置顶", (dialog, which) -> removeStale.run());
-        }
-        if (notice.suggestedToolId != null) {
-            builder.setNeutralButton("打开替代工具", (dialog, which) -> openId(notice.suggestedToolId));
-        }
-        builder.show();
     }
 
     private void openId(String id) {
@@ -1028,11 +960,6 @@ public final class MainActivity extends BaseToolActivity {
         ToolRegistry.Entry directPack = findEntry(id);
         if (directPack != null && directPack.optionalPack) {
             open(directPack, id);
-            return;
-        }
-        RemovedToolNotice.Entry retired = RemovedToolNotice.get(id);
-        if (retired != null) {
-            showRemovedToolNotice(retired);
             return;
         }
         String canonical = ToolCatalog.canonicalId(id);
@@ -1058,7 +985,7 @@ public final class MainActivity extends BaseToolActivity {
             prefs.edit().putString("recent", String.join(",", recent)).apply();
             new android.app.AlertDialog.Builder(this)
                     .setTitle(e.name + "（已安装扩展包）")
-                    .setMessage("该可选扩展包已安装并启用，等待配套动态运行时接入入口后即可直接执行。\n\n" + RemovedToolNotice.DATA_SAFE_NOTE)
+                    .setMessage("该可选扩展包已安装并启用，等待配套动态运行时接入入口后即可直接执行。\n\n" + cn.xianhua.pocketkit.packs.ToolPackManagerSheet.DATA_SAFE_NOTE)
                     .setPositiveButton("管理扩展包", (dialog, which) -> openToolPackManager(e.id))
                     .setNegativeButton("关闭", null)
                     .show();
