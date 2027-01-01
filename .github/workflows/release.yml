@@ -212,26 +212,41 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Build Debug APK
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p .scratch
-          chmod +x gradlew
-          ./gradlew --console=plain :app:resolveToolDependencies :app:assembleDebug
-
-      - name: Re-sign APK with persistent PocketKit release keystore
+      - name: Build signed Release APK
         shell: bash
         env:
           NEXT_NAME: ${{ needs.decide.outputs.next_version_name }}
           KEYSTORE_B64: ${{ secrets.POCKETKIT_KEYSTORE_B64 }}
-          STORE_PASS: ${{ secrets.POCKETKIT_STORE_PASS }}
-          KEY_ALIAS: ${{ secrets.POCKETKIT_KEY_ALIAS }}
-          KEY_PASS: ${{ secrets.POCKETKIT_KEY_PASS }}
+          POCKETKIT_STORE_PASS: ${{ secrets.POCKETKIT_STORE_PASS }}
+          POCKETKIT_KEY_ALIAS: ${{ secrets.POCKETKIT_KEY_ALIAS }}
+          POCKETKIT_KEY_PASS: ${{ secrets.POCKETKIT_KEY_PASS }}
+        run: |
+          set -euo pipefail
+          OUT_APK="dist/PocketKit-${NEXT_NAME}.apk"
+          mkdir -p .scratch dist "${RUNNER_TEMP}/signing"
+          trap 'rm -rf "${RUNNER_TEMP}/signing"' EXIT
+
+          export POCKETKIT_STORE_FILE="${RUNNER_TEMP}/signing/pocketkit.p12"
+          printf '%s' "${KEYSTORE_B64}" | base64 -d > "${POCKETKIT_STORE_FILE}"
+          chmod 600 "${POCKETKIT_STORE_FILE}"
+
+          chmod +x gradlew
+          ./gradlew --console=plain :app:resolveToolDependencies :app:assembleRelease
+
+          RELEASE_APK="app/build/outputs/apk/release/app-release.apk"
+          test -f "${RELEASE_APK}" || { echo "::error::Missing signed release APK at ${RELEASE_APK}"; exit 1; }
+          cp "${RELEASE_APK}" "${OUT_APK}"
+          sha256sum "${OUT_APK}" | awk '{print $1}' > "${OUT_APK}.sha256"
+
+      - name: Verify release APK signature, alignment, and non-debuggable manifest
+        shell: bash
+        env:
+          NEXT_NAME: ${{ needs.decide.outputs.next_version_name }}
           EXPECTED_CERT_SHA256_INPUT: ${{ vars.POCKETKIT_RELEASE_CERT_SHA256 }}
         run: |
           set -euo pipefail
           OUT_APK="dist/PocketKit-${NEXT_NAME}.apk"
+          BUILD_TOOLS="${ANDROID_HOME}/build-tools/36.0.0"
           DEFAULT_CERT_SHA256="36c01869c597c6a4a8db26612e75a2939d29ac2b2beca788b4c0f37fcb6347a4"
           EXPECTED_CERT_SHA256="$(printf '%s' "${EXPECTED_CERT_SHA256_INPUT:-${DEFAULT_CERT_SHA256}}" | tr -d '[:space:]:' | tr '[:upper:]' '[:lower:]')"
           if [[ ! "${EXPECTED_CERT_SHA256}" =~ ^[0-9a-f]{64}$ ]]; then
@@ -239,35 +254,14 @@ jobs:
             exit 1
           fi
 
-          mkdir -p dist "${RUNNER_TEMP}/signing"
-          trap 'rm -rf "${RUNNER_TEMP}/signing"' EXIT
-
-          printf '%s' "${KEYSTORE_B64}" | base64 -d > "${RUNNER_TEMP}/signing/pocketkit.p12"
-          BUILD_TOOLS="${ANDROID_HOME}/build-tools/36.0.0"
-          cp app/build/outputs/apk/debug/app-debug.apk "${RUNNER_TEMP}/signing/unsigned.apk"
-          # Strip only old debug signature files; preserve META-INF/LICENSE, NOTICE, and services/.
-          zip -d "${RUNNER_TEMP}/signing/unsigned.apk" 'META-INF/*.SF' 'META-INF/*.RSA' 'META-INF/*.DSA' 'META-INF/*.EC' 'META-INF/MANIFEST.MF' >/dev/null 2>&1 || true
-
-          "${BUILD_TOOLS}/zipalign" -f -P 16 4 "${RUNNER_TEMP}/signing/unsigned.apk" "${RUNNER_TEMP}/signing/aligned.apk"
-          "${BUILD_TOOLS}/apksigner" sign \
-            --ks "${RUNNER_TEMP}/signing/pocketkit.p12" \
-            --ks-type PKCS12 \
-            --ks-key-alias "${KEY_ALIAS}" \
-            --ks-pass "env:STORE_PASS" \
-            --key-pass "env:KEY_PASS" \
-            --v1-signing-enabled true \
-            --v2-signing-enabled true \
-            --v3-signing-enabled true \
-            --out "${OUT_APK}" \
-            "${RUNNER_TEMP}/signing/aligned.apk"
-
           # Verify post-signing 16 KiB alignment
           "${BUILD_TOOLS}/zipalign" -c -P 16 4 "${OUT_APK}"
+          echo "PASS: zipalign -c -P 16 4 verified"
 
           # Verify V1 + V2 + V3 schemes (--min-sdk-version 23 forces V1 verification alongside V2/V3)
           # and also verify minSdk 26 compatibility.
           VERIFY_V123_OUTPUT="$("${BUILD_TOOLS}/apksigner" verify --verbose --print-certs --min-sdk-version 23 "${OUT_APK}")"
-          printf '%s\n' "${VERIFY_V123_OUTPUT}" | tee "${RUNNER_TEMP}/apksigner-verify.txt"
+          printf '%s\n' "${VERIFY_V123_OUTPUT}" | grep -v '^WARNING:' | tee "${RUNNER_TEMP}/apksigner-verify.txt"
           "${BUILD_TOOLS}/apksigner" verify --verbose --print-certs --min-sdk-version 26 "${OUT_APK}" >/dev/null
 
           printf '%s\n' "${VERIFY_V123_OUTPUT}" | grep -Eq '^Verified using v1 scheme.*:[[:space:]]*true$' \
@@ -282,14 +276,18 @@ jobs:
             exit 1
           fi
 
-          # Fail closed if the packaged APK is debuggable
+          # Fail closed if the packaged APK is debuggable (check both badging and binary manifest xmltree)
           BADGING_OUTPUT="$("${BUILD_TOOLS}/aapt2" dump badging "${OUT_APK}")"
           if printf '%s\n' "${BADGING_OUTPUT}" | grep -Eq '(^|[[:space:]])application-debuggable([[:space:]]|$)'; then
             echo "::error::Release APK must not have android:debuggable=true (application-debuggable detected)"
             exit 1
           fi
-
-          sha256sum "${OUT_APK}" | awk '{print $1}' > "${OUT_APK}.sha256"
+          "${BUILD_TOOLS}/aapt2" dump xmltree "${OUT_APK}" --file AndroidManifest.xml > "${RUNNER_TEMP}/manifest-xmltree.txt"
+          if grep -Eq 'android:debuggable.*=(0xffffffff|true)' "${RUNNER_TEMP}/manifest-xmltree.txt"; then
+            echo "::error::Release APK must not have android:debuggable=true in AndroidManifest.xml"
+            exit 1
+          fi
+          echo "PASS: android:debuggable is absent or false"
 
       - name: Run APK release verification gates
         shell: bash
@@ -300,8 +298,8 @@ jobs:
         run: |
           set -euo pipefail
           APK="dist/PocketKit-${NEXT_NAME}.apk"
-          MANIFEST="app/build/intermediates/merged_manifest/debug/processDebugMainManifest/AndroidManifest.xml"
-          CLASSES="app/build/intermediates/javac/debug/compileDebugJavaWithJavac/classes"
+          MANIFEST="app/build/intermediates/merged_manifest/release/processReleaseMainManifest/AndroidManifest.xml"
+          CLASSES="app/build/intermediates/javac/release/compileReleaseJavaWithJavac/classes"
           COV=".scratch/release-coverage.json"
           DEFAULT_CERT_SHA256="36c01869c597c6a4a8db26612e75a2939d29ac2b2beca788b4c0f37fcb6347a4"
           EXPECTED_CERT_SHA256="${EXPECTED_CERT_SHA256_INPUT:-${DEFAULT_CERT_SHA256}}"

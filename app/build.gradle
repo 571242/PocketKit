@@ -1,5 +1,33 @@
 plugins { id 'com.android.application' }
 
+def releaseSigningValue = { String envKey, String propKey, boolean trimValue = false ->
+    def val = System.getenv(envKey)
+    if (val != null && !val.isEmpty()) {
+        return trimValue ? val.trim() : val
+    }
+    def prop = project.findProperty(propKey)
+    if (prop != null) {
+        def text = prop.toString()
+        if (!text.isEmpty()) {
+            return trimValue ? text.trim() : text
+        }
+    }
+    return ''
+}
+
+def releaseStoreFilePath = releaseSigningValue('POCKETKIT_STORE_FILE', 'pocketkit.storeFile', true)
+def releaseStorePassword = releaseSigningValue('POCKETKIT_STORE_PASS', 'pocketkit.storePassword', false)
+def releaseKeyAlias = releaseSigningValue('POCKETKIT_KEY_ALIAS', 'pocketkit.keyAlias', true)
+def releaseKeyPassword = releaseSigningValue('POCKETKIT_KEY_PASS', 'pocketkit.keyPassword', false)
+if (releaseKeyPassword.isEmpty() && !releaseStorePassword.isEmpty()) {
+    // PKCS12 keystores may omit a separate key password when it matches the store password.
+    releaseKeyPassword = releaseStorePassword
+}
+def hasReleaseSigning = !releaseStoreFilePath.isEmpty() &&
+        !releaseStorePassword.isEmpty() &&
+        !releaseKeyAlias.isEmpty() &&
+        !releaseKeyPassword.isEmpty()
+
 android {
     namespace 'cn.xianhua.pocketkit'
     compileSdk 36
@@ -11,6 +39,30 @@ android {
         versionCode 67
         versionName '0.32.0'
         testInstrumentationRunner 'cn.xianhua.pocketkit.PocketKitRegressionInstrumentation'
+    }
+    signingConfigs {
+        release {
+            storeType 'PKCS12'
+            enableV1Signing true
+            enableV2Signing true
+            enableV3Signing true
+            if (hasReleaseSigning) {
+                storeFile file(releaseStoreFilePath)
+                storePassword releaseStorePassword
+                keyAlias releaseKeyAlias
+                keyPassword releaseKeyPassword
+            }
+        }
+    }
+    buildTypes {
+        release {
+            debuggable false
+            minifyEnabled false
+            shrinkResources false
+            if (hasReleaseSigning) {
+                signingConfig signingConfigs.release
+            }
+        }
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
@@ -80,10 +132,16 @@ dependencies {
 // Record resolved app artifacts so the release can preserve their notices.
 tasks.register('resolveToolDependencies') {
     doLast {
-        def rows = configurations.debugRuntimeClasspath.resolvedConfiguration.resolvedArtifacts.collect {
+        def requestedTasks = gradle.startParameter.taskNames
+        def useRelease = project.findProperty('toolDepsVariant')?.toString()?.equalsIgnoreCase('release') ||
+                requestedTasks.any { it.endsWith('assembleRelease') || it.endsWith('bundleRelease') }
+        def cfg = useRelease ? configurations.releaseRuntimeClasspath : configurations.debugRuntimeClasspath
+        def rows = cfg.resolvedConfiguration.resolvedArtifacts.collect {
             "${it.moduleVersion.id}\t${it.file.absolutePath}"
         }
-        file("${rootDir}/.scratch/runtime-artifacts.tsv").setText(rows.join('\n'), 'UTF-8')
-        println("Resolved ${rows.size()} runtime artifacts")
+        def outFile = file("${rootDir}/.scratch/runtime-artifacts.tsv")
+        outFile.parentFile.mkdirs()
+        outFile.setText(rows.join('\n'), 'UTF-8')
+        println("Resolved ${rows.size()} ${cfg.name} artifacts")
     }
 }
