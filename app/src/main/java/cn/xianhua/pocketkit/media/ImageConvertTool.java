@@ -1,12 +1,7 @@
 package cn.xianhua.pocketkit.media;
 
-import android.graphics.Bitmap;
-import android.graphics.Canvas;
-import android.graphics.Color;
-import android.graphics.Paint;
 import android.net.Uri;
 import android.widget.EditText;
-import android.widget.SeekBar;
 import android.widget.Spinner;
 
 import java.io.File;
@@ -14,7 +9,7 @@ import java.io.FileOutputStream;
 import java.util.Base64;
 
 /**
- * 014 图片转 Base64 与 015 图片水印。
+ * 014 图片转 Base64（015 水印已合并至 StampStudioActivity）。
  *
  * <p>Base64 output is written to a text file through the SAF rather than shown in the result pane:
  * a 100 KB photo becomes about 137 KB of text, and pasting that into a TextView would freeze the UI.
@@ -22,19 +17,13 @@ import java.util.Base64;
 public final class ImageConvertTool implements Tool {
 
     private final Host host;
-    private final String toolId;
 
     public ImageConvertTool(Host host, String toolId) {
         this.host = host;
-        this.toolId = toolId;
     }
 
     @Override public void build() {
-        if ("015".equals(toolId)) {
-            buildWatermark();
-        } else {
-            buildBase64();
-        }
+        buildBase64();
     }
 
     // ------------------------------------------------------------ 014
@@ -253,167 +242,5 @@ public final class ImageConvertTool implements Tool {
             return "image/gif";
         }
         return "image/jpeg";
-    }
-
-    // ------------------------------------------------------------ 015
-
-    private void buildWatermark() {
-        host.note("给图片加文字水印。可以调位置、大小、透明度与颜色。");
-        final Uri[] source = {null};
-        host.button("选择图片", () -> host.pickDocument("image/*", uri -> {
-            source[0] = uri;
-            host.show("已选择：" + MediaIo.displayName(host.activity(), uri) + "\n填好水印内容后点「添加水印」。");
-        }));
-
-        final EditText mark = host.field("水印文字", "例如：仅供办理业务使用");
-        final Spinner position = host.select("位置",
-                "右下角", "左下角", "右上角", "左上角", "正中");
-        final Spinner opacity = host.select("不透明度", "30%", "50%", "70%", "90%");
-        final Spinner color = host.select("颜色", "白色（带黑边，深浅底都看得见）", "黑色", "中灰", "红色");
-        final Spinner sizePercent = host.select("字号（占图片宽度比例）", "2%", "3.5%", "5%", "8%", "12%");
-        final Spinner repeat = host.select("平铺", "单个水印", "整图平铺（防盗图）");
-        final Spinner outFormat = host.select("输出格式", "JPEG", "PNG");
-
-        host.button("添加水印", () -> {
-            Uri uri = source[0];
-            if (uri == null) {
-                host.show("未完成：请先选择一张图片。");
-                return;
-            }
-            String text = mark.getText().toString();
-            if (text.trim().isEmpty()) {
-                host.show("未完成：请填写水印文字。");
-                return;
-            }
-            final int posIndex = position.getSelectedItemPosition();
-            final int alpha = new int[]{77, 128, 179, 230}[opacity.getSelectedItemPosition()];
-            final int colorIndex = color.getSelectedItemPosition();
-            final double sizeRatio = new double[]{0.02, 0.035, 0.05, 0.08, 0.12}[sizePercent.getSelectedItemPosition()];
-            final boolean tiled = repeat.getSelectedItemPosition() == 1;
-            final ImgSizing.Format format = ImgSizing.Format.of((String) outFormat.getSelectedItem());
-
-            final Cancel cancel = new Cancel();
-            host.onCancel(cancel::cancel);
-            host.setRunning(true);
-            host.background(() -> {
-                File prepared = null;
-                Bitmap bitmap = null;
-                try {
-                    bitmap = ImageIo.decode(host.activity(), uri, ImageIo.DEFAULT_MAX_PIXELS, true, false, cancel);
-                    Canvas canvas = new Canvas(bitmap);
-                    float size = (float) (bitmap.getWidth() * sizeRatio);
-                    Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-                    paint.setTextSize(size);
-                    int baseColor;
-                    switch (colorIndex) {
-                        case 1: baseColor = Color.BLACK; break;
-                        case 2: baseColor = 0xFF808080; break;
-                        case 3: baseColor = 0xFFD32F2F; break;
-                        default: baseColor = Color.WHITE; break;
-                    }
-                    paint.setColor(baseColor);
-                    paint.setAlpha(alpha);
-                    if (colorIndex == 0) {
-                        // A dark outline: a white-only watermark disappears on a bright photo.
-                        paint.setStyle(Paint.Style.STROKE);
-                        paint.setStrokeWidth(Math.max(2f, size / 14f));
-                        paint.setColor(0xFF000000);
-                        paint.setAlpha(Math.min(255, alpha + 40));
-                        drawMarks(canvas, text, bitmap, posIndex, tiled, paint);
-                        paint.setStyle(Paint.Style.FILL);
-                        paint.setColor(baseColor);
-                        paint.setAlpha(alpha);
-                    }
-                    drawMarks(canvas, text, bitmap, posIndex, tiled, paint);
-                    cancel.check();
-
-                    byte[] data = ImageIo.encodeFlattened(bitmap, format, 92);
-                    prepared = MediaIo.scratch(host.activity(), "." + format.ext);
-                    try (FileOutputStream os = new FileOutputStream(prepared)) {
-                        os.write(data);
-                    }
-                    String name = ImageCompressTool.suggestName(
-                            MediaIo.displayName(host.activity(), uri), "watermark." + format.ext);
-                    String summary = "已添加水印：" + text + "\n位置 "
-                            + position.getSelectedItem() + "，不透明度 " + opacity.getSelectedItem()
-                            + (tiled ? "，整图平铺" : "") + "\n输出 "
-                            + bitmap.getWidth() + "×" + bitmap.getHeight() + "，"
-                            + cn.xianhua.pocketkit.core.SizeFmt.bytes(data.length);
-                    final File ready = prepared;
-                    final String finalName = name;
-                    final String finalSummary = summary;
-                    prepared = null;
-                    host.post(() -> {
-                        host.setRunning(false);
-                        host.show(finalSummary + "\n\n请选择保存位置（原图不受影响）。");
-                        host.createDocument(finalName, ImageCompressTool.mimeOf(format), target ->
-                                host.background(() -> {
-                                    try {
-                                        MediaIo.publish(host.activity(), target, ready);
-                                        host.post(() -> host.show(finalSummary + "\n\n已保存：" + finalName));
-                                    } finally {
-                                        if (ready.exists()) {
-                                            ready.delete();
-                                        }
-                                    }
-                                }));
-                    });
-                } catch (Cancel.Stop stopped) {
-                    host.post(() -> {
-                        host.setRunning(false);
-                        host.show("已取消，未写出文件。");
-                    });
-                } catch (Exception ex) {
-                    host.post(() -> {
-                        host.setRunning(false);
-                        host.fail(ex);
-                    });
-                } finally {
-                    if (bitmap != null && !bitmap.isRecycled()) {
-                        bitmap.recycle();
-                    }
-                    if (prepared != null && prepared.exists()) {
-                        prepared.delete();
-                    }
-                }
-            });
-        });
-        host.note("水印是烤进像素的，不能再分离。它用于表明用途，不能防止被裁剪或再截图。");
-    }
-
-    /** Places the watermark: one corner, the centre, or tiled across the whole picture. */
-    private static void drawMarks(Canvas canvas, String text, Bitmap bitmap, int position,
-                                  boolean tiled, Paint paint) {
-        float w = bitmap.getWidth();
-        float h = bitmap.getHeight();
-        Paint.FontMetrics metrics = paint.getFontMetrics();
-        float textHeight = metrics.descent - metrics.ascent;
-        float pad = Math.max(8f, w * 0.02f);
-        if (tiled) {
-            float textWidth = paint.measureText(text);
-            float stepX = textWidth + pad * 3;
-            float stepY = textHeight + pad * 3;
-            canvas.save();
-            // Rotate the whole tiled pattern so it cannot be cropped out by a straight cut.
-            canvas.rotate(-30, w / 2, h / 2);
-            for (float y = -h; y < h * 2; y += stepY) {
-                for (float x = -w; x < w * 2; x += stepX) {
-                    canvas.drawText(text, x, y, paint);
-                }
-            }
-            canvas.restore();
-            return;
-        }
-        float textWidth = paint.measureText(text);
-        float x;
-        float y;
-        switch (position) {
-            case 1: x = pad; y = h - pad; break;
-            case 2: x = w - textWidth - pad; y = pad - metrics.ascent; break;
-            case 3: x = pad; y = pad - metrics.ascent; break;
-            case 4: x = (w - textWidth) / 2; y = (h - textHeight) / 2 - metrics.ascent; break;
-            default: x = w - textWidth - pad; y = h - pad; break;
-        }
-        canvas.drawText(text, x, y, paint);
     }
 }

@@ -57,13 +57,13 @@ public final class HomeSearchPerformanceTest {
     public static void main(String[] args) throws Exception {
         Path root = args.length == 0 ? TestPaths.repoRoot() : Path.of(args[0]);
         List<ToolRegistry.Entry> entries = loadEntries(root);
-        require(entries.size() == 120, "Expected 120 catalog tools, got " + entries.size());
+        require(entries.size() == 124, "Expected 124 catalog tools, got " + entries.size());
 
         List<ToolRegistry.Entry> visible = new ArrayList<>();
         for (ToolRegistry.Entry e : entries) {
             if (ToolCatalog.visible(e.id)) visible.add(e);
         }
-        require(visible.size() == 118, "Expected 118 visible tools, got " + visible.size());
+        require(visible.size() == 69, "Expected 69 visible tools in unified catalog, got " + visible.size());
 
         verifySearchEquivalence(visible);
         benchmarkSearch(visible);
@@ -87,7 +87,8 @@ public final class HomeSearchPerformanceTest {
     private static List<String> filterBaseline(List<ToolRegistry.Entry> entries, String query) {
         List<String> matches = new ArrayList<>();
         for (ToolRegistry.Entry e : entries) {
-            String combined = (e.name + " " + e.id + " " + e.category + " "
+            String titleTokens = e.rawName.equals(e.name) ? e.name : (e.name + " " + e.rawName);
+            String combined = (titleTokens + " " + e.id + " " + e.category + " "
                     + ToolDescriptions.get(e) + " " + ToolCatalog.keywords(e.id)).toLowerCase(Locale.ROOT);
             if (combined.contains(query)) matches.add(e.id);
         }
@@ -105,7 +106,8 @@ public final class HomeSearchPerformanceTest {
     private static int countBaseline(List<ToolRegistry.Entry> entries, String query) {
         int hits = 0;
         for (ToolRegistry.Entry e : entries) {
-            String combined = (e.name + " " + e.id + " " + e.category + " "
+            String titleTokens = e.rawName.equals(e.name) ? e.name : (e.name + " " + e.rawName);
+            String combined = (titleTokens + " " + e.id + " " + e.category + " "
                     + ToolDescriptions.get(e) + " " + ToolCatalog.keywords(e.id)).toLowerCase(Locale.ROOT);
             if (combined.contains(query)) hits++;
         }
@@ -126,6 +128,39 @@ public final class HomeSearchPerformanceTest {
             List<String> expected = filterBaseline(entries, q);
             List<String> actual = filterIndexed(entries, q);
             require(expected.equals(actual), "Mismatch for query '" + q + "': expected=" + expected + " actual=" + actual);
+        }
+        for (String n06Query : new String[]{"wol", "wake", "cidr", "subnet", "唤醒", "子网"}) {
+            List<String> hits = filterIndexed(entries, n06Query);
+            require(hits.contains("N06"), "Expected N06 to match query '" + n06Query + "', got " + hits);
+        }
+        for (String d03Query : new String[]{"密钥", "uuid", "净化"}) {
+            List<String> hits = filterIndexed(entries, d03Query);
+            require(hits.contains("D03"), "Expected D03 to match query '" + d03Query + "', got " + hits);
+        }
+        for (String d05Query : new String[]{"openai", "llm", "sse", "对话", "api"}) {
+            List<String> hits = filterIndexed(entries, d05Query);
+            require(hits.contains("D05"), "Expected D05 to match query '" + d05Query + "', got " + hits);
+        }
+        String[][] mergedQueries = {
+                {"九格切图", "013"},
+                {"大文件", "076"},
+                {"重复文件", "076"},
+                {"番茄时钟", "064"},
+                {"近反义词", "094"},
+                {"图片转pdf", "A01"},
+                {"ocr", "A03"},
+                {"视频提取音频", "V01"},
+                {"模拟足迹", "L01"},
+                {"水平仪", "067"},
+                {"汇率", "051"},
+                {"base64", "D02"},
+                {"抢票", "C01"},
+                {"设备信息", "D04"},
+                {"ftp", "N01"}
+        };
+        for (String[] pair : mergedQueries) {
+            List<String> hits = filterIndexed(entries, pair[0]);
+            require(hits.contains(pair[1]), "Expected " + pair[1] + " to match merged query '" + pair[0] + "', got " + hits);
         }
         // Also verify every tool's own ID, name, and category match via searchText.
         for (ToolRegistry.Entry e : entries) {

@@ -104,7 +104,6 @@ public class MediaToolsActivity extends BaseToolActivity implements Host {
             case "025":
                 return new cn.xianhua.pocketkit.media.ImageLayoutTool(this, id);
             case "014":
-            case "015":
                 return new cn.xianhua.pocketkit.media.ImageConvertTool(this, id);
             case "020":
                 return new cn.xianhua.pocketkit.media.QrTool(this);
@@ -129,7 +128,7 @@ public class MediaToolsActivity extends BaseToolActivity implements Host {
     // ------------------------------------------------------------ id contract
 
     private static final String[] IMPLEMENTED = {
-            "004", "005", "007", "008", "010", "011", "012", "013", "014", "015", "018", "019",
+            "004", "005", "007", "008", "010", "011", "012", "013", "014", "018", "019",
             "020", "022", "023", "024", "025", "026", "027", "029", "030", "031", "032", "033", "034",
             "080", "A01", "A02", "A03", "A04", "A08"};
 
@@ -177,9 +176,11 @@ public class MediaToolsActivity extends BaseToolActivity implements Host {
                 return "文本脱敏（电话 / 邮箱 / 卡号，正则定位）与图片打码（对识别到的文字区域涂黑），"
                         + "人脸打码使用人脸检测。";
             case "A08":
-                return "视频压缩（可选分辨率与码率，可只压一段；音轨原样复制不重编码）与按时间裁剪"
-                        + "（整段不重编码，快速无损）。重编码依赖设备自带的 H.264 编码器，"
-                        + "个别机型可能不支持所选分辨率（会明确报错）。";
+                return "纯本机 MediaCodec + OpenGL ES 2.0 离线视频编辑：支持快速无损裁剪/改方向、"
+                        + "帧精确裁剪、多段分割拼接、多视频合并、画面裁切、旋转翻转、0.5x~2.0x 音画同步变速、"
+                        + "SRT/WebVTT 字幕烧录、H.264/AAC 压缩、音频静音/替换/BGM 混音（视频流无损复制），"
+                        + "以及 WAV/M4A/OGG(API 29+)/MP4/WebM 离线格式转换与多文件批量队列（单文件损坏不中断其余项，"
+                        + "支持实时进度与随时取消；缺少 HEVC/VP9/Opus 编码器时自动兼容回退并说明）。";
             case "004":
                 return "打开图片后点击取色，显示 HEX / RGB / HSL；也可输入坐标取色。"
                         + "点击位置会按显示矩阵逆变换回原图像素，缩放下不会取错。";
@@ -206,9 +207,6 @@ public class MediaToolsActivity extends BaseToolActivity implements Host {
             case "014":
                 return "图片 → Base64（可选 data URI 前缀，结果存 TXT 以免界面卡顿）、Base64 → 图片"
                         + "（支持 data URI、URL-safe 字母表，写入前先校验确实是图片）。";
-            case "015":
-                return "文字水印，可调位置（四角 / 正中）、不透明度、颜色、字号（按图片宽度比例）、"
-                        + "整图斜向平铺；白字自动加黑描边以免在浅色照片上看不见。水印烤进像素，不能分离。";
             case "018":
                 return "切 3×3 九格，可选「先居中裁成正方形再切」，导出 9 个 PNG。";
             case "019":
@@ -260,8 +258,9 @@ public class MediaToolsActivity extends BaseToolActivity implements Host {
                         + "背景杂乱或反光时会数错。结果图上会标出每个被计数的物体供核对，"
                         + "并对「粘连」这种典型失败给出提示。";
             case "080":
-                return "从视频无损提取音轨（不重新编码），"
-                        + "输出格式跟随源音轨（AAC/M4A、MP3、Opus、Vorbis）；无音轨会明确告知。";
+                return "容器安全的视频音频提取（支持单选与多选批量处理）：AAC 无损封装为 M4A，Opus/Vorbis "
+                        + "无损封装为 OGG（API 29+）或 WebM；MP3、PCM 等不兼容封装的音轨自动通过 MediaCodec "
+                        + "解码转码为 AAC/M4A 或 16-bit PCM WAV，并如实报告实际输出模式；无音轨会明确告知。";
             default:
                 return "该功能暂不可用。";
         }

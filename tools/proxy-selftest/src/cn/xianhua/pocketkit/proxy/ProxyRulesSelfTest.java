@@ -430,16 +430,21 @@ public final class ProxyRulesSelfTest {
         check(proxySuffix > exactDirect, "exact direct exceptions precede broad proxy suffixes");
         check(chinaDomains > exactDirect, "suffixes follow exact domains");
         int lastSuffix = lastIndexOfField(route, "domain_suffix");
-        check(quicReject > lastSuffix, "local quic reject follows domain rules, got " + quicReject);
-        check(cnCidr > quicReject, "CN cidr after quic reject");
+        check(cnCidr > lastSuffix, "CN cidr follows domain rules, got " + cnCidr);
+        check(quicReject > cnCidr, "local quic reject follows CN cidr, got " + quicReject);
+        check(route.getJSONObject(quicReject).optBoolean("no_drop", false), "local quic reject sets no_drop=true");
         check("proxy".equals(root.getJSONObject("route").getString("final")), "final is proxy");
 
         JSONArray dnsRules = root.getJSONObject("dns").getJSONArray("rules");
-        check("direct-dns".equals(dnsRules.getJSONObject(0).getString("server")), "DNS Fake-IP bypass first");
-        check("proxy-dns".equals(dnsRules.getJSONObject(1).getString("server")), "DNS proxy exact second");
-        check("openai.com".equals(dnsRules.getJSONObject(1).getJSONArray("domain").getString(0)),
+        check("local-dns".equals(dnsRules.getJSONObject(0).getString("server")), "DNS local-dns bypass first");
+        check("direct-dns".equals(dnsRules.getJSONObject(1).getString("server")), "DNS direct-dns bypass second");
+        check("proxy-dns".equals(dnsRules.getJSONObject(2).getString("server")), "DNS proxy exact third");
+        check("openai.com".equals(dnsRules.getJSONObject(2).getJSONArray("domain").getString(0)),
                 "DNS exact proxy domain preserved");
-        check("direct-dns".equals(dnsRules.getJSONObject(2).getString("server")), "DNS direct exact third");
+        check("direct-dns".equals(dnsRules.getJSONObject(3).getString("server")), "DNS direct exact fourth");
+        check("predefined".equals(dnsRules.getJSONObject(dnsRules.length() - 2).getString("action"))
+                && "NOERROR".equals(dnsRules.getJSONObject(dnsRules.length() - 2).getString("rcode")),
+                "DNS precedes fakeip-dns with HTTPS/SVCB predefined NOERROR");
         check("fakeip-dns".equals(dnsRules.getJSONObject(dnsRules.length() - 1).getString("server")),
                 "DNS ends with A/AAAA fakeip-dns");
         check("proxy-dns".equals(root.getJSONObject("dns").getString("final")), "DNS final stays proxy-dns");
@@ -472,8 +477,8 @@ public final class ProxyRulesSelfTest {
         check(minimalRules.length() == 5, "empty bundle keeps sniff+hijack+private+.cn+quic, got " + minimalRules.length());
         check(minimalRules.getJSONObject(2).has("ip_is_private"), "private ip rule survives");
         JSONArray minimalDns = minimal.getJSONObject("dns").getJSONArray("rules");
-        check(minimalDns.length() == 3, "empty bundle keeps bypass + .cn + fakeip dns rules, got " + minimalDns.length());
-        check("direct-dns".equals(minimalDns.getJSONObject(1).getString("server")), "dns direct-dns .cn rule");
+        check(minimalDns.length() == 5, "empty bundle keeps local+direct bypass + .cn + HTTPS/SVCB + fakeip dns rules, got " + minimalDns.length());
+        check("direct-dns".equals(minimalDns.getJSONObject(2).getString("server")), "dns direct-dns .cn rule");
     }
 
     private static void legacyThreeArgSignature() throws Exception {
@@ -485,7 +490,7 @@ public final class ProxyRulesSelfTest {
         check(indexOfRoute(rules, "direct", "domain_suffix") >= 0, "three-arg form keeps .cn direct");
         check(rules.getJSONObject(indexOfRoute(rules, "direct", "domain_suffix"))
                 .getJSONArray("domain_suffix").length() == 1, "three-arg form has only .cn");
-        check(root.getJSONObject("dns").getJSONArray("rules").length() == 3, "three-arg dns rules preserved");
+        check(root.getJSONObject("dns").getJSONArray("rules").length() == 5, "three-arg dns rules preserved");
     }
 
     private static String domainDecision(JSONArray rules, String host, String target) {

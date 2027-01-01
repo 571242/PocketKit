@@ -197,17 +197,23 @@ public final class SubscriptionCompatibilitySelfTest {
         ProxyProfileManager.Node nodeB = pool.get(1);
         check(!nodeA.uniqueKey().equals(nodeB.uniqueKey()), "两个同名节点 uniqueKey 不同");
 
-        // 2. 按 uniqueKey 更新测速与精确选中，互不覆盖
+        // 2. 按 uniqueKey 更新测速与精确选中，互不覆盖（并支持混合逐节点模式）
         Map<String, int[]> delays = new HashMap<>();
         delays.put(nodeA.uniqueKey(), new int[]{88, 5});
         delays.put(nodeB.uniqueKey(), new int[]{166, 12});
-        manager.updateNodeDelaysByKey(delays, "http204");
+        Map<String, String> modes = new HashMap<>();
+        modes.put(nodeA.uniqueKey(), "http204");
+        modes.put(nodeB.uniqueKey(), "tcp");
+        manager.updateNodeDelaysByKey(delays, modes, "http204");
         manager.rememberSelectedNode(nodeB);
         ProxyProfileManager reopened = new ProxyProfileManager(context);
         ProxyProfileManager.Node resolved = reopened.resolveSelectedNode("香港 01");
         check(resolved != null && nodeB.uniqueKey().equals(resolved.uniqueKey()), "精确恢复选中的机场B节点");
         check(reopened.getNodes().get(0).delayMs == 88 && reopened.getNodes().get(1).delayMs == 166,
                 "同名节点各自保持独立延迟与抖动");
+        check("http204".equals(reopened.getNodes().get(0).delayMode)
+                        && "tcp".equals(reopened.getNodes().get(1).delayMode),
+                "混合测速批次按节点独立持久化 http204 与 tcp 模式");
 
         // 3. 删除机场A节点绝不误删机场B同名节点
         reopened.removeNode(nodeA);

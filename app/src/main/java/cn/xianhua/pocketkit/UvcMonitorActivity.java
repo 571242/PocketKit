@@ -80,6 +80,14 @@ public final class UvcMonitorActivity extends Activity {
     private static final float MIN_ZOOM = 0.5f;
     private static final float MAX_ZOOM = 4.0f;
     private static final float ZOOM_STEP = 0.25f;
+    private static final int STATUS_CARD_MAX_WIDTH_DP = 420;
+
+    public static int clampStatusCardWidth(int availableWidthPx, int maxWidthPx) {
+        if (availableWidthPx <= 0 || maxWidthPx <= 0) {
+            return 0;
+        }
+        return Math.min(availableWidthPx, maxWidthPx);
+    }
 
     private enum ScaleMode {
         FIT("自适应"),
@@ -350,7 +358,21 @@ public final class UvcMonitorActivity extends Activity {
         root.addView(previewView, new FrameLayout.LayoutParams(-1, -1));
 
         // 状态与引导卡片（无设备 / 无 USB Host / 等待授权 / 错误时居中显示）
-        statusCard = new LinearLayout(this);
+        final int maxStatusCardWidthPx = dp(STATUS_CARD_MAX_WIDTH_DP);
+        statusCard = new LinearLayout(this) {
+            @Override
+            protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+                int widthMode = MeasureSpec.getMode(widthMeasureSpec);
+                int widthSize = MeasureSpec.getSize(widthMeasureSpec);
+                if (widthMode != MeasureSpec.UNSPECIFIED) {
+                    int clamped = clampStatusCardWidth(widthSize, maxStatusCardWidthPx);
+                    if (clamped != widthSize) {
+                        widthMeasureSpec = MeasureSpec.makeMeasureSpec(clamped, widthMode);
+                    }
+                }
+                super.onMeasure(widthMeasureSpec, heightMeasureSpec);
+            }
+        };
         statusCard.setOrientation(LinearLayout.VERTICAL);
         statusCard.setGravity(Gravity.CENTER_HORIZONTAL);
         statusCard.setPadding(dp(24), dp(20), dp(24), dp(20));
@@ -376,7 +398,10 @@ public final class UvcMonitorActivity extends Activity {
         ToolUi.touch(statusActionBtn, dp(44));
         statusCard.addView(statusActionBtn, new LinearLayout.LayoutParams(-2, dp(44)));
 
-        FrameLayout.LayoutParams cardLp = new FrameLayout.LayoutParams(dp(420), -2, Gravity.CENTER);
+        FrameLayout.LayoutParams cardLp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER);
         cardLp.setMargins(dp(24), dp(24), dp(24), dp(24));
         root.addView(statusCard, cardLp);
 
@@ -507,22 +532,24 @@ public final class UvcMonitorActivity extends Activity {
         root.addView(bottomBarScroll, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
 
         root.setOnApplyWindowInsetsListener((v, insets) -> {
-            int left, top, right, bottom;
-            if (Build.VERSION.SDK_INT >= 30) {
-                android.graphics.Insets bars = insets.getInsets(
-                        WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
-                left = bars.left;
-                top = bars.top;
-                right = bars.right;
-                bottom = bars.bottom;
-            } else {
-                left = insets.getSystemWindowInsetLeft();
-                top = insets.getSystemWindowInsetTop();
-                right = insets.getSystemWindowInsetRight();
-                bottom = insets.getSystemWindowInsetBottom();
+            WindowInsetsHelper.EdgeInsets safe = WindowInsetsHelper.edgeInsetsIgnoringVisibility(insets);
+            topBar.setPadding(dp(12) + safe.left, dp(8) + safe.top, dp(12) + safe.right, dp(8));
+            bottomBarScroll.setPadding(safe.left, 0, safe.right, safe.bottom);
+            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) statusCard.getLayoutParams();
+            if (lp != null) {
+                int baseMargin = dp(24);
+                int leftMargin = baseMargin + safe.left;
+                int topMargin = baseMargin + safe.top;
+                int rightMargin = baseMargin + safe.right;
+                int bottomMargin = baseMargin + safe.bottom;
+                if (lp.leftMargin != leftMargin
+                        || lp.topMargin != topMargin
+                        || lp.rightMargin != rightMargin
+                        || lp.bottomMargin != bottomMargin) {
+                    lp.setMargins(leftMargin, topMargin, rightMargin, bottomMargin);
+                    statusCard.setLayoutParams(lp);
+                }
             }
-            topBar.setPadding(dp(12) + left, dp(8) + top, dp(12) + right, dp(8));
-            bottomBarScroll.setPadding(left, 0, right, bottom);
             return insets;
         });
 
@@ -1155,6 +1182,7 @@ public final class UvcMonitorActivity extends Activity {
             getWindow().setDecorFitsSystemWindows(false);
             WindowInsetsController controller = getWindow().getInsetsController();
             if (controller != null) {
+                WindowInsetsHelper.applySystemBarAppearance(controller, false);
                 controller.hide(WindowInsets.Type.statusBars() | WindowInsets.Type.navigationBars());
                 controller.setSystemBarsBehavior(
                         WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);

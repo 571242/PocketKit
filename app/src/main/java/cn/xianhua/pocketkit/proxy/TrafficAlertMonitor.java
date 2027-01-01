@@ -7,6 +7,7 @@ import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.os.SystemClock;
 import cn.xianhua.pocketkit.R;
 import java.text.SimpleDateFormat;
 import java.util.ArrayDeque;
@@ -78,28 +79,40 @@ public final class TrafficAlertMonitor {
 
     private static final Object HISTORY_LOCK = new Object();
     private static final ArrayDeque<AlertRecord> HISTORY = new ArrayDeque<>(MAX_HISTORY);
+    private static volatile Settings cachedSettings;
+
+    interface AlertEmitter {
+        void emit(int kind, String title, String detail);
+    }
 
     private int upStreakSec;
     private int downStreakSec;
-    private long lastUpAlertMs;
-    private long lastDownAlertMs;
+    private long lastUpAlertElapsedMs = Long.MIN_VALUE;
+    private long lastDownAlertElapsedMs = Long.MIN_VALUE;
     private boolean sessionLimitFired;
     private long sessionStartUp;
     private long sessionStartDown;
     private boolean sessionBaselineSet;
 
     public static Settings loadSettings(Context context) {
+        Settings cached = cachedSettings;
+        if (cached != null) return cached;
+        if (context == null) return new Settings(false, 2, 0, 500, 5);
         SharedPreferences sp = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
-        return new Settings(
+        Settings loaded = new Settings(
                 sp.getBoolean(KEY_ENABLED, false),
                 sp.getInt(KEY_UP_MBPS, 2),
                 sp.getInt(KEY_DOWN_MBPS, 0),
                 sp.getInt(KEY_SESSION_MB, 500),
                 sp.getInt(KEY_SUSTAIN_SEC, 5));
+        cachedSettings = loaded;
+        return loaded;
     }
 
     public static void saveSettings(Context context, Settings s) {
         if (s == null) return;
+        cachedSettings = s;
+        if (context == null) return;
         context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit()
                 .putBoolean(KEY_ENABLED, s.enabled)
                 .putInt(KEY_UP_MBPS, s.upThresholdMbPerSec)
@@ -110,13 +123,24 @@ public final class TrafficAlertMonitor {
     }
 
     public static void setEnabled(Context context, boolean enabled) {
+        Settings cur = loadSettings(context);
+        cachedSettings = new Settings(
+                enabled,
+                cur.upThresholdMbPerSec,
+                cur.downThresholdMbPerSec,
+                cur.sessionLimitMb,
+                cur.sustainSeconds);
+        if (context == null) return;
         context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit()
                 .putBoolean(KEY_ENABLED, enabled).apply();
     }
 
     public static boolean isEnabled(Context context) {
-        return context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-                .getBoolean(KEY_ENABLED, false);
+        return loadSettings(context).enabled;
+    }
+
+    static void resetCacheForTest() {
+        cachedSettings = null;
     }
 
     public static List<AlertRecord> getRecentAlerts() {
@@ -166,22 +190,42 @@ public final class TrafficAlertMonitor {
             downStreakSec = 0;
             return;
         }
+        onSampleWithSettings(
+                s,
+                SystemClock.elapsedRealtime(),
+                upBps,
+                downBps,
+                coreTotalUp,
+                coreTotalDown,
+                (kind, title, detail) -> emit(context, kind, title, detail));
+    }
+
+    synchronized void onSampleWithSettings(Settings s, long nowElapsedMs, long upBps, long downBps,
+                                           long coreTotalUp, long coreTotalDown, AlertEmitter emitter) {
+        if (s == null || !s.enabled) {
+            upStreakSec = 0;
+            downStreakSec = 0;
+            return;
+        }
         if (!sessionBaselineSet) {
             sessionStartUp = coreTotalUp;
             sessionStartDown = coreTotalDown;
             sessionBaselineSet = true;
         }
-        long now = System.currentTimeMillis();
 
         // 1. 持续高上行检测
         if (s.upThresholdMbPerSec > 0 && upBps >= s.upThresholdMbPerSec * MB) {
             upStreakSec++;
-            if (upStreakSec >= s.sustainSeconds && (now - lastUpAlertMs) >= RATE_COOLDOWN_MS) {
-                lastUpAlertMs = now;
+            boolean cooldownElapsed = lastUpAlertElapsedMs == Long.MIN_VALUE
+                    || (nowElapsedMs - lastUpAlertElapsedMs) >= RATE_COOLDOWN_MS;
+            if (upStreakSec >= s.sustainSeconds && cooldownElapsed) {
+                lastUpAlertElapsedMs = nowElapsedMs;
                 upStreakSec = 0;
-                emit(context, 1, "异常高上行",
-                        "持续 " + s.sustainSeconds + " 秒超过 " + s.upThresholdMbPerSec + " MB/s（当前 "
-                                + ProxyState.formatSpeed(upBps) + "）");
+                if (emitter != null) {
+                    emitter.emit(1, "异常高上行",
+                            "持续 " + s.sustainSeconds + " 秒超过 " + s.upThresholdMbPerSec + " MB/s（当前 "
+                                    + formatSpeed(upBps) + "）");
+                }
             }
         } else {
             upStreakSec = 0;
@@ -190,12 +234,16 @@ public final class TrafficAlertMonitor {
         // 2. 持续高下行检测
         if (s.downThresholdMbPerSec > 0 && downBps >= s.downThresholdMbPerSec * MB) {
             downStreakSec++;
-            if (downStreakSec >= s.sustainSeconds && (now - lastDownAlertMs) >= RATE_COOLDOWN_MS) {
-                lastDownAlertMs = now;
+            boolean cooldownElapsed = lastDownAlertElapsedMs == Long.MIN_VALUE
+                    || (nowElapsedMs - lastDownAlertElapsedMs) >= RATE_COOLDOWN_MS;
+            if (downStreakSec >= s.sustainSeconds && cooldownElapsed) {
+                lastDownAlertElapsedMs = nowElapsedMs;
                 downStreakSec = 0;
-                emit(context, 2, "异常高下行",
-                        "持续 " + s.sustainSeconds + " 秒超过 " + s.downThresholdMbPerSec + " MB/s（当前 "
-                                + ProxyState.formatSpeed(downBps) + "）");
+                if (emitter != null) {
+                    emitter.emit(2, "异常高下行",
+                            "持续 " + s.sustainSeconds + " 秒超过 " + s.downThresholdMbPerSec + " MB/s（当前 "
+                                    + formatSpeed(downBps) + "）");
+                }
             }
         } else {
             downStreakSec = 0;
@@ -207,11 +255,28 @@ public final class TrafficAlertMonitor {
                     + Math.max(0L, coreTotalDown - sessionStartDown);
             if (usedBytes >= s.sessionLimitMb * MB) {
                 sessionLimitFired = true;
-                emit(context, 3, "会话流量提醒",
-                        "本次连接已消耗 " + ProxyState.formatBytes(usedBytes)
-                                + "（阈值 " + s.sessionLimitMb + " MB）");
+                if (emitter != null) {
+                    emitter.emit(3, "会话流量提醒",
+                            "本次连接已消耗 " + formatBytes(usedBytes)
+                                    + "（阈值 " + s.sessionLimitMb + " MB）");
+                }
             }
         }
+    }
+
+    private static String formatSpeed(long bytes) {
+        if (bytes <= 0) return "0 B/s";
+        if (bytes < 1024) return bytes + " B/s";
+        if (bytes < 1024 * 1024) return String.format(Locale.ROOT, "%.1f KB/s", bytes / 1024.0);
+        return String.format(Locale.ROOT, "%.2f MB/s", bytes / (1024.0 * 1024.0));
+    }
+
+    private static String formatBytes(long bytes) {
+        if (bytes <= 0) return "0 MB";
+        if (bytes < 1024) return bytes + " B";
+        if (bytes < 1024 * 1024) return String.format(Locale.ROOT, "%.1f KB", bytes / 1024.0);
+        if (bytes < 1024L * 1024 * 1024) return String.format(Locale.ROOT, "%.1f MB", bytes / (1024.0 * 1024.0));
+        return String.format(Locale.ROOT, "%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0));
     }
 
     private void emit(Context context, int kind, String title, String detail) {

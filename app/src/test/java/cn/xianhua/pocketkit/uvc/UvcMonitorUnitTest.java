@@ -29,7 +29,7 @@ public final class UvcMonitorUnitTest {
 
     @Test
     public void catalogRegistersU01InDeviceCategoryWithKeywords() {
-        assertEquals("设备测量", ToolCatalog.category("U01", ""));
+        assertEquals("设备与系统", ToolCatalog.category("U01", ""));
         String kw = ToolCatalog.keywords("U01").toLowerCase();
         assertTrue("keywords should contain uvc", kw.contains("uvc"));
         assertTrue("keywords should contain hdmi", kw.contains("hdmi"));
@@ -85,5 +85,22 @@ public final class UvcMonitorUnitTest {
         assertTrue("USB_CLASS_VIDEO (14) should match", UvcUsbHelper.isUvcClass(14));
         assertFalse("USB_CLASS_AUDIO (1) should not match", UvcUsbHelper.isUvcClass(1));
         assertFalse("USB_CLASS_MASS_STORAGE (8) should not match", UvcUsbHelper.isUvcClass(8));
+    }
+
+    @Test
+    public void clampsStatusCardWidthForWideAndNarrowWindows() {
+        int max420dpAt3x = 1260;
+        assertEquals("wide landscape window should cap at 420dp",
+                max420dpAt3x, UvcMonitorActivity.clampStatusCardWidth(2400, max420dpAt3x));
+        assertEquals("exact 420dp available width should stay unchanged",
+                max420dpAt3x, UvcMonitorActivity.clampStatusCardWidth(max420dpAt3x, max420dpAt3x));
+        assertEquals("narrow split-screen window should shrink to available width",
+                780, UvcMonitorActivity.clampStatusCardWidth(780, max420dpAt3x));
+        assertEquals("zero available width should clamp to zero",
+                0, UvcMonitorActivity.clampStatusCardWidth(0, max420dpAt3x));
+        assertEquals("negative available width should clamp to zero",
+                0, UvcMonitorActivity.clampStatusCardWidth(-64, max420dpAt3x));
+        assertEquals("non-positive max width should clamp to zero",
+                0, UvcMonitorActivity.clampStatusCardWidth(800, 0));
     }
 }

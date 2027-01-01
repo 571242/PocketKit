@@ -32,6 +32,7 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
+import cn.xianhua.pocketkit.ServiceStartGuard;
 import java.io.ByteArrayInputStream;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -82,11 +83,12 @@ public final class BrowserTaskService extends Service {
         context.startForegroundService(intent);
     }
 
-    public static void stopTask(Context context, String taskId) {
+    public static boolean stopTask(Context context, String taskId) {
+        if (context == null) return false;
         Intent intent = new Intent(context, BrowserTaskService.class)
                 .setAction(ACTION_STOP_TASK)
                 .putExtra(EXTRA_TASK_ID, taskId);
-        context.startService(intent);
+        return ServiceStartGuard.startService(context, intent).succeeded();
     }
 
     public static void stopAll(Context context) {
@@ -203,9 +205,34 @@ public final class BrowserTaskService extends Service {
             return;
         }
         TaskRunner runner = new TaskRunner(task);
+        if (!runner.start()) {
+            return;
+        }
         runners.put(task.id, runner);
-        runner.start();
         store.appendLog("后台:" + task.name, "LOG", "后台任务已启动 (" + task.modeLabel() + ")");
+    }
+
+    private void handleRunnerFatalError(TaskRunner runner, RuntimeException error) {
+        runner.destroy();
+        runners.remove(runner.task.id, runner);
+        String detail = describeError(error);
+        String err = "WebView 不可用，后台任务已停止：" + detail;
+        runner.task.lastError = err;
+        store.updateTaskStatus(runner.task.id, runner.task.runCount, System.currentTimeMillis(), null, err);
+        store.appendLog("后台:" + runner.task.name, "ERR", err);
+        lastSummary = runner.task.name + "：WebView 不可用";
+        if (runners.isEmpty()) {
+            stopCleanly();
+        } else {
+            publishState();
+        }
+    }
+
+    private static String describeError(Throwable error) {
+        if (error == null) return "未知错误";
+        String msg = error.getMessage();
+        if (msg != null && !msg.trim().isEmpty()) return msg.trim();
+        return error.getClass().getSimpleName();
     }
 
     private void stopRunner(String taskId) {
@@ -269,18 +296,16 @@ public final class BrowserTaskService extends Service {
 
     private boolean startInForeground() {
         lastForegroundError = null;
-        try {
-            Notification notification = buildNotification();
-            if (Build.VERSION.SDK_INT >= 34) {
-                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
-            } else {
-                startForeground(NOTIFICATION_ID, notification);
-            }
-            return true;
-        } catch (RuntimeException ex) {
-            lastForegroundError = ex.getMessage();
+        ServiceStartGuard.Result result = ServiceStartGuard.startForeground(
+                this,
+                NOTIFICATION_ID,
+                buildNotification(),
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+        if (result.isBlocked()) {
+            lastForegroundError = result.errorMessage();
             return false;
         }
+        return true;
     }
 
     private Notification buildNotification() {
@@ -379,85 +404,144 @@ public final class BrowserTaskService extends Service {
 
     private final class TaskRunner {
         BrowserTask task;
-        WebView view;
-        boolean disposed;
-        boolean bootstrapped;
-        boolean awaitingFinish;
-        int cycleSeq;
 
         private final Runnable scheduledCycle = new Runnable() {
             @Override public void run() {
-                if (disposed) return;
-                if (BrowserTask.MODE_RELOAD_LOOP.equals(BrowserTask.normalizeMode(task.mode))) {
-                    loadTarget();
-                } else {
-                    if (!bootstrapped) loadTarget();
-                    else executeScript();
-                }
+                boolean reloadLoop = BrowserTask.MODE_RELOAD_LOOP.equals(BrowserTask.normalizeMode(task.mode));
+                lifecycle.onScheduledCycleTimer(reloadLoop);
             }
         };
 
-        private final Runnable loadTimeout = () -> {
-            if (disposed || !awaitingFinish) return;
-            awaitingFinish = false;
-            String err = "页面加载超时（" + (PAGE_LOAD_TIMEOUT_MS / 1000) + "s）";
-            task.lastError = err;
-            store.updateTaskStatus(task.id, task.runCount, System.currentTimeMillis(), null, err);
-            store.appendLog("后台:" + task.name, "ERR", err);
-            lastSummary = task.name + "：" + err;
-            publishState();
-            scheduleNext();
-        };
+        private final Runnable loadTimeout = () -> this.lifecycle.onLoadTimeout();
 
-        private final Runnable renderRecovery = () -> {
-            if (disposed) return;
-            view = createWebView();
-            bootstrapped = false;
-            loadTarget();
-        };
+        private final Runnable renderRecovery = () -> this.lifecycle.onRenderRecoveryTimer();
+
+        private final BrowserTaskRunnerLifecycle<WebView> lifecycle = new BrowserTaskRunnerLifecycle<>(
+                new BrowserTaskRunnerLifecycle.Host<>() {
+                    @Override public WebView createWebView() {
+                        return TaskRunner.this.createWebView();
+                    }
+
+                    @Override public void destroyWebView(WebView old) {
+                        TaskRunner.this.destroyWebView(old);
+                    }
+
+                    @Override public void loadTargetUrl(WebView targetView) {
+                        targetView.onResume();
+                        targetView.resumeTimers();
+                        targetView.loadUrl(task.url);
+                    }
+
+                    @Override public void executeScript(WebView targetView, int myCycle) {
+                        TaskRunner.this.executeScript(targetView, myCycle);
+                    }
+
+                    @Override public void cancelScheduledCycle() {
+                        handler.removeCallbacks(scheduledCycle);
+                    }
+
+                    @Override public void scheduleNextCycle() {
+                        TaskRunner.this.scheduleNext();
+                    }
+
+                    @Override public void cancelLoadTimeout() {
+                        handler.removeCallbacks(loadTimeout);
+                    }
+
+                    @Override public void scheduleLoadTimeout() {
+                        handler.postDelayed(loadTimeout, PAGE_LOAD_TIMEOUT_MS);
+                    }
+
+                    @Override public void cancelRenderRecovery() {
+                        handler.removeCallbacks(renderRecovery);
+                    }
+
+                    @Override public void scheduleRenderRecovery(long delayMs) {
+                        handler.postDelayed(renderRecovery, delayMs);
+                    }
+
+                    @Override public void onPageFinishedFlushCookies() {
+                        try { CookieManager.getInstance().flush(); } catch (Exception ignored) { }
+                    }
+
+                    @Override public void onLoadTimeout() {
+                        String err = "页面加载超时（" + (PAGE_LOAD_TIMEOUT_MS / 1000) + "s）";
+                        task.lastError = err;
+                        store.updateTaskStatus(task.id, task.runCount, System.currentTimeMillis(), null, err);
+                        store.appendLog("后台:" + task.name, "ERR", err);
+                        lastSummary = task.name + "：" + err;
+                        publishState();
+                    }
+
+                    @Override public void onSslError() {
+                        String err = "证书校验失败，已阻止";
+                        task.lastError = err;
+                        store.updateTaskStatus(task.id, task.runCount, System.currentTimeMillis(), null, err);
+                        store.appendLog("后台:" + task.name, "ERR", err);
+                    }
+
+                    @Override public void onMainFrameError(String desc) {
+                        task.lastError = desc;
+                        store.updateTaskStatus(task.id, task.runCount, System.currentTimeMillis(), null, desc);
+                        store.appendLog("后台:" + task.name, "ERR", desc);
+                        lastSummary = task.name + "：加载失败";
+                        publishState();
+                    }
+
+                    @Override public void onRenderProcessGone(long recoveryDelayMs) {
+                        store.appendLog("后台:" + task.name, "ERR",
+                                "网页渲染进程重启，" + (recoveryDelayMs / 1000L) + "秒后恢复");
+                    }
+
+                    @Override public void onWebViewInitFailedOnStart(RuntimeException error) {
+                        String err = "WebView 初始化失败：" + describeError(error);
+                        task.lastError = err;
+                        store.updateTaskStatus(task.id, task.runCount, System.currentTimeMillis(), null, err);
+                        store.appendLog("后台:" + task.name, "ERR", err);
+                        lastSummary = task.name + "：WebView 初始化失败";
+                    }
+
+                    @Override public void onWebViewRecoveryRetryScheduled(
+                            int attempt, int maxAttempts, long delayMs, RuntimeException error) {
+                        String err = "WebView 重建失败（" + attempt + "/" + maxAttempts + "），"
+                                + (delayMs / 1000L) + "秒后重试：" + describeError(error);
+                        task.lastError = err;
+                        store.updateTaskStatus(task.id, task.runCount, System.currentTimeMillis(), null, err);
+                        store.appendLog("后台:" + task.name, "ERR", err);
+                        lastSummary = task.name + "：等待重建 WebView";
+                        publishState();
+                    }
+
+                    @Override public void onWebViewRecoveryExhausted(RuntimeException error) {
+                        handleRunnerFatalError(TaskRunner.this, error);
+                    }
+                });
 
         TaskRunner(BrowserTask task) {
             this.task = task;
-            this.view = createWebView();
         }
 
         void updateConfig(BrowserTask updated) {
             this.task = updated;
         }
 
-        void start() {
-            loadTarget();
+        boolean start() {
+            return lifecycle.start();
         }
 
         void reloadNow() {
-            if (disposed) return;
-            handler.removeCallbacks(scheduledCycle);
-            handler.removeCallbacks(renderRecovery);
-            bootstrapped = false;
-            loadTarget();
-        }
-
-        private void loadTarget() {
-            if (disposed || view == null) return;
-            handler.removeCallbacks(scheduledCycle);
-            handler.removeCallbacks(loadTimeout);
-            cycleSeq++;
-            awaitingFinish = true;
-            handler.postDelayed(loadTimeout, PAGE_LOAD_TIMEOUT_MS);
-            view.onResume();
-            view.resumeTimers();
-            view.loadUrl(task.url);
+            lifecycle.reloadNow();
         }
 
         private void scheduleNext() {
-            if (disposed) return;
+            if (lifecycle.isDisposed()) return;
             handler.removeCallbacks(scheduledCycle);
             long delayMs = BrowserTask.clampInterval(task.intervalSec) * 1000L;
             handler.postDelayed(scheduledCycle, delayMs);
         }
 
-        private void executeScript() {
-            if (disposed || view == null) return;
+        private void executeScript(WebView targetView, int myCycle) {
+            if (lifecycle.isDisposed() || targetView == null) return;
             BrowserTask latest = store.findTask(task.id);
             if (latest != null) {
                 task.name = latest.name;
@@ -481,9 +565,8 @@ public final class BrowserTaskService extends Service {
                 return;
             }
             String wrapped = BrowserScript.wrapExecutable("后台:" + task.name, task.id, code, true);
-            final int myCycle = cycleSeq;
-            view.evaluateJavascript(wrapped, value -> {
-                if (disposed || myCycle != cycleSeq) return;
+            targetView.evaluateJavascript(wrapped, value -> {
+                if (!lifecycle.isScriptResultCurrent(myCycle)) return;
                 task.runCount++;
                 task.lastRunAt = System.currentTimeMillis();
                 task.lastError = "";
@@ -513,118 +596,92 @@ public final class BrowserTaskService extends Service {
         @SuppressLint("SetJavaScriptEnabled")
         private WebView createWebView() {
             WebView wv = new WebView(BrowserTaskService.this);
-            WebSettings s = wv.getSettings();
-            s.setJavaScriptEnabled(true);
-            s.setDomStorageEnabled(true);
-            s.setDatabaseEnabled(true);
-            s.setCacheMode(WebSettings.LOAD_DEFAULT);
-            s.setAllowFileAccess(false);
-            s.setAllowContentAccess(false);
-            s.setAllowFileAccessFromFileURLs(false);
-            s.setAllowUniversalAccessFromFileURLs(false);
-            s.setGeolocationEnabled(false);
-            s.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
-            s.setSafeBrowsingEnabled(true);
-            s.setMediaPlaybackRequiresUserGesture(false);
-            s.setJavaScriptCanOpenWindowsAutomatically(false);
-            s.setSupportMultipleWindows(false);
-            s.setUseWideViewPort(true);
-            s.setLoadWithOverviewMode(true);
-            JSONObject settings = store.readSettings();
-            CookieManager.getInstance().setAcceptCookie(true);
-            CookieManager.getInstance().setAcceptThirdPartyCookies(wv, settings.optBoolean("allowThirdPartyCookies", true));
-            attachEarlyScripts(wv);
-            wv.addJavascriptInterface(bridge, "__pkBridge");
-            wv.layout(0, 0, 1080, 1920);
-            wv.onResume();
-            wv.resumeTimers();
+            try {
+                WebSettings s = wv.getSettings();
+                s.setJavaScriptEnabled(true);
+                s.setDomStorageEnabled(true);
+                s.setDatabaseEnabled(true);
+                s.setCacheMode(WebSettings.LOAD_DEFAULT);
+                s.setAllowFileAccess(false);
+                s.setAllowContentAccess(false);
+                s.setAllowFileAccessFromFileURLs(false);
+                s.setAllowUniversalAccessFromFileURLs(false);
+                s.setGeolocationEnabled(false);
+                s.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
+                s.setSafeBrowsingEnabled(true);
+                s.setMediaPlaybackRequiresUserGesture(false);
+                s.setJavaScriptCanOpenWindowsAutomatically(false);
+                s.setSupportMultipleWindows(false);
+                s.setUseWideViewPort(true);
+                s.setLoadWithOverviewMode(true);
+                JSONObject settings = store.readSettings();
+                CookieManager.getInstance().setAcceptCookie(true);
+                CookieManager.getInstance().setAcceptThirdPartyCookies(wv, settings.optBoolean("allowThirdPartyCookies", true));
+                attachEarlyScripts(wv);
+                wv.addJavascriptInterface(bridge, "__pkBridge");
+                wv.layout(0, 0, 1080, 1920);
+                wv.onResume();
+                wv.resumeTimers();
 
-            wv.setWebViewClient(new WebViewClient() {
-                @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest request) {
-                    return !BrowserUrls.allowed(request.getUrl().toString());
-                }
-                @Override public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest request) {
-                    String scheme = request.getUrl().getScheme();
-                    if ("file".equalsIgnoreCase(scheme) || "content".equalsIgnoreCase(scheme)) return blocked();
-                    return null;
-                }
-                @Override public void onPageFinished(WebView v, String url) {
-                    if (disposed || v != view) return;
-                    try { CookieManager.getInstance().flush(); } catch (Exception ignored) { }
-                    if (!awaitingFinish) return;
-                    awaitingFinish = false;
-                    handler.removeCallbacks(loadTimeout);
-                    bootstrapped = true;
-                    executeScript();
-                }
-                @Override public void onReceivedSslError(WebView v, SslErrorHandler h, SslError error) {
-                    h.cancel();
-                    if (disposed) return;
-                    awaitingFinish = false;
-                    handler.removeCallbacks(loadTimeout);
-                    String err = "证书校验失败，已阻止";
-                    task.lastError = err;
-                    store.updateTaskStatus(task.id, task.runCount, System.currentTimeMillis(), null, err);
-                    store.appendLog("后台:" + task.name, "ERR", err);
-                    scheduleNext();
-                }
-                @Override public void onReceivedError(WebView v, WebResourceRequest request, WebResourceError error) {
-                    if (disposed || !request.isForMainFrame()) return;
-                    awaitingFinish = false;
-                    handler.removeCallbacks(loadTimeout);
-                    String desc = Build.VERSION.SDK_INT >= 23 && error.getDescription() != null
-                            ? error.getDescription().toString() : "网页加载失败";
-                    task.lastError = desc;
-                    store.updateTaskStatus(task.id, task.runCount, System.currentTimeMillis(), null, desc);
-                    store.appendLog("后台:" + task.name, "ERR", desc);
-                    lastSummary = task.name + "：加载失败";
-                    publishState();
-                    scheduleNext();
-                }
-                @Override public boolean onRenderProcessGone(WebView v, RenderProcessGoneDetail detail) {
-                    if (disposed || v != view) return true;
-                    awaitingFinish = false;
-                    handler.removeCallbacks(scheduledCycle);
-                    handler.removeCallbacks(loadTimeout);
-                    handler.removeCallbacks(renderRecovery);
-                    store.appendLog("后台:" + task.name, "ERR", "网页渲染进程重启，5秒后恢复");
-                    destroyWebViewOnly();
-                    handler.postDelayed(renderRecovery, 5000L);
-                    return true;
-                }
-            });
+                wv.setWebViewClient(new WebViewClient() {
+                    @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest request) {
+                        return !BrowserUrls.allowed(request.getUrl().toString());
+                    }
+                    @Override public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest request) {
+                        String scheme = request.getUrl().getScheme();
+                        if ("file".equalsIgnoreCase(scheme) || "content".equalsIgnoreCase(scheme)) return blocked();
+                        return null;
+                    }
+                    @Override public void onPageFinished(WebView v, String url) {
+                        lifecycle.onPageFinished(v);
+                    }
+                    @Override public void onReceivedSslError(WebView v, SslErrorHandler h, SslError error) {
+                        lifecycle.onReceivedSslError(v, h != null ? h::cancel : null);
+                    }
+                    @Override public void onReceivedError(WebView v, WebResourceRequest request, WebResourceError error) {
+                        boolean isMainFrame = request != null && request.isForMainFrame();
+                        String desc = Build.VERSION.SDK_INT >= 23 && error != null && error.getDescription() != null
+                                ? error.getDescription().toString() : "网页加载失败";
+                        lifecycle.onReceivedError(v, isMainFrame, desc);
+                    }
+                    @Override public boolean onRenderProcessGone(WebView v, RenderProcessGoneDetail detail) {
+                        return lifecycle.onRenderProcessGone(v);
+                    }
+                });
 
-            wv.setWebChromeClient(new WebChromeClient() {
-                @Override public boolean onJsAlert(WebView v, String url, String message, JsResult result) {
-                    store.appendLog("后台:" + task.name, "LOG", "alert: " + message);
-                    result.confirm();
-                    return true;
-                }
-                @Override public boolean onJsConfirm(WebView v, String url, String message, JsResult result) {
-                    store.appendLog("后台:" + task.name, "LOG", "confirm(已自动取消): " + message);
-                    result.cancel();
-                    return true;
-                }
-                @Override public boolean onJsPrompt(WebView v, String url, String message, String defVal, JsPromptResult result) {
-                    result.cancel();
-                    return true;
-                }
-                @Override public boolean onJsBeforeUnload(WebView v, String url, String message, JsResult result) {
-                    result.confirm();
-                    return true;
-                }
-                @Override public void onPermissionRequest(PermissionRequest request) { request.deny(); }
-                @Override public void onGeolocationPermissionsShowPrompt(String origin, GeolocationPermissions.Callback cb) {
-                    cb.invoke(origin, false, false);
-                }
-                @Override public boolean onConsoleMessage(ConsoleMessage consoleMessage) { return true; }
-            });
-            return wv;
+                wv.setWebChromeClient(new WebChromeClient() {
+                    @Override public boolean onJsAlert(WebView v, String url, String message, JsResult result) {
+                        store.appendLog("后台:" + task.name, "LOG", "alert: " + message);
+                        result.confirm();
+                        return true;
+                    }
+                    @Override public boolean onJsConfirm(WebView v, String url, String message, JsResult result) {
+                        store.appendLog("后台:" + task.name, "LOG", "confirm(已自动取消): " + message);
+                        result.cancel();
+                        return true;
+                    }
+                    @Override public boolean onJsPrompt(WebView v, String url, String message, String defVal, JsPromptResult result) {
+                        result.cancel();
+                        return true;
+                    }
+                    @Override public boolean onJsBeforeUnload(WebView v, String url, String message, JsResult result) {
+                        result.confirm();
+                        return true;
+                    }
+                    @Override public void onPermissionRequest(PermissionRequest request) { request.deny(); }
+                    @Override public void onGeolocationPermissionsShowPrompt(String origin, GeolocationPermissions.Callback cb) {
+                        cb.invoke(origin, false, false);
+                    }
+                    @Override public boolean onConsoleMessage(ConsoleMessage consoleMessage) { return true; }
+                });
+                return wv;
+            } catch (RuntimeException ex) {
+                destroyWebView(wv);
+                throw ex;
+            }
         }
 
-        private void destroyWebViewOnly() {
-            WebView old = view;
-            view = null;
+        private void destroyWebView(WebView old) {
             if (old == null) return;
             try {
                 old.stopLoading();
@@ -638,12 +695,7 @@ public final class BrowserTaskService extends Service {
         }
 
         void destroy() {
-            disposed = true;
-            awaitingFinish = false;
-            handler.removeCallbacks(scheduledCycle);
-            handler.removeCallbacks(loadTimeout);
-            handler.removeCallbacks(renderRecovery);
-            destroyWebViewOnly();
+            lifecycle.destroy();
         }
     }
 }

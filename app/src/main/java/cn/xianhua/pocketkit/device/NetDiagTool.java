@@ -7,6 +7,7 @@ import android.net.LinkProperties;
 import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.net.RouteInfo;
+import android.os.Build;
 import android.os.SystemClock;
 import android.widget.EditText;
 import cn.xianhua.pocketkit.proxy.ProxyDiagnostics;
@@ -233,7 +234,10 @@ public final class NetDiagTool {
                         for (InetAddress d : lp.getDnsServers()) dnsList.add(d.getHostAddress());
                         sb.append("  DNS：").append(String.join(", ", dnsList)).append('\n');
                     }
-                    if (lp.getMtu() > 0) sb.append("  MTU：").append(lp.getMtu()).append('\n');
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        int mtu = lp.getMtu();
+                        if (mtu > 0) sb.append("  MTU：").append(mtu).append('\n');
+                    }
                 }
             }
         }

@@ -108,6 +108,7 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
     private String preferredProbeMode = ProxyNodeTester.MODE_HTTP204;
     private String liveProbeMode = "";
     private final Map<String, int[]> liveProbeCache = new LinkedHashMap<>();
+    private final Map<String, String> liveProbeModes = new LinkedHashMap<>();
     private final Map<String, NodeRowHolder> nodeRowHolders = new LinkedHashMap<>();
     private final List<String> renderedOrderKeys = new ArrayList<>();
     private boolean isTestingNodes = false;
@@ -139,10 +140,13 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
     private TextView btnDualExit, btnSiteMatrix;
     private LinearLayout siteMatrixContainer;
 
+    private boolean isStarted;
+
     private final Runnable durationTicker = new Runnable() {
         @Override public void run() {
+            if (!isStarted) return;
             refreshHeroHeader();
-            if (ProxyState.get().getStatus() == ProxyState.Status.CONNECTED) {
+            if (isStarted && ProxyState.get().getStatus() == ProxyState.Status.CONNECTED) {
                 handler.postDelayed(this, 1000L);
             }
         }
@@ -726,7 +730,10 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
     }
 
     private String effectiveDelayMode(ProxyProfileManager.Node n) {
-        return liveProbeCache.containsKey(n.uniqueKey()) && !liveProbeMode.isEmpty() ? liveProbeMode : n.delayMode;
+        String key = n.uniqueKey();
+        String liveMode = liveProbeModes.get(key);
+        if (liveMode != null && !liveMode.isEmpty()) return liveMode;
+        return liveProbeCache.containsKey(key) && !liveProbeMode.isEmpty() ? liveProbeMode : n.delayMode;
     }
 
     private void renderNodes() {
@@ -941,12 +948,18 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
             holder.badge.setBackground(ToolUi.fill(Color.argb(18, 128, 128, 128), dp(10), Color.TRANSPARENT, 0));
         }
 
-        if (delay > 0 && jitter >= 0) {
+        if (delay > 0) {
             String modeTag = ProxyNodeTester.MODE_HTTP204.equals(mode) ? "204"
                     : (ProxyNodeTester.MODE_TCP.equals(mode) ? "TCP" : "");
-            String sub = "±" + jitter + "ms" + (modeTag.isEmpty() ? "" : " · " + modeTag);
-            holder.jitterTv.setText(sub);
-            holder.jitterTv.setVisibility(View.VISIBLE);
+            String sub = jitter >= 0
+                    ? "±" + jitter + "ms" + (modeTag.isEmpty() ? "" : " · " + modeTag)
+                    : modeTag;
+            if (!sub.isEmpty()) {
+                holder.jitterTv.setText(sub);
+                holder.jitterTv.setVisibility(View.VISIBLE);
+            } else {
+                holder.jitterTv.setVisibility(View.GONE);
+            }
         } else {
             holder.jitterTv.setVisibility(View.GONE);
         }
@@ -992,6 +1005,7 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
                         boolean wasSelected = cur != null && cur.uniqueKey().equals(node.uniqueKey());
                         profileManager.removeNode(node);
                         liveProbeCache.remove(node.uniqueKey());
+                        liveProbeModes.remove(node.uniqueKey());
                         invalidateHeroProtoCache();
                         reconcileSelection(wasSelected);
                         renderSubscriptions();
@@ -1008,6 +1022,7 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
             isTestingNodes = false;
             liveProbeMode = "";
             liveProbeCache.clear();
+            liveProbeModes.clear();
             btnBatchTest.setText("并发测速");
             btnBatchTest.setBackground(ToolUi.ripple(this, accent, dp(12), Color.TRANSPARENT, 0));
             renderNodes();
@@ -1025,6 +1040,7 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
         isTestingNodes = true;
         liveProbeMode = preferredProbeMode;
         liveProbeCache.clear();
+        liveProbeModes.clear();
         for (ProxyProfileManager.Node n : targets) {
             if (n.usable()) liveProbeCache.put(n.uniqueKey(), new int[]{0, -1});
         }
@@ -1035,7 +1051,16 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
         nodeTester.testNodes(targets, preferredProbeMode, profileManager, new ProxyNodeTester.Callback() {
             @Override
             public void onProgress(int finished, int total, int reachable, Map<String, int[]> partialResults) {
+                onProgress(finished, total, reachable, partialResults, null);
+            }
+
+            @Override
+            public void onProgress(int finished, int total, int reachable,
+                                   Map<String, int[]> partialResults, Map<String, String> partialModes) {
                 liveProbeCache.putAll(partialResults);
+                if (partialModes != null) {
+                    liveProbeModes.putAll(partialModes);
+                }
                 btnBatchTest.setText("停止 (" + finished + "/" + total + ")");
                 renderNodes();
             }
@@ -1045,6 +1070,7 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
                 isTestingNodes = false;
                 liveProbeMode = "";
                 liveProbeCache.clear();
+                liveProbeModes.clear();
                 btnBatchTest.setText("并发测速");
                 btnBatchTest.setBackground(ToolUi.ripple(ProxyActivity.this, accent, dp(12), Color.TRANSPARENT, 0));
                 renderNodes();
@@ -1667,13 +1693,24 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
                 .setMessage("清除后将仅保留内置保守追踪域列表（不会影响核心分流规则库）。")
                 .setNegativeButton("取消", null)
                 .setPositiveButton("清除", (d, w) -> {
-                    ProxyRulesStore store = new ProxyRulesStore(this);
-                    store.clearAdsRuleSet();
-                    renderDnsFilterCard();
-                    if (store.isDnsFilterEnabled() && ProxyState.get().getStatus() == ProxyState.Status.CONNECTED) {
-                        PocketVpnService.reload(this);
+                    if (btnDnsFilterClear != null) {
+                        btnDnsFilterClear.setEnabled(false);
                     }
-                    Toast.makeText(this, "已清除增强规则包", Toast.LENGTH_SHORT).show();
+                    workers.execute(() -> {
+                        ProxyRulesStore store = new ProxyRulesStore(this);
+                        store.clearAdsRuleSet();
+                        handler.post(() -> {
+                            if (isFinishing() || isDestroyed()) return;
+                            if (btnDnsFilterClear != null) {
+                                btnDnsFilterClear.setEnabled(true);
+                            }
+                            renderDnsFilterCard();
+                            if (store.isDnsFilterEnabled() && ProxyState.get().getStatus() == ProxyState.Status.CONNECTED) {
+                                PocketVpnService.reload(this);
+                            }
+                            Toast.makeText(this, "已清除增强规则包", Toast.LENGTH_SHORT).show();
+                        });
+                    });
                 })
                 .show();
     }
@@ -2431,6 +2468,7 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
     @Override
     protected void onStart() {
         super.onStart();
+        isStarted = true;
         reconcileSelection(false);
         ProxyState.get().addListener(this);
         if (ProxyState.get().getStatus() == ProxyState.Status.CONNECTED) {
@@ -2446,6 +2484,7 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
 
     @Override
     protected void onStop() {
+        isStarted = false;
         handler.removeCallbacks(durationTicker);
         ProxyState.get().removeListener(this);
         // 切入后台立即急停带宽测速，严防后台偷跑流量
@@ -2467,6 +2506,7 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
     @Override
     public void onStatusChanged(ProxyState.Status status) {
         handler.post(() -> {
+            if (!isStarted) return;
             updateDot(status);
             btnMainToggle.setEnabled(status != ProxyState.Status.DISCONNECTING);
             handler.removeCallbacks(durationTicker);
@@ -2475,7 +2515,7 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
                     tvStatusSubtitle.setText("已连接 · " + ProxyState.get().getSelectedProxy());
                     btnMainToggle.setText("断开");
                     btnMainToggle.setBackground(ToolUi.ripple(this, COLOR_RED, dp(14), Color.TRANSPARENT, 0));
-                    handler.post(durationTicker);
+                    if (isStarted) handler.post(durationTicker);
                     break;
                 case CONNECTING:
                     tvStatusSubtitle.setText("正在建立代理隧道…");

@@ -29,6 +29,7 @@ import cn.xianhua.pocketkit.device.StorageCleanTool;
 import cn.xianhua.pocketkit.device.Ui;
 import cn.xianhua.pocketkit.device.VibrateTool;
 import cn.xianhua.pocketkit.device.WebQueryTools;
+import cn.xianhua.pocketkit.device.WolSubnetTool;
 
 /**
  * 设备与网络工具的统一入口。
@@ -128,6 +129,7 @@ public class DeviceToolsActivity extends BaseToolActivity implements Ui {
             case "096": DuilianTool.build(this); return;
             case "113": AnimeSearchTool.build(this); return;
             case "N04": NetDiagTool.build(this); return;
+            case "N06": WolSubnetTool.build(this); return;
             default:
                 if (WebQueryTools.supports(id)) {
                     WebQueryTools.build(this, id);
@@ -159,8 +161,8 @@ public class DeviceToolsActivity extends BaseToolActivity implements Ui {
             "095",
             // 依赖第三方、需用户确认后才上传（已实现）
             "113",
-            // 本机网络诊断仪
-            "N04"
+            // 本机网络诊断仪与局域网唤醒/子网计算
+            "N04", "N06"
     ));
 
     /** 供 ToolRegistry 反射调用。 */
@@ -180,6 +182,7 @@ public class DeviceToolsActivity extends BaseToolActivity implements Ui {
         if ("071".equals(id)) return TicketAssistantTool.limitation(id);
         if ("072".equals(id)) return RulerTool.limitation(id);
         if ("N04".equals(id)) return NetDiagTool.limitation(id);
+        if ("N06".equals(id)) return WolSubnetTool.limitation(id);
         String detail = WebQueryTools.limitation(id);
         return detail == null ? "" : detail;
     }

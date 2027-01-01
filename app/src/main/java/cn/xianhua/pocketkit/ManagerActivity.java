@@ -61,6 +61,13 @@ public final class ManagerActivity extends BaseToolActivity {
         return "双窗支持本地存储、SAF（云盘/Termux）与免解压 ZIP 增删改提取及 7z/RAR/TAR 浏览；远程支持 SFTP/SMB/FTP/WebDAV；不绕过其他应用私有目录权限。";
     }
 
+    static String resolveTitle(boolean locating, String passedTitle) {
+        if (locating || passedTitle == null || passedTitle.trim().isEmpty()) {
+            return locating?"定位文件位置":"管理器";
+        }
+        return passedTitle;
+    }
+
     @Override
     protected void onCreate(Bundle state) {
         // 外部调用不可通过 extras 劫持工具选择器或私有路径
@@ -68,8 +75,9 @@ public final class ManagerActivity extends BaseToolActivity {
         if (!getPackageName().equals(getCallingPackage()) && (locating || Intent.ACTION_SEND.equals(getIntent().getAction()) || Intent.ACTION_SEND_MULTIPLE.equals(getIntent().getAction()))) {
             getIntent().removeExtra("tool_id");
         }
-        // VIEW 仅来自「定位文件位置」别名入口，标题诚实反映定位语义
-        getIntent().putExtra("title", locating?"定位文件位置":"管理器");
+        // VIEW 仅来自「定位文件位置」别名入口，标题诚实反映定位语义；工作台切换传入的标题予以保留
+        getIntent().putExtra("title", resolveTitle(locating, getIntent().getStringExtra("title")));
+        if (locating) getIntent().putExtra(WorkbenchTabBar.EXTRA_HIDE_TABS, true);
         if (!getIntent().hasExtra("tool_id")) getIntent().putExtra("tool_id", "M01");
 
         super.onCreate(state);
@@ -1692,7 +1700,7 @@ public final class ManagerActivity extends BaseToolActivity {
         startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
                 .addCategory(Intent.CATEGORY_OPENABLE)
                 .setType("*/*")
-                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION), FILE);
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), FILE);
     }
 
     @Override
@@ -1707,7 +1715,7 @@ public final class ManagerActivity extends BaseToolActivity {
             return;
         }
         Uri uri = data.getData();
-        if (request == TREE || request == FILE) {
+        if (request == TREE) {
             try {
                 if ((data.getFlags() & Intent.FLAG_GRANT_WRITE_URI_PERMISSION) != 0) {
                     getContentResolver().takePersistableUriPermission(uri,
@@ -1716,7 +1724,13 @@ public final class ManagerActivity extends BaseToolActivity {
                     getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
                 }
             } catch (SecurityException ignored) {
-                status.setText("此来源只提供临时授权");
+                int persistedCount = 0;
+                try {
+                    persistedCount = getContentResolver().getPersistedUriPermissions().size();
+                } catch (RuntimeException ignoredCount) {
+                    // Fall back to default message if persisted grants cannot be queried.
+                }
+                status.setText(SafQuotaHint.securityExceptionMessage(persistedCount, Build.VERSION.SDK_INT));
             }
         }
         if (request == TREE) {
@@ -2031,7 +2045,7 @@ public final class ManagerActivity extends BaseToolActivity {
                     try (OutputStream out = store.output(meta)) {
                         String text = "应用：" + app.loadLabel(getPackageManager())
                                 + "\n包名：" + app.packageName
-                                + "\n版本：" + ver + " (" + info.getLongVersionCode() + ")"
+                                + "\n版本：" + ver + " (" + packageVersionCode(info) + ")"
                                 + "\n路径：" + app.sourceDir
                                 + "\n拆分包数：" + (app.splitSourceDirs == null ? 0 : app.splitSourceDirs.length) + "\n";
                         out.write(text.getBytes(java.nio.charset.StandardCharsets.UTF_8));
@@ -2056,5 +2070,10 @@ public final class ManagerActivity extends BaseToolActivity {
                 }))
                 .setNegativeButton("取消", null)
                 .show();
+    }
+
+    @SuppressWarnings("deprecation")
+    private static long packageVersionCode(PackageInfo info) {
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.P ? info.getLongVersionCode() : info.versionCode;
     }
 }

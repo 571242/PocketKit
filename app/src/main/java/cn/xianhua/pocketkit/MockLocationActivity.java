@@ -13,6 +13,7 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Button;
+import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
@@ -53,6 +54,8 @@ public final class MockLocationActivity extends Activity {
                 & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
                 == android.content.res.Configuration.UI_MODE_NIGHT_YES;
         ink = Color.parseColor(dark ? "#E7EEFC" : "#172D4D");
+        int muted = Color.parseColor(dark ? "#A8B8D1" : "#61718A");
+        int surface = Color.parseColor(dark ? "#1B293E" : "#FFFFFF");
         int accent = Color.parseColor(dark ? "#9BBCFF" : "#2264DC");
         base = Color.parseColor(dark ? "#101B2B" : "#F3F6FB");
 
@@ -96,20 +99,15 @@ public final class MockLocationActivity extends Activity {
         ToolUi.text(heading, ink, 21);
         heading.setTypeface(null, Typeface.BOLD);
         header.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
-        boolean footprint = "footprint".equals(mode);
-        Button switchMode = new Button(this);
-        switchMode.setText(footprint ? "修改定位" : "模拟足迹");
-        ToolUi.text(switchMode, accent, 14);
-        ToolUi.touch(switchMode, dp(48));
-        switchMode.setBackground(ToolUi.ripple(this, Color.TRANSPARENT, dp(12), Color.TRANSPARENT, 0));
-        switchMode.setOnClickListener(v -> {
-            Intent next = new Intent(this, MockLocationActivity.class);
-            next.putExtra("tool_id", footprint ? "L01" : "L02");
-            startActivity(next);
-            finish();
-        });
-        header.addView(switchMode, new LinearLayout.LayoutParams(dp(100), dp(52)));
         root.addView(header);
+        if (!getIntent().getBooleanExtra(WorkbenchTabBar.EXTRA_HIDE_TABS, false)) {
+            HorizontalScrollView tabBar = WorkbenchTabBar.create(this, toolId, surface, accent, muted);
+            if (tabBar != null) {
+                LinearLayout.LayoutParams tabLp = new LinearLayout.LayoutParams(-1, -2);
+                tabLp.setMargins(0, dp(2), 0, dp(6));
+                root.addView(tabBar, tabLp);
+            }
+        }
 
         web = new WebView(this);
         web.setBackgroundColor(base);

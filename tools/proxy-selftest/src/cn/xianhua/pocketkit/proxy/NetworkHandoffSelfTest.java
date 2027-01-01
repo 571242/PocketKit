@@ -1,5 +1,8 @@
 package cn.xianhua.pocketkit.proxy;
 
+import java.util.Arrays;
+import java.util.List;
+
 /**
  * Pure-Java regression self-test for {@link NetworkHandoffCoordinator}.
  *
@@ -7,7 +10,8 @@ package cn.xianhua.pocketkit.proxy;
  * <ul>
  *   <li>Pre-TUN binding replay without duplicate {@code resetNetwork()}</li>
  *   <li>Early-return readiness recovery without poisoning committed state</li>
- *   <li>Deterministic dual-network ranking (validated &gt; unmetered &gt; sticky active)</li>
+ *   <li>Deterministic dual-network ranking and ranked candidate list ordering</li>
+ *   <li>Stale candidate eviction and unready top-candidate fallback</li>
  *   <li>Repeated capability updates, topology switch detection, loss fallback, and reset</li>
  * </ul>
  */
@@ -19,6 +23,8 @@ public final class NetworkHandoffSelfTest {
         postTunColdStartWithoutPreCommit();
         earlyReturnRecovery();
         dualNetworkRanking();
+        rankedCandidateOrdering();
+        staleEvictionAndUnreadyTopCandidateFallback();
         repeatedCapabilityUpdates();
         lossFallbackAndReset();
         System.out.println("NetworkHandoff self-test passed (" + checks + " checks)");
@@ -172,6 +178,81 @@ public final class NetworkHandoffSelfTest {
         check(commitWifi2.applied, "wifi2 commits cleanly");
         check(c.selectBestCandidate() == wifi2,
                 "active committed network stays sticky over earlier equal-rank candidate");
+    }
+
+    /**
+     * Verifies deterministic {@link NetworkHandoffCoordinator#rankCandidates()} ordering across
+     * validated, unmetered, sticky active, and insertion-order tie-breakers.
+     */
+    private static void rankedCandidateOrdering() {
+        NetworkHandoffCoordinator c = new NetworkHandoffCoordinator();
+        check(c.rankCandidates().isEmpty(), "empty coordinator returns empty ranked list");
+
+        long unvalCell = 10L;
+        long unvalWifi = 20L;
+        long valCell = 30L;
+        long valWifiA = 40L;
+        long valWifiB = 50L;
+
+        c.onAvailable(unvalCell, true, false);
+        c.onAvailable(unvalWifi, false, false);
+        c.onAvailable(valCell, true, true);
+        c.onAvailable(valWifiA, false, true);
+        c.onAvailable(valWifiB, false, true);
+
+        List<Long> ranked = c.rankCandidates();
+        check(Arrays.asList(valWifiA, valWifiB, valCell, unvalWifi, unvalCell).equals(ranked),
+                "rankCandidates orders validated > unmetered > insertion order");
+        check(ranked.get(0) == c.selectBestCandidate(),
+                "rankCandidates head matches selectBestCandidate");
+
+        // Commit valWifiB so sticky active tie-breaker promotes it ahead of earlier valWifiA.
+        NetworkHandoffCoordinator.CommitResult commitB = c.commitReady(valWifiB, "wlan1", 15, false, true);
+        check(commitB.applied, "valWifiB commits cleanly");
+        check(Arrays.asList(valWifiB, valWifiA, valCell, unvalWifi, unvalCell).equals(c.rankCandidates()),
+                "rankCandidates promotes sticky active candidate ahead of equal-rank peers");
+        check(c.rankCandidates().get(0) == c.selectBestCandidate(),
+                "rankCandidates head matches selectBestCandidate after sticky commit");
+    }
+
+    /**
+     * Verifies stale candidate eviction and unready top-candidate fallback to the next ranked
+     * physical network (e.g. Cellular) while preserving later promotion once Wi-Fi becomes ready.
+     */
+    private static void staleEvictionAndUnreadyTopCandidateFallback() {
+        NetworkHandoffCoordinator c = new NetworkHandoffCoordinator();
+        long wifi = 1001L;
+        long cell = 2002L;
+
+        // 1. Both Wi-Fi and Cellular tracked; Wi-Fi is top-ranked but lacks LinkProperties.
+        c.onAvailable(wifi, false, true);
+        c.onAvailable(cell, true, true);
+        List<Long> ranked = c.rankCandidates();
+        check(Arrays.asList(wifi, cell).equals(ranked), "ranked list puts Wi-Fi before Cellular");
+
+        // Simulated fallback: skip unready wifi (index 0) and commit ready cell (index 1).
+        NetworkHandoffCoordinator.CommitResult cellFallback = c.commitReady(cell, "rmnet0", 9, true, true);
+        check(cellFallback.applied && !cellFallback.triggerReset,
+                "initial fallback to Cellular commits without spurious reset");
+        check(c.committedNetHandle() == cell, "committed handle is Cellular during Wi-Fi unready window");
+        check(c.candidateCount() == 2, "unready Wi-Fi stays tracked for onLinkPropertiesChanged retry");
+        check(c.onLinkPropertiesChanged(wifi), "onLinkPropertiesChanged on Wi-Fi triggers refresh retry");
+
+        // Once Wi-Fi becomes ready, ranked order still prefers unmetered Wi-Fi over metered Cellular.
+        check(Arrays.asList(wifi, cell).equals(c.rankCandidates()),
+                "unmetered Wi-Fi remains ranked above metered Cellular");
+        NetworkHandoffCoordinator.CommitResult wifiPromote = c.commitReady(wifi, "wlan0", 12, false, true);
+        check(wifiPromote.applied && wifiPromote.triggerReset,
+                "promoting ready Wi-Fi switches cleanly and triggers resetNetwork()");
+
+        // 2. Stale Wi-Fi eviction (getNetworkCapabilities(wifi) == null): removeCandidate evicts Wi-Fi
+        //    so Cellular becomes rank 0 and takes over cleanly.
+        check(c.removeCandidate(wifi), "evicting stale Wi-Fi reports state change");
+        check(Arrays.asList(cell).equals(c.rankCandidates()),
+                "only Cellular remains in ranked candidates after stale Wi-Fi eviction");
+        NetworkHandoffCoordinator.CommitResult cellTakeover = c.commitReady(cell, "rmnet0", 9, true, true);
+        check(cellTakeover.applied && cellTakeover.triggerReset,
+                "evicted Wi-Fi falls back to Cellular with resetNetwork()");
     }
 
     /**

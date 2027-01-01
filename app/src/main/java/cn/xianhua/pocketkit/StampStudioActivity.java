@@ -18,6 +18,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.ParcelFileDescriptor;
+import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
 import android.view.WindowInsets;
@@ -34,49 +35,53 @@ import android.widget.Spinner;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import com.tom_roush.pdfbox.pdmodel.PDDocument;
-import com.tom_roush.pdfbox.pdmodel.PDPage;
-import com.tom_roush.pdfbox.pdmodel.PDPageContentStream;
-import com.tom_roush.pdfbox.pdmodel.common.PDRectangle;
-import com.tom_roush.pdfbox.pdmodel.graphics.blend.BlendMode;
-import com.tom_roush.pdfbox.pdmodel.graphics.image.LosslessFactory;
-import com.tom_roush.pdfbox.pdmodel.graphics.image.PDImageXObject;
-import com.tom_roush.pdfbox.pdmodel.graphics.state.PDExtendedGraphicsState;
-
 import cn.xianhua.pocketkit.media.Cancel;
 import cn.xianhua.pocketkit.media.ImageIo;
 import cn.xianhua.pocketkit.media.MediaIo;
+import cn.xianhua.pocketkit.stamp.PdfSecurityCore;
+import cn.xianhua.pocketkit.stamp.PdfStampOps;
 import cn.xianhua.pocketkit.stamp.SignaturePadView;
 import cn.xianhua.pocketkit.stamp.StampComposeView;
 import cn.xianhua.pocketkit.stamp.StampCutout;
 import cn.xianhua.pocketkit.stamp.StampCutoutView;
 import cn.xianhua.pocketkit.stamp.StampLibrary;
 import cn.xianhua.pocketkit.stamp.StampPdfMath;
+import cn.xianhua.pocketkit.stamp.WatermarkRenderer;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.file.Files;
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Date;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * Unified local studio for extracting transparent seals/signatures/cutouts,
- * drawing handwritten signatures, storing a reusable stamp vault, and stamping PDFs or images.
+ * Unified offline studio for extracting transparent seals/signatures/cutouts, drawing handwritten
+ * signatures, applying stamps/signatures/watermarks onto images and PDFs, PDF AES encryption &
+ * unlocking, and layer/metadata extraction, removal, and verification.
  */
 public final class StampStudioActivity extends Activity {
     private static final int TAB_CUTOUT = 0;
     private static final int TAB_SIGN = 1;
     private static final int TAB_COMPOSE = 2;
+    private static final int TAB_SECURITY = 3;
 
     private static final int REQ_PICK_CUTOUT = 9301;
     private static final int REQ_PICK_BASE_IMAGE = 9302;
     private static final int REQ_PICK_BASE_PDF = 9303;
     private static final int REQ_PICK_DIRECT_STAMP = 9304;
     private static final int REQ_SAVE_FILE = 9305;
+    private static final int REQ_PICK_SEC_PDF = 9306;
+    private static final int REQ_PICK_INSPECT_PDF = 9307;
+    private static final int REQ_PICK_INSPECT_IMG = 9308;
 
     private static final int WORK_MAX_DIM = 1400;
     private static final long MAX_PIXELS = 8_000_000L;
@@ -88,8 +93,8 @@ public final class StampStudioActivity extends Activity {
     private boolean dark;
     private boolean syncingSliders;
 
-    private final Button[] tabBtns = new Button[3];
-    private final View[] tabPanels = new View[3];
+    private final Button[] tabBtns = new Button[4];
+    private final View[] tabPanels = new View[4];
     private int currentTab = TAB_CUTOUT;
 
     // --- Tab 1: Cutout ---
@@ -121,7 +126,8 @@ public final class StampStudioActivity extends Activity {
     private LinearLayout pdfPager, stampInspector;
     private SeekBar opacityBar, sizeBar, rotBar;
     private CheckBox multiplyBox;
-    private Button exportBtn;
+    private Button exportBtn, watermarkBtn;
+    private PdfSecurityCore.WatermarkSpec watermarkSpec;
     private boolean baseIsPdf;
     private File basePdfFile;
     private int pdfPageCount;
@@ -133,9 +139,28 @@ public final class StampStudioActivity extends Activity {
     private String preparedTitle;
     private final List<Bitmap> ownedStampBitmaps = new ArrayList<>();
 
-    public static boolean supports(String id) { return "I03".equals(id); }
+    // --- Tab 4: PDF Security & Extract/Verify ---
+    private TextView secPdfLabel, inspectReportView;
+    private EditText secUserPwdInput, secOwnerPwdInput;
+    private CheckBox secAllowPrintBox, secAllowCopyBox, secAllowModifyBox;
+    private Spinner secAesSpinner;
+    private Button extractLayersBtn, removeLayersBtn;
+    private Uri secPdfUri;
+    private String secPdfName;
+    private boolean inspectIsPdf;
+    private File inspectScratchFile;
+    private Uri inspectImageUri;
+    private String inspectPassword;
+    private String inspectDisplayName;
+    private PdfStampOps.InspectionReport lastPdfReport;
+    private boolean lastImgHasMeta;
+
+    public static boolean supports(String id) { return "I03".equals(id) || "015".equals(id); }
     public static String limitation(String id) {
-        return "纯本机透明抠章、手写签名与 PDF/图片盖章：不上传文件，不覆盖原图或原 PDF；红章、黑字签名、任意色提取与边缘去背均支持。";
+        return "纯本机离线签章、水印与 PDF 安全工作台：不上传文件、不覆盖原文件；"
+                + "支持红章/黑字签名透明抠取、手写签名、图片与 PDF 盖章加文字水印、"
+                + "PDF AES-128/256 密码加密与解密、以及 PDF 嵌入图层/图片提取、PocketKit 标记图层移除与元数据验真。"
+                + "非 PocketKit 标记或已栅格化烤死的水印无法分离，界面会如实提示。";
     }
 
     @Override protected void onCreate(Bundle state) {
@@ -149,7 +174,8 @@ public final class StampStudioActivity extends Activity {
         base = Color.parseColor(dark ? "#101B2B" : "#F3F6FB");
         outline = Color.parseColor(dark ? "#40516C" : "#D7E0ED");
         buildUi();
-        switchTab(TAB_CUTOUT);
+        String launchedId = getIntent() != null ? getIntent().getStringExtra("tool_id") : null;
+        switchTab("015".equals(launchedId) ? TAB_COMPOSE : TAB_CUTOUT);
     }
 
     private void buildUi() {
@@ -169,9 +195,9 @@ public final class StampStudioActivity extends Activity {
         back.setOnClickListener(v -> finish());
         header.addView(back, new LinearLayout.LayoutParams(dp(60), dp(44)));
         TextView title = new TextView(this);
-        ToolUi.text(title, ink, 18);
+        ToolUi.text(title, ink, 17);
         title.setTypeface(null, android.graphics.Typeface.BOLD);
-        title.setText("透明抠章与盖章");
+        title.setText("签章水印与 PDF 安全");
         header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
         Button vault = btn("图章库", false);
         vault.setOnClickListener(v -> showLibraryDialog(false));
@@ -180,13 +206,13 @@ public final class StampStudioActivity extends Activity {
 
         LinearLayout tabs = row();
         tabs.setPadding(dp(8), dp(2), dp(8), dp(6));
-        String[] tabNames = {"抠图提章", "手写签名", "盖章导出"};
-        for (int i = 0; i < 3; i++) {
+        String[] tabNames = {"抠图提章", "手写签名", "盖章水印", "安全提取"};
+        for (int i = 0; i < 4; i++) {
             final int idx = i;
             Button b = btn(tabNames[i], false);
             b.setOnClickListener(v -> switchTab(idx));
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(40), 1);
-            if (i > 0) lp.leftMargin = dp(6);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(38), 1);
+            if (i > 0) lp.leftMargin = dp(4);
             tabs.addView(b, lp);
             tabBtns[i] = b;
         }
@@ -195,6 +221,7 @@ public final class StampStudioActivity extends Activity {
         tabPanels[TAB_CUTOUT] = buildCutoutTab();
         tabPanels[TAB_SIGN] = buildSignTab();
         tabPanels[TAB_COMPOSE] = buildComposeTab();
+        tabPanels[TAB_SECURITY] = buildSecurityTab();
         for (View panel : tabPanels) {
             root.addView(panel, new LinearLayout.LayoutParams(-1, 0, 1));
         }
@@ -653,15 +680,20 @@ public final class StampStudioActivity extends Activity {
         LinearLayout container = new LinearLayout(this);
         container.setOrientation(LinearLayout.VERTICAL);
 
-        // Top pick bar
+        // Top pick bar (row 1: file & export; row 2: stamp, date, watermark)
         LinearLayout pickBar = row();
-        pickBar.setPadding(dp(8), dp(2), dp(8), dp(4));
+        pickBar.setPadding(dp(8), dp(2), dp(8), dp(3));
         weighted(pickBar, "选 PDF", true, () -> pickDocument("application/pdf", REQ_PICK_BASE_PDF));
         weighted(pickBar, "选图片", true, () -> pickDocument("image/*", REQ_PICK_BASE_IMAGE));
-        weighted(pickBar, "贴图章", false, () -> showLibraryDialog(true));
-        weighted(pickBar, "日期/字章", false, this::showTextStampDialog);
         exportBtn = weighted(pickBar, "导出", true, this::exportComposed);
         container.addView(pickBar);
+
+        LinearLayout overlayBar = row();
+        overlayBar.setPadding(dp(8), 0, dp(8), dp(4));
+        weighted(overlayBar, "贴图章", false, () -> showLibraryDialog(true));
+        weighted(overlayBar, "日期/字章", false, this::showTextStampDialog);
+        watermarkBtn = weighted(overlayBar, "文字水印", false, this::showWatermarkDialog);
+        container.addView(overlayBar);
 
         // PDF pager (hidden when image or empty)
         pdfPager = row();
@@ -791,6 +823,7 @@ public final class StampStudioActivity extends Activity {
                     currentPageIndex = 0;
                     pdfPager.setVisibility(View.GONE);
                     composeView.setPage(0, currentBaseBitmap);
+                    syncWatermarkPreview();
                     exportBtn.setText("存图片");
                     toast("已载入图片 " + full.getWidth() + " × " + full.getHeight());
                 });
@@ -826,11 +859,61 @@ public final class StampStudioActivity extends Activity {
                     exportBtn.setText("存PDF");
                     showPdfPage(0);
                 });
+            } catch (SecurityException sec) {
+                if (local != null) {
+                    final File locked = local;
+                    runOnUiThread(() -> promptPasswordToOpenBasePdf(locked));
+                } else {
+                    reportError(sec);
+                }
             } catch (Exception ex) {
                 if (local != null) local.delete();
                 reportError(ex);
             }
         });
+    }
+
+    private void promptPasswordToOpenBasePdf(File lockedPdf) {
+        if (isFinishing() || isDestroyed()) { lockedPdf.delete(); return; }
+        EditText input = passwordField("输入打开密码");
+        new AlertDialog.Builder(this)
+                .setTitle("该 PDF 已加密")
+                .setMessage("输入密码在本地临时解密后即可盖章/加水印（原文件不会被修改）：")
+                .setView(input)
+                .setNegativeButton("取消", (d, w) -> lockedPdf.delete())
+                .setOnCancelListener(d -> lockedPdf.delete())
+                .setPositiveButton("解密打开", (d, w) -> {
+                    String pwd = input.getText().toString();
+                    worker.execute(() -> {
+                        File unlocked = null;
+                        try {
+                            unlocked = MediaIo.scratch(this, ".pdf");
+                            int pages = PdfStampOps.unlockPdf(lockedPdf, unlocked, pwd);
+                            if (pages <= 0) throw new IOException("这份 PDF 没有页面");
+                            final File ready = unlocked;
+                            unlocked = null;
+                            runOnUiThread(() -> {
+                                if (isFinishing() || isDestroyed()) { ready.delete(); return; }
+                                clearBasePdf();
+                                replaceFullBaseImage(null);
+                                basePdfFile = ready;
+                                baseIsPdf = true;
+                                pdfPageCount = pages;
+                                currentPageIndex = 0;
+                                pdfPager.setVisibility(pages > 1 ? View.VISIBLE : View.GONE);
+                                exportBtn.setText("存PDF");
+                                toast("已临时解密打开（共 " + pages + " 页）");
+                                showPdfPage(0);
+                            });
+                        } catch (Exception ex) {
+                            if (unlocked != null) unlocked.delete();
+                            reportError(ex);
+                        } finally {
+                            lockedPdf.delete();
+                        }
+                    });
+                })
+                .show();
     }
 
     private void showPdfPage(int index) {
@@ -857,6 +940,7 @@ public final class StampStudioActivity extends Activity {
                     pageInfo.setText("第 " + (clamped + 1) + " / " + pdfPageCount + " 页（本页 "
                             + composeView.stampsForPage(clamped).size() + " 枚章）");
                     composeView.setPage(clamped, currentBaseBitmap);
+                    syncWatermarkPreview();
                 });
             } catch (Exception | OutOfMemoryError ex) {
                 reportError(ex);
@@ -1037,58 +1121,211 @@ public final class StampStudioActivity extends Activity {
         });
     }
 
-    private void exportComposed() {
-        List<StampComposeView.PlacedStamp> all = new ArrayList<>(composeView.allStamps());
-        if (all.isEmpty()) { toast("还没有贴任何图章或签名"); return; }
-        if (baseIsPdf) {
-            if (basePdfFile == null) { toast("请先选择 PDF 文件"); return; }
-            exportPdf(all);
-        } else {
-            if (fullBaseImage == null || fullBaseImage.isRecycled()) { toast("请先选择图片或 PDF"); return; }
-            exportImageWithStamps(all);
+    private void showWatermarkDialog() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(18), dp(10), dp(18), dp(4));
+
+        EditText textInput = new EditText(this);
+        textInput.setHint("如：仅供办理业务使用 / CONFIDENTIAL");
+        textInput.setText(watermarkSpec != null ? watermarkSpec.text : "");
+        box.addView(textInput);
+
+        String[] layouts = {"整图斜向平铺（防盗图）", "正中斜向", "右下角", "左下角", "右上角", "左上角"};
+        Spinner layoutSpin = compactSpinner(layouts);
+        if (watermarkSpec != null) {
+            layoutSpin.setSelection(watermarkSpec.tiled ? 0 : (watermarkSpec.position + 1));
+        }
+        LinearLayout.LayoutParams spLp = new LinearLayout.LayoutParams(-1, dp(42));
+        spLp.topMargin = dp(8);
+        box.addView(layoutSpin, spLp);
+
+        String[] opacities = {"不透明度 20%", "不透明度 35%", "不透明度 50%", "不透明度 70%", "不透明度 90%"};
+        final float[] opVals = {0.20f, 0.35f, 0.50f, 0.70f, 0.90f};
+        Spinner opSpin = compactSpinner(opacities);
+        opSpin.setSelection(1);
+        if (watermarkSpec != null) {
+            int best = 1;
+            float bestDiff = 99f;
+            for (int i = 0; i < opVals.length; i++) {
+                float d = Math.abs(opVals[i] - watermarkSpec.opacity);
+                if (d < bestDiff) { bestDiff = d; best = i; }
+            }
+            opSpin.setSelection(best);
+        }
+        box.addView(opSpin, spLp);
+
+        String[] colors = {"白色（带黑描边）", "中灰", "墨黑", "印泥红", "签字蓝"};
+        final int[] colorVals = {Color.WHITE, 0xFF6B7280, 0xFF111827, 0xFFC62828, 0xFF1D4ED8};
+        Spinner colorSpin = compactSpinner(colors);
+        colorSpin.setSelection(1);
+        if (watermarkSpec != null) {
+            if (watermarkSpec.whiteWithOutline) {
+                colorSpin.setSelection(0);
+            } else {
+                for (int i = 1; i < colorVals.length; i++) {
+                    if (colorVals[i] == watermarkSpec.colorArgb) colorSpin.setSelection(i);
+                }
+            }
+        }
+        box.addView(colorSpin, spLp);
+
+        String[] scales = {"字号：小 (2.5%)", "字号：标准 (4.5%)", "字号：偏大 (7%)", "字号：大号 (10%)"};
+        final float[] scaleVals = {0.025f, 0.045f, 0.07f, 0.10f};
+        Spinner scaleSpin = compactSpinner(scales);
+        scaleSpin.setSelection(1);
+        if (watermarkSpec != null) {
+            int best = 1;
+            float bestDiff = 99f;
+            for (int i = 0; i < scaleVals.length; i++) {
+                float d = Math.abs(scaleVals[i] - watermarkSpec.fontScale);
+                if (d < bestDiff) { bestDiff = d; best = i; }
+            }
+            scaleSpin.setSelection(best);
+        }
+        box.addView(scaleSpin, spLp);
+
+        EditText rangeInput = new EditText(this);
+        rangeInput.setHint("PDF 页码范围（留空=全部页，如 1,3-5）");
+        rangeInput.setText(watermarkSpec != null ? watermarkSpec.pageRangeSpec : "");
+        LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(-1, -2);
+        rLp.topMargin = dp(8);
+        box.addView(rangeInput, rLp);
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(box);
+
+        new AlertDialog.Builder(this)
+                .setTitle("设置文字水印（图片 & PDF 通用）")
+                .setView(scroll)
+                .setNeutralButton("清除水印", (d, w) -> {
+                    watermarkSpec = null;
+                    syncWatermarkPreview();
+                    toast("已清除文字水印");
+                })
+                .setNegativeButton("取消", null)
+                .setPositiveButton("应用", (d, w) -> {
+                    String txt = textInput.getText().toString().trim();
+                    if (txt.isEmpty()) {
+                        watermarkSpec = null;
+                        syncWatermarkPreview();
+                        toast("水印文字为空，已关闭水印");
+                        return;
+                    }
+                    String rangeSpec = rangeInput.getText().toString().trim();
+                    if (baseIsPdf && pdfPageCount > 0 && !rangeSpec.isEmpty()) {
+                        try {
+                            PdfSecurityCore.parsePageRanges(rangeSpec, pdfPageCount);
+                        } catch (IllegalArgumentException ex) {
+                            toast(ex.getMessage());
+                            return;
+                        }
+                    }
+                    int lPos = layoutSpin.getSelectedItemPosition();
+                    boolean tiled = lPos == 0;
+                    int pos = tiled ? PdfSecurityCore.POS_CENTER : Math.max(0, lPos - 1);
+                    float angle = (tiled || pos == PdfSecurityCore.POS_CENTER) ? -30f : 0f;
+                    int cIdx = Math.max(0, Math.min(colorVals.length - 1, colorSpin.getSelectedItemPosition()));
+                    boolean whiteOutline = cIdx == 0;
+                    watermarkSpec = new PdfSecurityCore.WatermarkSpec(
+                            txt,
+                            tiled,
+                            pos,
+                            opVals[Math.max(0, Math.min(opVals.length - 1, opSpin.getSelectedItemPosition()))],
+                            colorVals[cIdx],
+                            whiteOutline,
+                            scaleVals[Math.max(0, Math.min(scaleVals.length - 1, scaleSpin.getSelectedItemPosition()))],
+                            angle,
+                            rangeSpec);
+                    syncWatermarkPreview();
+                    toast("已启用文字水印：" + txt);
+                }).show();
+    }
+
+    private void syncWatermarkPreview() {
+        boolean active = watermarkSpec != null && watermarkSpec.isActive();
+        if (watermarkBtn != null) {
+            watermarkBtn.setText(active ? "水印✓" : "文字水印");
+            styleButton(watermarkBtn, active);
+        }
+        boolean visibleOnPage = active;
+        if (active && baseIsPdf && pdfPageCount > 0 && !watermarkSpec.pageRangeSpec.isEmpty()) {
+            try {
+                visibleOnPage = PdfSecurityCore.parsePageRanges(watermarkSpec.pageRangeSpec, pdfPageCount)
+                        .contains(currentPageIndex);
+            } catch (IllegalArgumentException ex) {
+                visibleOnPage = false;
+            }
+        }
+        if (composeView != null) {
+            composeView.setWatermark(watermarkSpec, visibleOnPage);
         }
     }
 
-    private void exportPdf(List<StampComposeView.PlacedStamp> all) {
+    private void exportComposed() {
+        List<StampComposeView.PlacedStamp> all = new ArrayList<>(composeView.allStamps());
+        boolean hasWatermark = watermarkSpec != null && watermarkSpec.isActive();
+        if (all.isEmpty() && !hasWatermark) {
+            toast("还没有贴图章/签名，也未设置文字水印");
+            return;
+        }
+        if (baseIsPdf) {
+            if (basePdfFile == null) { toast("请先选择 PDF 文件"); return; }
+            promptPdfExportOptions(all, watermarkSpec);
+        } else {
+            if (fullBaseImage == null || fullBaseImage.isRecycled()) { toast("请先选择图片或 PDF"); return; }
+            exportImageWithStampsAndWatermark(all, watermarkSpec);
+        }
+    }
+
+    private void promptPdfExportOptions(List<StampComposeView.PlacedStamp> all,
+                                        PdfSecurityCore.WatermarkSpec wm) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(18), dp(10), dp(18), dp(4));
+
+        CheckBox encBox = check("导出时同时用 AES-256 密码加密", false, c -> { });
+        EditText pwdInput = passwordField("打开密码（勾选加密时填写）");
+        pwdInput.setEnabled(false);
+        encBox.setOnCheckedChangeListener((b, c) -> pwdInput.setEnabled(c));
+        box.addView(encBox);
+        box.addView(pwdInput);
+
+        new AlertDialog.Builder(this)
+                .setTitle("导出 PDF")
+                .setMessage("将为添加的签章/水印写入 PocketKit 标记与校验信息（原 PDF 不修改）。")
+                .setView(box)
+                .setNegativeButton("取消", null)
+                .setPositiveButton("导出", (d, w) -> {
+                    PdfSecurityCore.EncryptOptions encOpts = null;
+                    if (encBox.isChecked()) {
+                        try {
+                            encOpts = PdfSecurityCore.validateEncryptOptions(
+                                    pwdInput.getText().toString(), "", true, false, false, 256);
+                        } catch (IllegalArgumentException ex) {
+                            toast(ex.getMessage());
+                            return;
+                        }
+                    }
+                    exportPdf(all, wm, encOpts);
+                })
+                .show();
+    }
+
+    private void exportPdf(List<StampComposeView.PlacedStamp> all,
+                           PdfSecurityCore.WatermarkSpec wm,
+                           PdfSecurityCore.EncryptOptions encOpts) {
         toast("正在合成 PDF…");
         final File srcPdf = basePdfFile;
         worker.execute(() -> {
             File out = null;
-            try (PDDocument doc = PDDocument.load(srcPdf)) {
-                int total = doc.getNumberOfPages();
-                for (StampComposeView.PlacedStamp s : all) {
-                    if (s.pageIndex < 0 || s.pageIndex >= total || s.bitmap.isRecycled()) continue;
-                    PDPage page = doc.getPage(s.pageIndex);
-                    PDRectangle box = page.getCropBox() != null ? page.getCropBox() : page.getMediaBox();
-                    int rot = page.getRotation();
-                    boolean swapped = rot == 90 || rot == 270;
-                    float displayW = swapped ? box.getHeight() : box.getWidth();
-                    float displayH = swapped ? box.getWidth() : box.getHeight();
-                    float hNorm = s.heightNorm(displayW / Math.max(1f, displayH));
-                    StampPdfMath.PdfPlacement placement = StampPdfMath.toPdfUserSpace(
-                            box.getLowerLeftX(), box.getLowerLeftY(), box.getWidth(), box.getHeight(),
-                            rot, s.cxNorm, s.cyNorm, s.wNorm, hNorm, s.rotationDeg);
-                    float[] m = StampPdfMath.unitImageMatrix(placement);
-
-                    PDImageXObject pdImage = LosslessFactory.createFromImage(doc, s.bitmap);
-                    PDExtendedGraphicsState gs = new PDExtendedGraphicsState();
-                    gs.setNonStrokingAlphaConstant(Math.max(0.05f, Math.min(1f, s.alpha)));
-                    if (s.multiply) gs.setBlendMode(BlendMode.MULTIPLY);
-
-                    // resetContext=true wraps original content in q..Q so stamp transforms never drift.
-                    try (PDPageContentStream cs = new PDPageContentStream(
-                            doc, page, PDPageContentStream.AppendMode.APPEND, true, true)) {
-                        cs.saveGraphicsState();
-                        cs.setGraphicsStateParameters(gs);
-                        cs.transform(new com.tom_roush.pdfbox.util.Matrix(m[0], m[1], m[2], m[3], m[4], m[5]));
-                        cs.drawImage(pdImage, 0f, 0f, 1f, 1f);
-                        cs.restoreGraphicsState();
-                    }
-                }
+            try {
                 out = MediaIo.scratch(this, ".pdf");
-                doc.save(out);
+                PdfStampOps.applyStampsAndWatermarkToPdf(srcPdf, out, null, all, wm, encOpts);
                 final File ready = out;
-                runOnUiThread(() -> launchSaveFile(ready, "application/pdf", "已盖章-" + StampLibrary.defaultDateLabel() + ".pdf"));
+                String prefix = encOpts != null ? "已签章加密-" : "已签章水印-";
+                runOnUiThread(() -> launchSaveFile(ready, "application/pdf",
+                        prefix + StampLibrary.defaultDateLabel() + ".pdf"));
             } catch (Exception | OutOfMemoryError ex) {
                 if (out != null) out.delete();
                 reportError(ex);
@@ -1096,7 +1333,8 @@ public final class StampStudioActivity extends Activity {
         });
     }
 
-    private void exportImageWithStamps(List<StampComposeView.PlacedStamp> all) {
+    private void exportImageWithStampsAndWatermark(List<StampComposeView.PlacedStamp> all,
+                                                   PdfSecurityCore.WatermarkSpec wm) {
         toast("正在合成图片…");
         final Bitmap baseCopy = fullBaseImage;
         worker.execute(() -> {
@@ -1111,6 +1349,8 @@ public final class StampStudioActivity extends Activity {
                 Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
                 PorterDuffXfermode multiply = new PorterDuffXfermode(PorterDuff.Mode.MULTIPLY);
                 Matrix matrix = new Matrix();
+                List<String> labels = new ArrayList<>();
+                int appliedStamps = 0;
                 for (StampComposeView.PlacedStamp s : all) {
                     if (s.pageIndex != 0 || s.bitmap.isRecycled()) continue;
                     float cx = s.cxNorm * bw;
@@ -1125,16 +1365,38 @@ public final class StampStudioActivity extends Activity {
                     paint.setAlpha(Math.round(Math.max(0.05f, Math.min(1f, s.alpha)) * 255));
                     paint.setXfermode(s.multiply ? multiply : null);
                     canvas.drawBitmap(s.bitmap, matrix, paint);
+                    appliedStamps++;
+                    if (s.label != null && !s.label.trim().isEmpty()) labels.add(s.label.trim());
                 }
                 paint.setXfermode(null);
+                if (wm != null && wm.isActive()) {
+                    WatermarkRenderer.drawWatermark(canvas, bw, bh, wm);
+                }
+
+                ByteArrayOutputStream pngBuf = new ByteArrayOutputStream();
+                if (!canvasBmp.compress(Bitmap.CompressFormat.PNG, 100, pngBuf)) {
+                    throw new IOException("PNG 编码失败");
+                }
+                byte[] rawPng = pngBuf.toByteArray();
+                String pixelSha = PdfSecurityCore.sha256Hex(rawPng);
+                PdfSecurityCore.StampMeta meta = new PdfSecurityCore.StampMeta(
+                        1,
+                        System.currentTimeMillis(),
+                        labels,
+                        wm != null && wm.isActive() ? wm.text : "",
+                        appliedStamps,
+                        wm != null && wm.isActive() ? 1 : 0,
+                        pixelSha);
+                byte[] taggedPng = PdfSecurityCore.injectPngTextChunk(
+                        rawPng, PdfSecurityCore.PNG_TEXT_KEY, meta.toAsciiJson());
+
                 out = MediaIo.scratch(this, ".png");
                 try (FileOutputStream fos = new FileOutputStream(out)) {
-                    if (!canvasBmp.compress(Bitmap.CompressFormat.PNG, 100, fos)) {
-                        throw new IOException("PNG 编码失败");
-                    }
+                    fos.write(taggedPng);
                 }
                 final File ready = out;
-                runOnUiThread(() -> launchSaveFile(ready, "image/png", "已盖章-" + StampLibrary.defaultDateLabel() + ".png"));
+                runOnUiThread(() -> launchSaveFile(ready, "image/png",
+                        "已签章水印-" + StampLibrary.defaultDateLabel() + ".png"));
             } catch (Exception | OutOfMemoryError ex) {
                 if (out != null) out.delete();
                 reportError(ex);
@@ -1142,6 +1404,465 @@ public final class StampStudioActivity extends Activity {
                 if (canvasBmp != null && !canvasBmp.isRecycled()) canvasBmp.recycle();
             }
         });
+    }
+
+    // ------------------------------------------------------------ Tab 4: PDF Security & Extraction/Verification
+
+    private View buildSecurityTab() {
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(dp(10), dp(6), dp(10), dp(16));
+        scroll.addView(content);
+
+        // Card 1: PDF Password Encrypt / Unlock
+        LinearLayout encCard = card();
+        TextView encTitle = label("PDF 密码加密与解密（纯离线 AES）", ink, 15);
+        encTitle.setTypeface(null, android.graphics.Typeface.BOLD);
+        encCard.addView(encTitle);
+        encCard.addView(label("不修改原文件，加密或解密后的副本均通过系统文件保存器另存。", muted, 12));
+
+        LinearLayout pickSecRow = row();
+        pickSecRow.setPadding(0, dp(8), 0, dp(4));
+        weighted(pickSecRow, "选择 PDF", true, () -> pickDocument("application/pdf", REQ_PICK_SEC_PDF));
+        secPdfLabel = label("未选择 PDF", muted, 12);
+        secPdfLabel.setPadding(dp(8), 0, 0, 0);
+        pickSecRow.addView(secPdfLabel, new LinearLayout.LayoutParams(0, -2, 1.8f));
+        encCard.addView(pickSecRow);
+
+        secUserPwdInput = passwordField("打开密码（加密必填 / 解密输入此密码）");
+        encCard.addView(secUserPwdInput);
+        secOwnerPwdInput = passwordField("所有者密码（加密可选，留空同打开密码）");
+        encCard.addView(secOwnerPwdInput);
+
+        LinearLayout permRow = row();
+        permRow.setPadding(0, dp(4), 0, dp(4));
+        secAllowPrintBox = check("允许打印", true, c -> { });
+        secAllowCopyBox = check("允许复制文本", false, c -> { });
+        secAllowModifyBox = check("允许修改", false, c -> { });
+        permRow.addView(secAllowPrintBox, new LinearLayout.LayoutParams(0, -2, 1));
+        permRow.addView(secAllowCopyBox, new LinearLayout.LayoutParams(0, -2, 1.1f));
+        permRow.addView(secAllowModifyBox, new LinearLayout.LayoutParams(0, -2, 1));
+        encCard.addView(permRow);
+
+        String[] aesOpts = {"加密强度：AES-256（推荐）", "加密强度：AES-128（高兼容）"};
+        secAesSpinner = compactSpinner(aesOpts);
+        LinearLayout.LayoutParams aesLp = new LinearLayout.LayoutParams(-1, dp(40));
+        aesLp.bottomMargin = dp(8);
+        encCard.addView(secAesSpinner, aesLp);
+
+        LinearLayout secBtns = row();
+        weighted(secBtns, "加密并另存 PDF", true, this::runEncryptPdf);
+        weighted(secBtns, "解密并另存 PDF", false, this::runUnlockPdf);
+        encCard.addView(secBtns);
+        content.addView(encCard);
+
+        // Card 2: Extraction, Removal & Verification
+        LinearLayout extCard = card();
+        LinearLayout.LayoutParams extLp = new LinearLayout.LayoutParams(-1, -2);
+        extLp.topMargin = dp(10);
+        extCard.setLayoutParams(extLp);
+
+        TextView extTitle = label("签章 / 水印提取、移除与验真", ink, 15);
+        extTitle.setTypeface(null, android.graphics.Typeface.BOLD);
+        extCard.addView(extTitle);
+        extCard.addView(label("检查 PDF 数字签名、PocketKit 签章/水印标记与 SHA-256 摘要；支持提取 PDF 内嵌图片/印章、移除 PocketKit 标记图层，或清除 PNG 嵌入校验信息。", muted, 12));
+
+        LinearLayout pickExtRow = row();
+        pickExtRow.setPadding(0, dp(8), 0, dp(6));
+        weighted(pickExtRow, "检查 PDF", true, () -> pickDocument("application/pdf", REQ_PICK_INSPECT_PDF));
+        weighted(pickExtRow, "检查图片", false, () -> pickDocument("image/*", REQ_PICK_INSPECT_IMG));
+        extCard.addView(pickExtRow);
+
+        inspectReportView = label("请选择 PDF 或图片开始检查与验真。", ink, 12.5f);
+        inspectReportView.setPadding(dp(10), dp(10), dp(10), dp(10));
+        inspectReportView.setBackground(ToolUi.fill(base, dp(10), outline, dp(1)));
+        inspectReportView.setTextIsSelectable(true);
+        extCard.addView(inspectReportView, new LinearLayout.LayoutParams(-1, -2));
+
+        LinearLayout extActs = row();
+        extActs.setPadding(0, dp(8), 0, 0);
+        extractLayersBtn = weighted(extActs, "提取图层/印章", false, this::runExtractAction);
+        removeLayersBtn = weighted(extActs, "移除标记/元数据", false, this::runRemoveAction);
+        extractLayersBtn.setEnabled(false);
+        extractLayersBtn.setAlpha(0.4f);
+        removeLayersBtn.setEnabled(false);
+        removeLayersBtn.setAlpha(0.4f);
+        extCard.addView(extActs);
+
+        content.addView(extCard);
+        return scroll;
+    }
+
+    private void runEncryptPdf() {
+        if (secPdfUri == null) { toast("请先选择要加密的 PDF 文件"); return; }
+        final PdfSecurityCore.EncryptOptions opts;
+        try {
+            int bits = secAesSpinner.getSelectedItemPosition() == 1 ? 128 : 256;
+            opts = PdfSecurityCore.validateEncryptOptions(
+                    secUserPwdInput.getText().toString(),
+                    secOwnerPwdInput.getText().toString(),
+                    secAllowPrintBox.isChecked(),
+                    secAllowCopyBox.isChecked(),
+                    secAllowModifyBox.isChecked(),
+                    bits);
+        } catch (IllegalArgumentException ex) {
+            toast(ex.getMessage());
+            return;
+        }
+        final Uri srcUri = secPdfUri;
+        final String baseName = stripExtension(secPdfName != null ? secPdfName : "document");
+        toast("正在加密 PDF…");
+        worker.execute(() -> {
+            File local = null;
+            File out = null;
+            try {
+                local = MediaIo.toScratch(this, srcUri, ".pdf", new Cancel());
+                out = MediaIo.scratch(this, ".pdf");
+                PdfStampOps.encryptPdf(local, out, null, opts);
+                final File ready = out;
+                out = null;
+                runOnUiThread(() -> launchSaveFile(ready, "application/pdf", baseName + "-encrypted.pdf"));
+            } catch (Exception ex) {
+                if (out != null) out.delete();
+                reportError(ex);
+            } finally {
+                if (local != null) local.delete();
+            }
+        });
+    }
+
+    private void runUnlockPdf() {
+        if (secPdfUri == null) { toast("请先选择要解密的 PDF 文件"); return; }
+        final String pwd = secUserPwdInput.getText().toString();
+        if (pwd.isEmpty()) { toast("请在「打开密码」栏输入该 PDF 的密码"); return; }
+        final Uri srcUri = secPdfUri;
+        final String baseName = stripExtension(secPdfName != null ? secPdfName : "document");
+        toast("正在解密 PDF…");
+        worker.execute(() -> {
+            File local = null;
+            File out = null;
+            try {
+                local = MediaIo.toScratch(this, srcUri, ".pdf", new Cancel());
+                out = MediaIo.scratch(this, ".pdf");
+                int pages = PdfStampOps.unlockPdf(local, out, pwd);
+                final File ready = out;
+                out = null;
+                runOnUiThread(() -> {
+                    toast("解密成功（共 " + pages + " 页），请选择保存位置");
+                    launchSaveFile(ready, "application/pdf", baseName + "-unlocked.pdf");
+                });
+            } catch (Exception ex) {
+                if (out != null) out.delete();
+                reportError(ex);
+            } finally {
+                if (local != null) local.delete();
+            }
+        });
+    }
+
+    private void loadInspectPdf(Uri uri) {
+        String name = MediaIo.displayName(this, uri);
+        toast("正在检查 PDF…");
+        worker.execute(() -> {
+            File local = null;
+            try {
+                local = MediaIo.toScratch(this, uri, ".pdf", new Cancel());
+                inspectPdfFileWithPassword(local, name, null);
+            } catch (Exception ex) {
+                if (local != null) local.delete();
+                reportError(ex);
+            }
+        });
+    }
+
+    private void inspectPdfFileWithPassword(File pdfFile, String name, String password) {
+        try {
+            PdfStampOps.InspectionReport report = PdfStampOps.inspectPdf(pdfFile, password);
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) { pdfFile.delete(); return; }
+                clearInspectScratch();
+                inspectScratchFile = pdfFile;
+                inspectImageUri = null;
+                inspectIsPdf = true;
+                inspectPassword = password;
+                inspectDisplayName = name;
+                lastPdfReport = report;
+                lastImgHasMeta = false;
+                inspectReportView.setText(formatPdfReport(name, report));
+                updateInspectButtons();
+            });
+        } catch (IOException ex) {
+            if (ex.getMessage() != null && ex.getMessage().contains("已加密")) {
+                runOnUiThread(() -> promptPasswordToInspectPdf(pdfFile, name));
+            } else {
+                pdfFile.delete();
+                reportError(ex);
+            }
+        }
+    }
+
+    private void promptPasswordToInspectPdf(File pdfFile, String name) {
+        if (isFinishing() || isDestroyed()) { pdfFile.delete(); return; }
+        EditText input = passwordField("输入 PDF 打开密码");
+        new AlertDialog.Builder(this)
+                .setTitle("PDF 已加密")
+                .setMessage("输入密码后即可检查签章、水印与内嵌图层：")
+                .setView(input)
+                .setNegativeButton("取消", (d, w) -> pdfFile.delete())
+                .setOnCancelListener(d -> pdfFile.delete())
+                .setPositiveButton("确定", (d, w) -> {
+                    String pwd = input.getText().toString();
+                    worker.execute(() -> inspectPdfFileWithPassword(pdfFile, name, pwd));
+                })
+                .show();
+    }
+
+    private void loadInspectImage(Uri uri) {
+        String name = MediaIo.displayName(this, uri);
+        toast("正在检查图片…");
+        worker.execute(() -> {
+            File local = null;
+            try {
+                local = MediaIo.toScratch(this, uri, ".img", new Cancel());
+                byte[] bytes = Files.readAllBytes(local.toPath());
+                String fileSha = PdfSecurityCore.sha256Hex(bytes);
+                android.graphics.BitmapFactory.Options opts = new android.graphics.BitmapFactory.Options();
+                opts.inJustDecodeBounds = true;
+                android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
+                boolean isPng = PdfSecurityCore.isPng(bytes);
+                String rawMeta = isPng ? PdfSecurityCore.readPngTextChunk(bytes, PdfSecurityCore.PNG_TEXT_KEY) : null;
+                PdfSecurityCore.StampMeta meta = PdfSecurityCore.StampMeta.fromAsciiJson(rawMeta);
+                boolean integrityOk = false;
+                if (meta != null && isPng && !meta.payloadSha256.isEmpty()) {
+                    byte[] stripped = PdfSecurityCore.stripPngTextChunk(bytes, PdfSecurityCore.PNG_TEXT_KEY);
+                    integrityOk = meta.payloadSha256.equalsIgnoreCase(PdfSecurityCore.sha256Hex(stripped));
+                }
+                String report = formatImageReport(name, opts.outWidth, opts.outHeight,
+                        opts.outMimeType, fileSha, isPng, meta, integrityOk);
+                final File ready = local;
+                local = null;
+                final boolean hasMeta = meta != null;
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) { ready.delete(); return; }
+                    clearInspectScratch();
+                    inspectScratchFile = ready;
+                    inspectImageUri = uri;
+                    inspectIsPdf = false;
+                    inspectPassword = null;
+                    inspectDisplayName = name;
+                    lastPdfReport = null;
+                    lastImgHasMeta = hasMeta;
+                    inspectReportView.setText(report);
+                    updateInspectButtons();
+                });
+            } catch (Exception ex) {
+                if (local != null) local.delete();
+                reportError(ex);
+            }
+        });
+    }
+
+    private void updateInspectButtons() {
+        boolean canExtract = inspectIsPdf
+                ? (lastPdfReport != null && !lastPdfReport.embeddedImages.isEmpty())
+                : (inspectImageUri != null);
+        boolean canRemove = inspectIsPdf
+                ? (lastPdfReport != null && (lastPdfReport.pocketKitStampLayers > 0 || lastPdfReport.pocketKitWatermarkLayers > 0))
+                : lastImgHasMeta;
+        extractLayersBtn.setEnabled(canExtract);
+        extractLayersBtn.setAlpha(canExtract ? 1f : 0.4f);
+        extractLayersBtn.setText(inspectIsPdf ? "提取内嵌图层/图片" : "送去抠图提章");
+        removeLayersBtn.setEnabled(canRemove);
+        removeLayersBtn.setAlpha(canRemove ? 1f : 0.4f);
+        removeLayersBtn.setText(inspectIsPdf ? "移除标记图层" : "清除嵌入元数据");
+    }
+
+    private void runExtractAction() {
+        if (!inspectIsPdf) {
+            if (inspectImageUri != null) {
+                switchTab(TAB_CUTOUT);
+                loadCutoutImage(inspectImageUri);
+            }
+            return;
+        }
+        if (lastPdfReport == null || lastPdfReport.embeddedImages.isEmpty() || inspectScratchFile == null) {
+            toast("该 PDF 未检测到可提取的嵌入式图片/印章图层");
+            return;
+        }
+        List<PdfStampOps.ExtractedImageRef> imgs = lastPdfReport.embeddedImages;
+        String[] labels = new String[imgs.size()];
+        for (int i = 0; i < imgs.size(); i++) {
+            PdfStampOps.ExtractedImageRef ref = imgs.get(i);
+            labels[i] = "第 " + (ref.pageIndex + 1) + " 页 · " + ref.resourceName
+                    + " (" + ref.width + "×" + ref.height + (ref.hasAlpha ? ", 透明层" : "") + ")";
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("选择要提取的 PDF 图层/图片（" + imgs.size() + "）")
+                .setItems(labels, (d, which) -> extractChosenPdfImage(imgs.get(which)))
+                .setNegativeButton("关闭", null)
+                .show();
+    }
+
+    private void extractChosenPdfImage(PdfStampOps.ExtractedImageRef ref) {
+        final File pdf = inspectScratchFile;
+        final String pwd = inspectPassword;
+        if (pdf == null) return;
+        toast("正在提取 " + ref.resourceName + "…");
+        worker.execute(() -> {
+            try {
+                Bitmap bmp = PdfStampOps.extractPdfImage(pdf, pwd, ref.pageIndex, ref.resourceName);
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) { bmp.recycle(); return; }
+                    String[] actions = {"保存到本地图章库", "送去「抠图提章」继续精修", "导出透明 PNG"};
+                    new AlertDialog.Builder(this)
+                            .setTitle("已提取：" + ref.resourceName + " (" + bmp.getWidth() + "×" + bmp.getHeight() + ")")
+                            .setItems(actions, (dd, w) -> {
+                                if (w == 0) {
+                                    handleFinishedStamp(bmp, "PDF提取-" + ref.resourceName, ACTION_SAVE_LIB);
+                                } else if (w == 1) {
+                                    replaceFullCropSource(bmp);
+                                    rebuildWorkSource(true);
+                                    switchTab(TAB_CUTOUT);
+                                    toast("已载入抠图画布，可继续去背或裁边");
+                                } else {
+                                    exportBitmapPng(bmp, "extract-p" + (ref.pageIndex + 1) + "-" + ref.resourceName + ".png", true);
+                                }
+                            })
+                            .setNegativeButton("取消", (dd, w) -> bmp.recycle())
+                            .setOnCancelListener(dd -> bmp.recycle())
+                            .show();
+                });
+            } catch (Exception | OutOfMemoryError ex) {
+                reportError(ex);
+            }
+        });
+    }
+
+    private void runRemoveAction() {
+        if (inspectScratchFile == null) return;
+        if (inspectIsPdf) {
+            final File pdf = inspectScratchFile;
+            final String pwd = inspectPassword;
+            final String baseName = stripExtension(inspectDisplayName != null ? inspectDisplayName : "document");
+            toast("正在移除 PocketKit 标记图层…");
+            worker.execute(() -> {
+                File out = null;
+                try {
+                    out = MediaIo.scratch(this, ".pdf");
+                    PdfStampOps.RemoveResult res = PdfStampOps.removeMarkedLayersFromPdf(pdf, out, pwd, true, true);
+                    if (res.removedBlocks == 0) {
+                        out.delete();
+                        runOnUiThread(() -> toast("未找到可移除的 PocketKit 标记图层"));
+                        return;
+                    }
+                    final File ready = out;
+                    out = null;
+                    runOnUiThread(() -> {
+                        toast("已移除 " + res.removedBlocks + " 个标记图层（涉及 " + res.modifiedPages + " 页）");
+                        launchSaveFile(ready, "application/pdf", baseName + "-cleaned.pdf");
+                    });
+                } catch (Exception ex) {
+                    if (out != null) out.delete();
+                    reportError(ex);
+                }
+            });
+        } else if (lastImgHasMeta) {
+            final File img = inspectScratchFile;
+            final String baseName = stripExtension(inspectDisplayName != null ? inspectDisplayName : "image");
+            toast("正在清除嵌入元数据…");
+            worker.execute(() -> {
+                File out = null;
+                try {
+                    byte[] raw = Files.readAllBytes(img.toPath());
+                    byte[] cleaned = PdfSecurityCore.stripPngTextChunk(raw, PdfSecurityCore.PNG_TEXT_KEY);
+                    out = MediaIo.scratch(this, ".png");
+                    try (FileOutputStream fos = new FileOutputStream(out)) {
+                        fos.write(cleaned);
+                    }
+                    final File ready = out;
+                    out = null;
+                    runOnUiThread(() -> launchSaveFile(ready, "image/png", baseName + "-cleaned.png"));
+                } catch (Exception ex) {
+                    if (out != null) out.delete();
+                    reportError(ex);
+                }
+            });
+        }
+    }
+
+    private static String formatPdfReport(String name, PdfStampOps.InspectionReport r) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("文件：").append(name).append('\n');
+        sb.append("页数：").append(r.pageCount).append(" 页  |  加密状态：").append(r.encrypted ? "已加密" : "未加密").append('\n');
+        sb.append("SHA-256：").append(PdfSecurityCore.shortSha256(r.fileSha256)).append('\n');
+        if (!r.title.isEmpty() || !r.author.isEmpty()) {
+            sb.append("文档信息：").append(r.title).append(r.author.isEmpty() ? "" : " / " + r.author).append('\n');
+        }
+        sb.append("\n【数字签名域】");
+        if (r.signatures.isEmpty()) {
+            sb.append("无标准 PDF 数字签名域\n");
+        } else {
+            sb.append("检测到 ").append(r.signatures.size()).append(" 个：\n");
+            for (PdfStampOps.SignatureSummary s : r.signatures) {
+                sb.append("  · ").append(s.name.isEmpty() ? "未命名签名" : s.name);
+                if (!s.signTime.isEmpty()) sb.append(" (").append(s.signTime).append(')');
+                if (!s.filter.isEmpty()) sb.append(" [").append(s.filter).append(']');
+                sb.append('\n');
+            }
+        }
+        sb.append("\n【PocketKit 签章/水印验真】\n");
+        sb.append("  · 标记图层：签章 ").append(r.pocketKitStampLayers)
+                .append(" 处，水印 ").append(r.pocketKitWatermarkLayers).append(" 页\n");
+        if (r.pocketKitMeta != null) {
+            String time = new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA)
+                    .format(new Date(r.pocketKitMeta.timestampMs));
+            sb.append("  · 元数据记录：").append(time);
+            if (!r.pocketKitMeta.watermarkText.isEmpty()) {
+                sb.append("，水印「").append(r.pocketKitMeta.watermarkText).append('」');
+            }
+            if (!r.pocketKitMeta.stampLabels.isEmpty()) {
+                sb.append("，图章 ").append(r.pocketKitMeta.stampLabels);
+            }
+            sb.append('\n');
+            sb.append("  · 完整性核验：").append(r.pocketKitLayersMatchMeta ? "✓ 标记图层与元数据一致" : "⚠ 标记图层数与记录不一致（可能被修改）").append('\n');
+        } else {
+            sb.append("  · 未检测到 PocketKit 嵌入元数据（若是外部工具生成的已烤死水印/印章，无法自动移除，但可尝试提取内嵌图片）\n");
+        }
+        sb.append("\n【可提取内嵌图片/图层】共 ").append(r.embeddedImages.size()).append(" 项");
+        return sb.toString();
+    }
+
+    private static String formatImageReport(String name, int w, int h, String mime,
+                                            String fileSha, boolean isPng,
+                                            PdfSecurityCore.StampMeta meta, boolean integrityOk) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("文件：").append(name).append('\n');
+        sb.append("尺寸：").append(w).append(" × ").append(h)
+                .append("  |  格式：").append(mime == null ? "未知" : mime).append('\n');
+        sb.append("SHA-256：").append(PdfSecurityCore.shortSha256(fileSha)).append('\n');
+        sb.append("\n【PocketKit 签章/水印验真】\n");
+        if (meta != null) {
+            String time = new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA)
+                    .format(new Date(meta.timestampMs));
+            sb.append("  · 嵌入时间：").append(time).append('\n');
+            sb.append("  · 记录图章：").append(meta.stampCount).append(" 枚 ")
+                    .append(meta.stampLabels.isEmpty() ? "" : meta.stampLabels.toString()).append('\n');
+            if (!meta.watermarkText.isEmpty()) {
+                sb.append("  · 记录水印：「").append(meta.watermarkText).append("」\n");
+            }
+            sb.append("  · 像素哈希核验：").append(integrityOk ? "✓ 图像数据完整未篡改" : "⚠ 图像内容已被重新编辑或压缩").append('\n');
+        } else if (isPng) {
+            sb.append("  · 未检测到 PocketKit-StampMeta 块（像素水印已融合，可通过「送去抠图提章」提取红章或签名）。\n");
+        } else {
+            sb.append("  · 非 PNG 格式不含 PocketKit tEXt 校验块（可通过「送去抠图提章」提取红章或签名）。\n");
+        }
+        return sb.toString();
+    }
+
+    private static String stripExtension(String name) {
+        int dot = name.lastIndexOf('.');
+        return dot > 0 ? name.substring(0, dot) : name;
     }
 
     private void exportBitmapPng(Bitmap bmp, String fileName, boolean recycleAfter) {
@@ -1200,6 +1921,14 @@ public final class StampStudioActivity extends Activity {
             case REQ_PICK_BASE_IMAGE: loadBaseImage(uri); break;
             case REQ_PICK_BASE_PDF: loadBasePdf(uri); break;
             case REQ_PICK_DIRECT_STAMP: loadDirectStamp(uri); break;
+            case REQ_PICK_SEC_PDF: {
+                secPdfUri = uri;
+                secPdfName = MediaIo.displayName(this, uri);
+                secPdfLabel.setText("已选：" + secPdfName);
+                break;
+            }
+            case REQ_PICK_INSPECT_PDF: loadInspectPdf(uri); break;
+            case REQ_PICK_INSPECT_IMG: loadInspectImage(uri); break;
             case REQ_SAVE_FILE: {
                 File file = preparedExport;
                 String name = preparedTitle;
@@ -1223,9 +1952,16 @@ public final class StampStudioActivity extends Activity {
 
     private void switchTab(int tab) {
         currentTab = tab;
-        for (int i = 0; i < 3; i++) {
+        for (int i = 0; i < 4; i++) {
             tabPanels[i].setVisibility(i == tab ? View.VISIBLE : View.GONE);
             styleButton(tabBtns[i], i == tab);
+        }
+    }
+
+    private void clearInspectScratch() {
+        if (inspectScratchFile != null) {
+            inspectScratchFile.delete();
+            inspectScratchFile = null;
         }
     }
 
@@ -1259,6 +1995,7 @@ public final class StampStudioActivity extends Activity {
     @Override protected void onDestroy() {
         discardPreparedExport();
         clearBasePdf();
+        clearInspectScratch();
         replaceFullCropSource(null);
         replaceFullBaseImage(null);
         replaceCurrentBaseBitmap(null);
@@ -1279,6 +2016,25 @@ public final class StampStudioActivity extends Activity {
         l.setOrientation(LinearLayout.HORIZONTAL);
         l.setGravity(Gravity.CENTER_VERTICAL);
         return l;
+    }
+
+    private LinearLayout card() {
+        LinearLayout c = new LinearLayout(this);
+        c.setOrientation(LinearLayout.VERTICAL);
+        c.setPadding(dp(12), dp(12), dp(12), dp(12));
+        c.setBackground(ToolUi.fill(surface, dp(12), outline, dp(1)));
+        return c;
+    }
+
+    private EditText passwordField(String hint) {
+        EditText et = new EditText(this);
+        et.setHint(hint);
+        et.setHintTextColor(muted);
+        et.setTextColor(ink);
+        et.setTextSize(13.5f);
+        et.setSingleLine(true);
+        et.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        return et;
     }
 
     private TextView label(String text, int color, float sp) {
