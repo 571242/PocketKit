@@ -4,7 +4,7 @@ public final class TicketClickGuardSelfTest {
     private static int checks;
     private static void check(boolean value) { checks++; if (!value) throw new AssertionError("check " + checks); }
     public static void main(String[] args) {
-        for (String blocked : new String[]{null, "", "android", "cn.xianhua.pocketkit", "com.android.settings", "com.android.systemui", "com.miui.home", "com.vivo.launcher"})
+        for (String blocked : new String[]{null, "", "android", "cn.xianhua.pocketkit", "cn.xianhua.pocketkit.debug", "com.android.settings", "com.android.systemui", "com.miui.home", "com.vivo.launcher"})
             check(!TicketClickGuard.safePackage(blocked));
         for (String permitted : new String[]{"cn.damai", "com.android.chrome", "com.example.tickets"}) check(TicketClickGuard.safePackage(permitted));
         check(TicketClickGuard.label(" 提交\n订单 ").equals("提交 订单"));
