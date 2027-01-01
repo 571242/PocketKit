@@ -6,12 +6,12 @@
 
 | 项目 | 当前值 |
 | --- | --- |
-| 应用 / 包名 | 拾用 / `cn.xianhua.pocketkit` |
+| 应用 / 包名 | 拾用 / 正式版 `cn.xianhua.pocketkit`（Debug 构建隔离为 `cn.xianhua.pocketkit.debug`，可与正式版并存安装） |
 | 仓库 / 推送分支 | `https://github.com/571242/PocketKit` / `master`（远端另存 `main`，勿混推） |
-| 当前版本 | **0.14.6**（`versionCode = 46`，`minSdk 26`、`targetSdk 36`、`compileSdk 36`、Java 17） |
+| 当前版本 | 见 `app/build.gradle`（当前 `0.32.0` / `versionCode = 67`，`minSdk 26`、`targetSdk 36`、`compileSdk 36`、Java 17；发版由 `.github/workflows/release.yml` 自动递增） |
 | 技术栈 / 工具数 | 原生 Java View（无 Kotlin / Compose），119 项工具（`app/src/main/assets/selected-tools.json`） |
 | ABI | `arm64-v8a`、`armeabi-v7a`（模拟器测试加 `-PtestX86`） |
-| 固定签名 | `%USERPROFILE%\.android\debug.keystore`（SHA-256：`016b9bee48e3a935c672f352d3a8fc72c8509424ccf065121f303bb0910d8561`），**必须沿用以支持覆盖安装** |
+| 固定发布签名 | CI 持久发布证书 `O=571242, CN=PocketKit`（`secrets.POCKETKIT_KEYSTORE_B64`，SHA-256：`36c01869c597c6a4a8db26612e75a2939d29ac2b2beca788b4c0f37fcb6347a4`，**同时启用 V1 + V2 + V3 签名**，非 debuggable）。自 `v0.15.0` 起沿用该证书以支持原地覆盖升级；`<= v0.14.6`（旧本机 `debug.keystore`，SHA-256 `016b9bee...`）或历史未隔离 Debug 包需先备份数据后卸载重装一次。 |
 
 ## 2. 本机构建、代理与 Git 注意
 
@@ -72,13 +72,14 @@ python tools\verify-proxy-apk.py $apk
 python tools\verify-manager-release.py --apk $apk --manifest $manifest --root .
 ```
 
-## 5. 标准发版流程
+## 5. 标准发版流程（`.github/workflows/release.yml`）
 
 1. 查本档案与最新 `docs/release-*.md`；改工具清单需同步 `selected-tools.json`，改内置 `.srs` 需同步 `assets/rules/manifest.json` 与 `additional-notices.txt`，改 `libbox` 需校验 16 KiB ELF 对齐。
-2. 递增 `app/build.gradle` 的 `versionCode` 与 `versionName`。
-3. 跑构建与 §4 全部对应自测/门禁，确认签名 SHA-256 不变。
-4. 拷 `app\build\outputs\apk\debug\app-debug.apk` 至 `dist\PocketKit-<ver>.apk`，生成 `dist\PocketKit-<ver>.apk.sha256` 并追加 `dist\SHA256SUMS.txt`；新建 `docs/release-<ver>.md`，更新 `README.md` 顶部与本档案 §1。
-5. 精准暂存提交，打 tag `v<ver>`，经代理推送 `master` 与 tag，再执行 `gh release create v<ver> dist\PocketKit-<ver>.apk dist\PocketKit-<ver>.apk.sha256 --title "PocketKit <ver>" --notes-file docs/release-<ver>.md`。
+2. 变更经 PR 通过 `.github/workflows/ci.yml`（构建并验证 `cn.xianhua.pocketkit.debug` 与全部单测/自测/APK 门禁）后合入 `master`。
+3. `.github/workflows/release.yml` 自动判定发版（`feat` PR、`release-now` 标签、满 5 次提交、周日定时或手动 `workflow_dispatch`），自动递增 `app/build.gradle` 的 `versionCode` 与 `versionName`。
+4. 工作流解码持久 CI 证书（`secrets.POCKETKIT_KEYSTORE_B64`）并注入 `POCKETKIT_STORE_FILE` / `POCKETKIT_STORE_PASS` / `POCKETKIT_KEY_ALIAS` / `POCKETKIT_KEY_PASS`，执行 `:app:resolveToolDependencies :app:assembleRelease` 直接通过 Gradle `signingConfigs.release` 产出非 debuggable 已签名正式包（`applicationId = cn.xianhua.pocketkit`，`minifyEnabled = false`，同时启用 V1 + V2 + V3 签名）。
+5. 工作流执行 `zipalign -c -P 16 4` 校验 16 KiB 对齐、`apksigner verify --verbose --print-certs`（`--min-sdk-version 23` 与 `26`）强制校验 V1/V2/V3 全 `true` 且证书 SHA-256 精确匹配 `36c01869c597c6a4a8db26612e75a2939d29ac2b2beca788b4c0f37fcb6347a4`，校验 `aapt2 dump badging` / `xmltree` 为 `cn.xianhua.pocketkit` 且非 `debuggable`，并跑通 `release-coverage.py`、`release-verify.py`（`--require-non-debuggable`）、`verify-proxy-apk.py`、`verify-manager-release.py`。
+6. 全部门禁通过后，工作流自动提交版本号递增 commit（`[skip release]`）、打 `v<ver>` tag 并发布 GitHub Release（附 `dist/PocketKit-<ver>.apk`、`.sha256` 及含证书指纹、V1/V2/V3 验证结果与 `<= v0.14.6` 一次性重装迁移说明的 Release Notes）。**严禁轮换 CI 持久发布证书**，否则会破坏 `v0.15.0+` 设备的原地升级。
 
 ## 6. 当前待真机复核项（0.14.6）
 

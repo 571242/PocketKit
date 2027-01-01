@@ -26,7 +26,9 @@ assert all({d.get(ns+'scheme') for d in f.findall('data')}=={'content','file'} f
 assert {(d.get(ns+'scheme'),d.get(ns+'mimeType')) for f in locate.findall('intent-filter') for d in f.findall('data') if d.get(ns+'mimeType')}=={('content','*/*'),('file','*/*')}
 provider=next(x for x in app.findall('provider') if x.get(ns+'name').endswith('.ManagerShareProvider'))
 assert provider.get(ns+'exported')=='false' and provider.get(ns+'grantUriPermissions')=='true'
-assert provider.get(ns+'authorities')=='cn.xianhua.pocketkit.manager.share'
+package_name=root.get('package')
+assert package_name, 'manifest missing package attribute'
+assert provider.get(ns+'authorities')==f'{package_name}.manager.share'
 with zipfile.ZipFile(a.apk) as z:
     catalog=json.loads(z.read('assets/selected-tools.json'))
     source=json.loads((a.root/'app/src/main/assets/selected-tools.json').read_text(encoding='utf-8'))

@@ -4,6 +4,7 @@ public final class TicketClickGuard {
     private TicketClickGuard() {}
     public static boolean safePackage(String value) {
         return value != null && value.contains(".") && !value.equals("cn.xianhua.pocketkit")
+                && !value.equals("cn.xianhua.pocketkit.debug")
                 && !value.equals("com.android.systemui") && !value.equals("com.android.settings")
                 && !value.contains("launcher") && !value.equals("com.miui.home");
     }
