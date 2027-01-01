@@ -3,10 +3,14 @@ package cn.xianhua.pocketkit.local;
 import android.content.Context;
 import android.content.SharedPreferences;
 
+import java.math.BigDecimal;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 import cn.xianhua.pocketkit.core.LedgerBook;
+import cn.xianhua.pocketkit.core.MoneyTool;
 import cn.xianhua.pocketkit.core.ToolException;
 
 /**
@@ -28,6 +32,10 @@ public final class LocalStore {
     private static final String KEY_RECURRING = "recurring_v1";
     private static final String KEY_ANNIVERSARY = "anniversary_v1";
     private static final String KEY_SCOREBOARD = "scoreboard_v1";
+    private static final String KEY_ENTRY_ACCOUNTS = "ledger_entry_accounts_v1";
+    private static final String KEY_BUDGETS = "ledger_budgets_v1";
+    private static final String KEY_SETTLE_RECORDS = "ledger_settle_records_v1";
+    private static final String KEY_GROUP_EXPENSES = "ledger_group_expenses_v1";
 
     private final SharedPreferences prefs;
 
@@ -153,6 +161,134 @@ public final class LocalStore {
             throw new ToolException("没有找到编号为 " + id + " 的记录，没有可删除的内容。");
         }
         writeLines(KEY_ENTRIES, kept);
+        removeEntryAccountQuietly(id);
+    }
+
+    // ---------- 账户元数据（侧表，不影响 ledger_entries_v1 既有格式） ----------
+
+    public Map<String, String> entryAccounts() {
+        Map<String, String> out = new LinkedHashMap<>();
+        for (String line : readLines(KEY_ENTRY_ACCOUNTS)) {
+            String[] f = line.split("\u0001", -1);
+            if (f.length >= 2) {
+                out.put(f[0], field(f, 1));
+            }
+        }
+        return out;
+    }
+
+    public void setEntryAccount(String entryId, String account) throws ToolException {
+        if (entryId == null || entryId.isEmpty()) {
+            return;
+        }
+        String clean = account == null ? "" : account.trim();
+        Map<String, String> map = entryAccounts();
+        if (clean.isEmpty()) {
+            map.remove(entryId);
+        } else {
+            map.put(entryId, clean);
+        }
+        List<String> lines = new ArrayList<>(map.size());
+        for (Map.Entry<String, String> kv : map.entrySet()) {
+            lines.add(String.join("\u0001", kv.getKey(), escape(kv.getValue()), V2));
+        }
+        writeLines(KEY_ENTRY_ACCOUNTS, lines);
+    }
+
+    private void removeEntryAccountQuietly(String entryId) {
+        try {
+            Map<String, String> map = entryAccounts();
+            if (map.remove(entryId) != null) {
+                List<String> lines = new ArrayList<>(map.size());
+                for (Map.Entry<String, String> kv : map.entrySet()) {
+                    lines.add(String.join("\u0001", kv.getKey(), escape(kv.getValue()), V2));
+                }
+                writeLines(KEY_ENTRY_ACCOUNTS, lines);
+            }
+        } catch (ToolException ignored) {
+            // 侧表清理失败不影响主账目删除结果
+        }
+    }
+
+    // ---------- 月度预算（总预算键为 "__ALL__"，分类预算键为分类名） ----------
+
+    public static final String BUDGET_ALL_KEY = "__ALL__";
+
+    public Map<String, BigDecimal> budgets() {
+        Map<String, BigDecimal> out = new LinkedHashMap<>();
+        for (String line : readLines(KEY_BUDGETS)) {
+            String[] f = line.split("\u0001", -1);
+            if (f.length >= 2) {
+                try {
+                    out.put(field(f, 0), MoneyTool.round(new BigDecimal(f[1])));
+                } catch (NumberFormatException ignored) {
+                    // 跳过损坏行
+                }
+            }
+        }
+        return out;
+    }
+
+    public void setBudget(String categoryOrAll, BigDecimal limit) throws ToolException {
+        String key = (categoryOrAll == null || categoryOrAll.trim().isEmpty())
+                ? BUDGET_ALL_KEY : categoryOrAll.trim();
+        Map<String, BigDecimal> map = budgets();
+        if (limit == null || limit.signum() <= 0) {
+            map.remove(key);
+        } else {
+            map.put(key, MoneyTool.round(limit));
+        }
+        List<String> lines = new ArrayList<>(map.size());
+        for (Map.Entry<String, BigDecimal> kv : map.entrySet()) {
+            lines.add(String.join("\u0001", escape(kv.getKey()), kv.getValue().toPlainString(), V2));
+        }
+        writeLines(KEY_BUDGETS, lines);
+    }
+
+    // ---------- 群组 AA 账单与结清记录 ----------
+
+    public List<MoneyTool.GroupExpense> groupExpenses() {
+        List<MoneyTool.GroupExpense> out = new ArrayList<>();
+        for (String line : readLines(KEY_GROUP_EXPENSES)) {
+            try {
+                out.add(LedgerBook.decodeGroupExpense(line));
+            } catch (ToolException ignored) {
+                // 跳过单条损坏记录
+            }
+        }
+        return out;
+    }
+
+    public void addGroupExpense(MoneyTool.GroupExpense exp) throws ToolException {
+        List<String> lines = readLines(KEY_GROUP_EXPENSES);
+        lines.add(LedgerBook.encodeGroupExpense(exp));
+        writeLines(KEY_GROUP_EXPENSES, lines);
+    }
+
+    public void clearGroupBook(boolean confirmed) throws ToolException {
+        if (!confirmed) {
+            throw new ToolException("清空群组账单需要先确认。");
+        }
+        writeLines(KEY_GROUP_EXPENSES, new ArrayList<>());
+        writeLines(KEY_SETTLE_RECORDS, new ArrayList<>());
+    }
+
+    public List<LedgerBook.SettleRecord> settleRecords() {
+        List<LedgerBook.SettleRecord> out = new ArrayList<>();
+        for (String line : readLines(KEY_SETTLE_RECORDS)) {
+            try {
+                out.add(LedgerBook.decodeSettleRecord(line));
+            } catch (ToolException ignored) {
+                // 跳过单条损坏记录
+            }
+        }
+        return out;
+    }
+
+    public void addSettleRecord(LedgerBook.SettleRecord record) throws ToolException {
+        List<String> lines = readLines(KEY_SETTLE_RECORDS);
+        lines.add(LedgerBook.encode(record));
+        writeLines(KEY_SETTLE_RECORDS, lines);
     }
 
     // ---------- 周期付款 ----------

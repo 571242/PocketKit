@@ -498,7 +498,7 @@ public final class ToolCatalog {
             case "A04": return "打码 马赛克 脱敏 人脸 手机号 隐私";
             case "A08": return "视频 压缩 裁剪 剪辑 mp4";
             case "B02": return "比价 单价 性价比 购物";
-            case "B05": return "记账 账本 报销 收据 周期账单";
+            case "B05": return "记账 账本 报销 收据 周期账单 AA 分账 均摊 聚餐 结算 多人垫付 预算 账户 统计 图表 split bill";
             default: return "";
         }
     }
