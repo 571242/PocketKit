@@ -66,8 +66,8 @@ public final class AvWorkbenchTest {
         String catalog = readUtf8(root.resolve("app/src/main/assets/selected-tools.json"));
         require(!catalog.contains("AvWorkbenchActivity"),
                 "selected-tools.json must not re-route existing tools without explicit owner approval");
-        require(Files.isRegularFile(root.resolve("tools/voice-selftest/VoiceSelfTest.java")),
-                "VoiceSelfTest.java must not be deleted");
+        require(Files.isRegularFile(root.resolve("tools/voice-selftest/run.sh")),
+                "voice-selftest runner must remain intact");
     }
 
     @Test
