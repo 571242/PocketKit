@@ -146,6 +146,7 @@
             <intent-filter><action android:name="cn.xianhua.pocketkit.timer.FIRE" /></intent-filter>
         </receiver>
         <activity android:name=".LocalToolsActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".AvWorkbenchActivity" android:label="拾用·影音工作台" android:exported="false" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".MediaToolsActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".VoiceToolsActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".AiVoiceToolsActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
