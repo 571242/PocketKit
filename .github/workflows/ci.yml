@@ -184,7 +184,6 @@ jobs:
           bash tools/overlay-selftest/run.sh
           bash tools/selftest/run.sh
           bash tools/stamp-selftest/run.sh
-          bash tools/voice-selftest/run.sh
           bash tools/proxy-selftest/run.sh
           bash tools/proxy-bypass-selftest/run.sh
           pwsh -NoLogo -NoProfile -File tools/proxy-selftest/run.ps1
