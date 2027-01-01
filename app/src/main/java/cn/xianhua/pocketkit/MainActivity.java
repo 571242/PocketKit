@@ -18,7 +18,6 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.*;
-import cn.xianhua.pocketkit.totp.TotpActivity;
 import java.util.*;
 
 public final class MainActivity extends BaseToolActivity {
@@ -120,25 +119,17 @@ public final class MainActivity extends BaseToolActivity {
     private EditText search;
     private LinearLayout results, filters;
     private HorizontalScrollView filterScroll;
+    private HorizontalScrollView workbenchStrip;
+    private LinearLayout workbenchRow;
+    private final List<HubCardHolder> workbenchChips = new ArrayList<>();
     private cn.xianhua.pocketkit.proxy.ProxyQuickPanel proxyPanel;
+    private boolean recentsDirty;
     private TextView pageTitle, pageHint, resultCount, updateBtn;
     private String scope = SCOPE_HOME, category = ALL_CATEGORIES;
     private String lastRenderedHeaderKey, lastRenderedCategory;
     private Typeface mediumTypeface;
     private Handler mainHandler;
     private SearchDebouncer searchDebouncer;
-    private cn.xianhua.pocketkit.packs.PackInstallCoordinator packCoordinator;
-    private cn.xianhua.pocketkit.packs.PackInstallCoordinator.Listener packCatalogListener;
-    private final Runnable registryReloadListener = () -> {
-        if (mainHandler != null) {
-            mainHandler.post(() -> {
-                if (!isFinishing() && !isDestroyed() && results != null) {
-                    lastRenderedHeaderKey = null;
-                    reload();
-                }
-            });
-        }
-    };
     private ReusablePool<CardHolder> cardPool;
     private ReusablePool<HubCardHolder> hubCardPool;
     private ReusablePool<RowHolder> rowPool;
@@ -213,7 +204,6 @@ public final class MainActivity extends BaseToolActivity {
             @Override public void postDelayed(Runnable task, long delayMs) { mainHandler.postDelayed(task, delayMs); }
             @Override public void removeCallbacks(Runnable task) { mainHandler.removeCallbacks(task); }
         }, this::render);
-        initToolPacks();
         root.getChildAt(0).setVisibility(View.GONE);
         root.setFocusableInTouchMode(true); root.requestFocus();
 
@@ -230,13 +220,14 @@ public final class MainActivity extends BaseToolActivity {
         updateBtn = text("⋯", accent, 20, true);
         updateBtn.setGravity(Gravity.CENTER);
         updateBtn.setPadding(0, 0, 0, 0);
-        updateBtn.setMinWidth(dp(44)); updateBtn.setMinHeight(dp(44));
+        updateBtn.setMinWidth(dp(48)); updateBtn.setMinHeight(dp(48));
+        ToolUi.touch(updateBtn, dp(48));
         updateBtn.setBackground(ToolUi.ripple(this, Color.TRANSPARENT, dp(12), Color.TRANSPARENT, 0));
         boolean hasLabs = !ToolCatalog.ARCHIVED.isEmpty();
         updateBtn.setContentDescription(hasLabs ? "设置、实验室与更新" : "关于、设置与更新");
         updateBtn.setOnClickListener(v -> new cn.xianhua.pocketkit.update.UpdateSheet(
-                this, ink, muted, surface, accent, hasLabs ? this::openLabs : null, () -> openToolPackManager(null)).show());
-        heading.addView(updateBtn);
+                this, ink, muted, surface, accent, hasLabs ? this::openLabs : null).show());
+        heading.addView(updateBtn, new LinearLayout.LayoutParams(dp(48), dp(48)));
         topBar.addView(heading);
 
         LinearLayout searchBox = new LinearLayout(this); searchBox.setGravity(Gravity.CENTER_VERTICAL);
@@ -360,8 +351,16 @@ public final class MainActivity extends BaseToolActivity {
     }
 
     private void openCategory(String targetCategory) {
+        String normalized = normalizeCategory(targetCategory);
+        if (!ALL_CATEGORIES.equals(normalized)) {
+            ToolRegistry.Entry singleTool = LauncherRouting.singleToolForCategory(tools, normalized);
+            if (singleTool != null) {
+                open(singleTool);
+                return;
+            }
+        }
         scope = SCOPE_CATEGORIES;
-        category = normalizeCategory(targetCategory);
+        category = normalized;
         renderNow();
         scrollToTop();
     }
@@ -466,7 +465,9 @@ public final class MainActivity extends BaseToolActivity {
             if (e.searchText.contains(query)) filtered.add(e);
         }
         filtered.sort(Comparator.comparingInt((ToolRegistry.Entry e) -> ToolCatalog.order(e.category))
-                .thenComparingInt(e -> pinned.contains(ToolCatalog.canonicalId(e.id)) ? 0 : 1));
+                .thenComparingInt(e -> isDirectMatch(e, query) ? 0 : 1)
+                .thenComparingInt(e -> pinned.contains(ToolCatalog.canonicalId(e.id)) ? 0 : 1)
+                .thenComparingInt(e -> ToolCatalog.isAlias(e.id) ? 1 : 0));
         resultCount.setText("找到 " + filtered.size() + " 个工具 · 搜索全部分类");
         if (filtered.isEmpty()) {
             section("没有找到匹配工具", "试试名称、用途或编号，例如：图片、录音、PDF、代理");
@@ -509,7 +510,7 @@ public final class MainActivity extends BaseToolActivity {
                         previewNames(byCategory.get("安全与隐私")),
                         () -> { scope = SCOPE_SECURITY; renderNow(); scrollToTop(); })
         );
-        addHubGrid(workbenches);
+        addWorkbenchStrip(workbenches);
 
         List<ToolRegistry.Entry> pinnedEntries = new ArrayList<>();
         List<ToolRegistry.Entry> recentEntries = new ArrayList<>();
@@ -573,42 +574,42 @@ public final class MainActivity extends BaseToolActivity {
 
     private void renderFilesTab(List<ToolRegistry.Entry> fileTools) {
         resultCount.setText("文件与存储 · 共 " + fileTools.size() + " 个工具");
-        addFullWidthHubCard(new HubSpec(
-                "文件与存储", "文件与存储", "双窗口管理器", "核心入口",
-                "MT 风格双窗口浏览、ZIP/APK 免解压提取、文本对比与十六进制编辑",
-                () -> openId("M01")
-        ));
+        LauncherRouting.TabPlan plan = LauncherRouting.tabPlan(fileTools, LauncherRouting.FILES_HERO_ID);
+        if (plan.hero != null) {
+            ToolRegistry.Entry hero = plan.hero;
+            addFullWidthHubCard(new HubSpec(
+                    "文件与存储", "文件与存储", hero.name, "核心入口",
+                    ToolDescriptions.get(hero),
+                    () -> openId("M01")
+            ));
+        }
 
-        section("快捷操作", "");
-        List<HubSpec> shortcuts = Arrays.asList(
-                new HubSpec("文件与存储", "文件与存储", "压缩与解压", "F03", "ZIP / 7z / RAR 打包与解压", () -> openId("F03")),
-                new HubSpec("文件与存储", "文件与存储", "压缩包浏览", "M02", "免解压浏览与提取压缩包内容", () -> openId("M02")),
-                new HubSpec("文件与存储", "文件与存储", "大文件清理", "076", "扫描占用空间的大文件", () -> openId("076")),
-                new HubSpec("文件与存储", "文件与存储", "重复文件查找", "F01", "按 SHA-256 查重与清理", () -> openId("F01"))
-        );
-        addHubGrid(shortcuts);
-
-        section("全部文件与存储工具", "");
-        List<ToolRegistry.Entry> sorted = new ArrayList<>(fileTools);
-        sorted.sort(Comparator.comparingInt(e -> pinned.contains(e.id) ? 0 : 1));
-        addGrid(sorted);
+        if (!plan.gridTools.isEmpty()) {
+            section("其他文件与存储工具", "");
+            List<ToolRegistry.Entry> sorted = new ArrayList<>(plan.gridTools);
+            sorted.sort(Comparator.comparingInt(e -> pinned.contains(e.id) ? 0 : 1));
+            addGrid(sorted);
+        }
     }
 
     private void renderSecurityTab(List<ToolRegistry.Entry> securityTools) {
         resultCount.setText("安全与隐私 · 共 " + securityTools.size() + " 个工具");
-        addFullWidthHubCard(new HubSpec(
-                "安全与隐私", "安全与隐私", "本地加密保险库与验证器", "PKV1 安全域",
-                "离线 Argon2id + AES-256-GCM 本地加密保险库与 TOTP 动态口令验证器",
-                () -> {
-                    hideKeyboard();
-                    startActivity(new Intent(this, TotpActivity.class));
-                }
-        ));
+        LauncherRouting.TabPlan plan = LauncherRouting.tabPlan(securityTools, LauncherRouting.SECURITY_HERO_ID);
+        if (plan.hero != null) {
+            ToolRegistry.Entry hero = plan.hero;
+            addFullWidthHubCard(new HubSpec(
+                    "安全与隐私", "安全与隐私", hero.name, "PKV1 安全域",
+                    ToolDescriptions.get(hero),
+                    () -> openId("D06")
+            ));
+        }
 
-        section("安全与隐私工具", "离线本地处理，不上传敏感数据");
-        List<ToolRegistry.Entry> sorted = new ArrayList<>(securityTools);
-        sorted.sort(Comparator.comparingInt(e -> pinned.contains(e.id) ? 0 : 1));
-        addGrid(sorted);
+        if (!plan.gridTools.isEmpty()) {
+            section("其他安全与隐私工具", "离线本地处理，不上传敏感数据");
+            List<ToolRegistry.Entry> sorted = new ArrayList<>(plan.gridTools);
+            sorted.sort(Comparator.comparingInt(e -> pinned.contains(e.id) ? 0 : 1));
+            addGrid(sorted);
+        }
     }
 
     private String previewNames(List<ToolRegistry.Entry> entries) {
@@ -761,12 +762,85 @@ public final class MainActivity extends BaseToolActivity {
         return new RowHolder(row, params);
     }
 
+    private static boolean isDirectMatch(ToolRegistry.Entry e, String query) {
+        return e.id.equalsIgnoreCase(query)
+                || e.name.toLowerCase(Locale.ROOT).contains(query)
+                || e.rawName.toLowerCase(Locale.ROOT).contains(query);
+    }
+
+    private void addWorkbenchStrip(List<HubSpec> specs) {
+        if (workbenchStrip == null) {
+            workbenchStrip = new HorizontalScrollView(this);
+            workbenchStrip.setHorizontalScrollBarEnabled(false);
+            workbenchStrip.setOverScrollMode(View.OVER_SCROLL_NEVER);
+            workbenchRow = new LinearLayout(this);
+            workbenchRow.setOrientation(LinearLayout.HORIZONTAL);
+            workbenchRow.setGravity(Gravity.CENTER_VERTICAL);
+            workbenchRow.setPadding(0, dp(2), 0, dp(6));
+            workbenchStrip.addView(workbenchRow);
+            LinearLayout.LayoutParams stripLp = new LinearLayout.LayoutParams(-1, -2);
+            stripLp.setMargins(0, 0, 0, dp(4));
+            workbenchStrip.setLayoutParams(stripLp);
+        }
+        while (workbenchChips.size() < specs.size()) {
+            HubCardHolder chip = createWorkbenchChipHolder();
+            workbenchChips.add(chip);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, dp(48));
+            lp.setMargins(0, 0, dp(8), 0);
+            workbenchRow.addView(chip.card, lp);
+        }
+        for (int i = 0; i < workbenchChips.size(); i++) {
+            HubCardHolder chip = workbenchChips.get(i);
+            if (i < specs.size()) {
+                HubSpec spec = specs.get(i);
+                chip.card.setVisibility(View.VISIBLE);
+                bindHubCard(chip, spec);
+            } else {
+                chip.card.setVisibility(View.GONE);
+                chip.action = null;
+            }
+        }
+        desiredResults.add(workbenchStrip);
+    }
+
+    private HubCardHolder createWorkbenchChipHolder() {
+        LinearLayout chip = new LinearLayout(this);
+        chip.setOrientation(LinearLayout.HORIZONTAL);
+        chip.setGravity(Gravity.CENTER_VERTICAL);
+        chip.setPadding(dp(10), dp(6), dp(12), dp(6));
+        chip.setBackground(ToolUi.ripple(this, surface, dp(16), outline, dp(1)));
+        chip.setElevation(dp(2));
+        chip.setMinimumHeight(dp(48));
+        chip.setFocusable(true);
+        ToolIconView icon = new ToolIconView(this, "", accent);
+        icon.setPadding(dp(5), dp(5), dp(5), dp(5));
+        GradientDrawable iconBg = ToolUi.fill(tint(accent), dp(9), Color.TRANSPARENT, 0);
+        icon.setBackground(iconBg);
+        LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(dp(28), dp(28));
+        iconLp.setMargins(0, 0, dp(8), 0);
+        chip.addView(icon, iconLp);
+        TextView title = text("", ink, 13.5f, true);
+        title.setSingleLine(true);
+        title.setEllipsize(TextUtils.TruncateAt.END);
+        chip.addView(title);
+        TextView badge = text("", accent, 11.5f, true);
+        badge.setSingleLine(true);
+        badge.setPadding(dp(6), 0, 0, 0);
+        chip.addView(badge);
+        TextView preview = text("", muted, 11, false);
+        preview.setVisibility(View.GONE);
+        HubCardHolder holder = new HubCardHolder(chip, icon, iconBg, badge, title, preview);
+        chip.setOnClickListener(v -> { if (holder.action != null) holder.action.run(); });
+        return holder;
+    }
+
     private HubCardHolder createHubCardHolder() {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(dp(15), dp(14), dp(14), dp(14));
-        card.setBackground(ToolUi.ripple(this, surface, dp(20), Color.TRANSPARENT, 0));
-        card.setMinimumHeight(dp(122));
+        card.setPadding(dp(14), dp(14), dp(14), dp(14));
+        card.setBackground(ToolUi.ripple(this, surface, dp(20), outline, dp(1)));
+        card.setElevation(dp(2));
+        card.setMinimumHeight(dp(132));
         card.setFocusable(true);
         LinearLayout top = new LinearLayout(this);
         top.setGravity(Gravity.CENTER_VERTICAL);
@@ -781,6 +855,8 @@ public final class MainActivity extends BaseToolActivity {
         top.addView(badge, new LinearLayout.LayoutParams(0, -2, 1));
         card.addView(top);
         TextView title = text("", ink, 16, true);
+        title.setMaxLines(2);
+        title.setEllipsize(TextUtils.TruncateAt.END);
         title.setPadding(0, dp(10), 0, dp(4));
         card.addView(title);
         TextView preview = text("", muted, 12, false);
@@ -811,18 +887,42 @@ public final class MainActivity extends BaseToolActivity {
     }
 
     private CardHolder createCardHolder() {
-        LinearLayout card = new LinearLayout(this); card.setOrientation(LinearLayout.VERTICAL); card.setPadding(dp(15), dp(15), dp(13), dp(15));
-        card.setBackground(ToolUi.ripple(this, surface, dp(20), Color.TRANSPARENT, 0)); card.setMinimumHeight(dp(146)); card.setFocusable(true);
-        LinearLayout top = new LinearLayout(this); top.setGravity(Gravity.CENTER_VERTICAL);
-        ToolIconView icon = new ToolIconView(this, "", accent); icon.setPadding(dp(7), dp(7), dp(7), dp(7));
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(14), dp(14), dp(14), dp(14));
+        card.setBackground(ToolUi.ripple(this, surface, dp(20), outline, dp(1)));
+        card.setElevation(dp(2));
+        card.setMinimumHeight(dp(132));
+        card.setFocusable(true);
+        LinearLayout top = new LinearLayout(this);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        ToolIconView icon = new ToolIconView(this, "", accent);
+        icon.setPadding(dp(7), dp(7), dp(7), dp(7));
         GradientDrawable iconBg = ToolUi.fill(tint(accent), dp(12), Color.TRANSPARENT, 0);
-        icon.setBackground(iconBg); top.addView(icon, new LinearLayout.LayoutParams(dp(38), dp(38)));
-        TextView star = text("⋯", accent, 17, false);
-        star.setGravity(Gravity.END | Gravity.CENTER_VERTICAL); star.setMinHeight(dp(48));
-        star.setPadding(dp(8), 0, dp(3), 0); star.setFocusable(true);
-        top.addView(star, new LinearLayout.LayoutParams(0, -2, 1)); card.addView(top);
-        TextView name = text("", ink, 16, true); name.setPadding(0, dp(12), 0, dp(5)); card.addView(name);
-        TextView detail = text("", muted, 12, false); detail.setMaxLines(2); detail.setEllipsize(TextUtils.TruncateAt.END); detail.setLineSpacing(dp(2), 1); card.addView(detail);
+        icon.setBackground(iconBg);
+        top.addView(icon, new LinearLayout.LayoutParams(dp(38), dp(38)));
+        View topSpacer = new View(this);
+        top.addView(topSpacer, new LinearLayout.LayoutParams(0, 0, 1));
+        TextView star = text("⋯", accent, 15, false);
+        star.setGravity(Gravity.CENTER);
+        star.setSingleLine(true);
+        star.setMinWidth(dp(48));
+        star.setMinHeight(dp(48));
+        ToolUi.touch(star, dp(48));
+        star.setPadding(0, 0, 0, 0);
+        star.setBackground(ToolUi.ripple(this, Color.TRANSPARENT, dp(12), Color.TRANSPARENT, 0));
+        top.addView(star, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        card.addView(top);
+        TextView name = text("", ink, 16, true);
+        name.setMaxLines(2);
+        name.setEllipsize(TextUtils.TruncateAt.END);
+        name.setPadding(0, dp(10), 0, dp(4));
+        card.addView(name);
+        TextView detail = text("", muted, 12, false);
+        detail.setMaxLines(2);
+        detail.setEllipsize(TextUtils.TruncateAt.END);
+        detail.setLineSpacing(dp(2), 1);
+        card.addView(detail);
         CardHolder holder = new CardHolder(card, icon, iconBg, star, name, detail);
         star.setOnClickListener(v -> { if (holder.entry != null) toolOptions(holder.entry); });
         card.setOnClickListener(v -> { if (holder.entry != null) open(holder.entry); });
@@ -839,7 +939,7 @@ public final class MainActivity extends BaseToolActivity {
     private void bindCard(CardHolder holder, ToolRegistry.Entry e) {
         holder.entry = e;
         int color = categoryColor(e.category);
-        holder.icon.setIcon(e.category, color);
+        holder.icon.setIcon(ToolIconView.iconKeyFor(e.id, e.category), color);
         int tintColor = tint(color);
         if (!holder.tintInitialized || holder.lastTintColor != tintColor) {
             holder.tintInitialized = true;
@@ -847,10 +947,16 @@ public final class MainActivity extends BaseToolActivity {
             holder.iconBg.setColor(tintColor);
         }
         boolean isPinned = pinned.contains(ToolCatalog.canonicalId(e.id));
-        holder.star.setText(isPinned ? "★  ⋯" : "⋯");
+        holder.star.setText(isPinned ? "★⋯" : "⋯");
         holder.star.setContentDescription(e.name + "更多操作，置顶或添加桌面快捷方式");
         holder.name.setText(e.name);
         String desc = ToolDescriptions.get(e);
+        if (ToolCatalog.isAlias(e.id)) {
+            String parentName = ToolCatalog.name(ToolCatalog.canonicalId(e.id), "");
+            if (!parentName.isEmpty() && !parentName.equals(e.name)) {
+                desc = parentName + " · " + desc;
+            }
+        }
         holder.detail.setText(desc);
         holder.card.setContentDescription(e.name + "，" + desc + (isPinned ? "，已置顶" : "") + "，长按切换置顶");
     }
@@ -908,60 +1014,17 @@ public final class MainActivity extends BaseToolActivity {
         search.clearFocus(); InputMethodManager keyboard = (InputMethodManager)getSystemService(INPUT_METHOD_SERVICE);
         if (keyboard != null) keyboard.hideSoftInputFromWindow(search.getWindowToken(), 0);
     }
-    private void initToolPacks() {
-        cn.xianhua.pocketkit.packs.PackStore store = new cn.xianhua.pocketkit.packs.PackStore(
-                getFilesDir().toPath().resolve(cn.xianhua.pocketkit.packs.PackStore.DIR_NAME));
-        packCoordinator = new cn.xianhua.pocketkit.packs.PackInstallCoordinator(
-                store, new cn.xianhua.pocketkit.packs.HttpPackDownloader(this));
-        packCatalogListener = new cn.xianhua.pocketkit.packs.PackInstallCoordinator.Listener() {
-            @Override public void onStateChanged(cn.xianhua.pocketkit.packs.PackInstallCoordinator.PackState state) { }
-            @Override public void onBatchChanged(cn.xianhua.pocketkit.packs.PackInstallCoordinator.BatchSummary summary) { }
-            @Override public void onCatalogMutated(List<cn.xianhua.pocketkit.packs.PackStore.InstalledPack> installed) {
-                syncInstalledPacksToRegistry(installed);
-            }
-        };
-        packCoordinator.addListener(packCatalogListener);
-        ToolRegistry.addReloadListener(registryReloadListener);
-        packCoordinator.refreshFromDiskAsync(cn.xianhua.pocketkit.packs.PackCatalog.all(), () -> {
-            List<cn.xianhua.pocketkit.packs.PackStore.InstalledPack> installed = store.listInstalled();
-            if (!installed.isEmpty() || !ToolRegistry.dynamicEntries().isEmpty()) {
-                syncInstalledPacksToRegistry(installed);
-            }
-        });
-    }
-
-    private static void syncInstalledPacksToRegistry(List<cn.xianhua.pocketkit.packs.PackStore.InstalledPack> installed) {
-        List<ToolRegistry.Entry> dynamic = new ArrayList<>();
-        if (installed != null) {
-            for (cn.xianhua.pocketkit.packs.PackStore.InstalledPack pack : installed) {
-                dynamic.add(ToolRegistry.Entry.dynamicPack(
-                        pack.toolId, pack.name, pack.category, pack.description, pack.module));
-            }
-        }
-        ToolRegistry.setDynamicEntries(dynamic);
-    }
-
-    private void openToolPackManager(String focusToolId) {
-        if (packCoordinator == null || isFinishing() || isDestroyed()) return;
-        new cn.xianhua.pocketkit.packs.ToolPackManagerSheet(
-                this, packCoordinator, ink, muted, surface, accent).show(focusToolId);
-    }
 
     private void openLabs() {
         if (ToolCatalog.ARCHIVED.isEmpty()) return;
         new LabsSheet(this, prefs, tools, ink, muted, surface, accent, new LabsSheet.Listener() {
             @Override public void onOpenArchivedTool(ToolRegistry.Entry entry) { open(entry); }
             @Override public void onShowInSearchChanged(boolean enabled) { renderNow(); }
-        }, () -> openToolPackManager(null)).show();
+        }).show();
     }
 
     private void openId(String id) {
         if (id == null || id.isEmpty()) return;
-        ToolRegistry.Entry directPack = findEntry(id);
-        if (directPack != null && directPack.optionalPack) {
-            open(directPack, id);
-            return;
-        }
         String canonical = ToolCatalog.canonicalId(id);
         String launchId = ToolCatalog.resolveLaunchToolId(id);
         ToolRegistry.Entry target = findEntry(launchId);
@@ -979,18 +1042,6 @@ public final class MainActivity extends BaseToolActivity {
         open(e, ToolCatalog.canonicalId(e.id));
     }
     private void open(ToolRegistry.Entry e, String canonicalId) {
-        if (e.optionalPack && (e.module == null || e.module.isEmpty())) {
-            hideKeyboard();
-            recent.remove(canonicalId); recent.add(0, canonicalId); if (recent.size() > 20) recent.remove(recent.size() - 1);
-            prefs.edit().putString("recent", String.join(",", recent)).apply();
-            new android.app.AlertDialog.Builder(this)
-                    .setTitle(e.name + "（已安装扩展包）")
-                    .setMessage("该可选扩展包已安装并启用，等待配套动态运行时接入入口后即可直接执行。\n\n" + cn.xianhua.pocketkit.packs.ToolPackManagerSheet.DATA_SAFE_NOTE)
-                    .setPositiveButton("管理扩展包", (dialog, which) -> openToolPackManager(e.id))
-                    .setNegativeButton("关闭", null)
-                    .show();
-            return;
-        }
         if (!e.ensureReady()) {
             String message = e.limitation == null || e.limitation.trim().isEmpty() ? "该功能尚未接通，暂不可用。" : e.limitation;
             Toast.makeText(this, message, Toast.LENGTH_LONG).show();
@@ -1005,6 +1056,7 @@ public final class MainActivity extends BaseToolActivity {
                     .putExtra("title", displayTitle)
                     .putExtra(WorkbenchTabBar.EXTRA_ANCHOR, canonicalId));
             recent.remove(canonicalId); recent.add(0, canonicalId); if (recent.size() > 20) recent.remove(recent.size() - 1);
+            recentsDirty = true;
             prefs.edit().putString("recent", String.join(",", recent)).apply();
         } catch (Exception ex) { fail(ex); }
     }
@@ -1094,7 +1146,8 @@ public final class MainActivity extends BaseToolActivity {
             String canonical = ToolCatalog.canonicalId(id);
             if (!canonical.isEmpty() && !nextRecent.contains(canonical)) nextRecent.add(canonical);
         }
-        boolean changed = !Objects.equals(pinned, nextPinned) || !Objects.equals(recent, nextRecent);
+        boolean changed = recentsDirty || !Objects.equals(pinned, nextPinned) || !Objects.equals(recent, nextRecent);
+        recentsDirty = false;
         pinned = nextPinned;
         recent.clear();
         recent.addAll(nextRecent);
@@ -1110,11 +1163,6 @@ public final class MainActivity extends BaseToolActivity {
     }
 
     @Override protected void onDestroy() {
-        ToolRegistry.removeReloadListener(registryReloadListener);
-        if (packCoordinator != null) {
-            packCoordinator.removeListener(packCatalogListener);
-            packCoordinator.shutdown();
-        }
         if (searchDebouncer != null) searchDebouncer.cancel();
         super.onDestroy();
     }

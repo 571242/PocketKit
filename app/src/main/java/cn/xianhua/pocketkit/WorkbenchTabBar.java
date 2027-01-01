@@ -45,7 +45,7 @@ public final class WorkbenchTabBar {
         final int padV = Math.round(8 * density);
         final int radius = Math.round(16 * density);
         final int gap = Math.round(8 * density);
-        final int minHeight = Math.round(44 * density);
+        final int minHeight = Math.round(48 * density);
 
         HorizontalScrollView scroll = new HorizontalScrollView(activity);
         scroll.setHorizontalScrollBarEnabled(false);

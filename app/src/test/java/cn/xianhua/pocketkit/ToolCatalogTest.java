@@ -31,8 +31,8 @@ public final class ToolCatalogTest {
         int hidden = 0;
         int aliases = 0;
         int archived = 0;
-        Set<String> searchCanonicalFalse = new HashSet<>();
-        Set<String> searchCanonicalTrue = new HashSet<>();
+        Set<String> searchIdsFalse = new HashSet<>();
+        Set<String> searchIdsTrue = new HashSet<>();
         for (int i = 0; i < array.length(); i++) {
             JSONObject obj = array.getJSONObject(i);
             String id = obj.getString("id");
@@ -62,19 +62,14 @@ public final class ToolCatalogTest {
 
             boolean inSearchDefault = ToolCatalog.visibleInSearch(id, false);
             boolean inSearchLabs = ToolCatalog.visibleInSearch(id, true);
-            require(inSearchDefault == ToolCatalog.visible(id),
-                    "visibleInSearch(false) must match visible() for " + id);
-            require(inSearchLabs == !ToolCatalog.isAlias(id),
-                    "visibleInSearch(true) must include active and archived non-alias tools for " + id);
+            require(inSearchDefault == !isArchived,
+                    "visibleInSearch(false) must expose non-archived canonical and sub-tool entries only: " + id);
+            require(inSearchLabs, "visibleInSearch(true) must expose all canonical, sub-tool, and archived entries: " + id);
             if (inSearchDefault) {
-                require(!ToolCatalog.isAlias(id), "alias must not appear in default search: " + id);
                 require(!isArchived, "archived tool must not appear in default search: " + id);
-                require(searchCanonicalFalse.add(canonical), "duplicate canonical entry in default search: " + id + " -> " + canonical);
+                require(searchIdsFalse.add(id), "duplicate id in default search: " + id);
             }
-            if (inSearchLabs) {
-                require(!ToolCatalog.isAlias(id), "alias must not appear in labs search: " + id);
-                require(searchCanonicalTrue.add(canonical), "duplicate canonical entry in labs search: " + id + " -> " + canonical);
-            }
+            require(searchIdsTrue.add(id), "duplicate id in labs search: " + id);
 
             ToolRegistry.Entry entry = new ToolRegistry.Entry(obj);
             entries.add(entry);
@@ -173,20 +168,21 @@ public final class ToolCatalogTest {
             require(!ToolCatalog.visibleInSearch(archivedId, false), "archived id must be hidden in default search: " + archivedId);
             require(ToolCatalog.visibleInSearch(archivedId, true), "archived id must appear in Labs-enabled search: " + archivedId);
         }
-        require(found.size() == 121, "catalog did not load expected 121 tools, got " + found.size());
-        require(aliases == 55, "expected 3 legacy aliases + 52 consolidated tools = 55 aliases, got " + aliases);
+        require(found.size() == 123, "catalog did not load expected 123 tools, got " + found.size());
+        require(aliases == 56, "expected 3 legacy aliases + 53 consolidated tools = 56 aliases, got " + aliases);
         require(archived == 16, "expected 16 Tier B archived tools in Labs, got " + archived);
-        require(hidden == aliases + archived && hidden == 71,
-                "expected 55 aliases + 16 archived = 71 hidden in main grid, got " + hidden);
-        require(found.size() - hidden == 50, "expected 50 visible tools in main grid, got " + (found.size() - hidden));
-        require(searchCanonicalFalse.size() == 50 && searchCanonicalTrue.size() == 66,
-                "expected 50 default searchable and 66 Labs-enabled searchable tools, got "
-                        + searchCanonicalFalse.size() + " / " + searchCanonicalTrue.size());
+        require(hidden == aliases + archived && hidden == 72,
+                "expected 56 aliases + 16 archived = 72 hidden in main grid, got " + hidden);
+        require(found.size() - hidden == 51, "expected 51 visible tools in main grid, got " + (found.size() - hidden));
+        require(searchIdsFalse.size() == 107 && searchIdsTrue.size() == 123,
+                "expected 107 default searchable (51 canonical + 56 sub-tools) and 123 Labs-enabled searchable tools, got "
+                        + searchIdsFalse.size() + " / " + searchIdsTrue.size());
         require(ToolCatalog.canonicalId("072").equals("067"), "ruler tool 072 belongs to sensor workbench 067");
         require(ToolCatalog.visibleInSearch("010", false) && ToolCatalog.visibleInSearch("010", true),
                 "restored visible tool 010 must be searchable");
-        require(!ToolCatalog.visibleInSearch("048", true) && !ToolCatalog.visibleInSearch("072", true),
-                "merged aliases must remain hidden in search");
+        require(ToolCatalog.visibleInSearch("048", false) && ToolCatalog.visibleInSearch("072", false)
+                && ToolCatalog.visibleInSearch("065", false) && ToolCatalog.visibleInSearch("034", false),
+                "merged sub-tools must be directly searchable");
         require(ToolCatalog.visible("D03") && !ToolCatalog.isAlias("D03") && ToolCatalog.canonicalId("D03").equals("D03"),
                 "D03 must be standalone and visible in 安全与隐私");
         require(ToolCatalog.visibleInSearch("D03", false) && ToolCatalog.visibleInSearch("D03", true),
@@ -196,10 +192,33 @@ public final class ToolCatalogTest {
             require(!"D03".equals(tab.id), "D02 workbench must not include D03 tab");
         }
         require(ToolCatalog.tabsFor("D02").size() == 4, "D02 workbench must retain its 4 tabs (D02, 036, 039, 043)");
-        require(ToolCatalog.visible("A04") && ToolCatalog.visible("D03") && ToolCatalog.visible("D06") && ToolCatalog.visible("N02"),
-                "all 4 安全与隐私 tools (A04, D03, D06, N02) must be visible");
+        require(ToolCatalog.visible("A04") && ToolCatalog.visible("D03") && ToolCatalog.visible("D06")
+                        && ToolCatalog.visible("D07") && ToolCatalog.visible("N02"),
+                "all 5 安全与隐私 tools (A04, D03, D06, D07, N02) must be visible");
         require(found.contains("D06") && ToolCatalog.category("D06", "").equals("安全与隐私"), "offline password vault entry");
         require(ToolCatalog.keywords("D06").contains("vault") && ToolCatalog.keywords("D06").contains("pkv1"), "offline password vault searchable");
+        require(found.contains("D07") && ToolCatalog.category("D07", "").equals("安全与隐私"), "TOTP authenticator entry");
+        require(ToolCatalog.visibleInSearch("D07", false) && ToolCatalog.visibleInSearch("D07", true), "TOTP authenticator must be searchable");
+        require(ToolCatalog.keywords("D07").contains("totp") && ToolCatalog.keywords("D07").contains("authenticator")
+                && ToolCatalog.keywords("D07").contains("动态口令"), "TOTP authenticator keywords");
+        boolean totpMatchedInSearch = false;
+        for (ToolRegistry.Entry entry : entries) {
+            if ("D07".equals(entry.id)) {
+                require("totp.TotpActivity".equals(entry.module), "D07 must route to totp.TotpActivity");
+                require(entry.activityClass() == cn.xianhua.pocketkit.totp.TotpActivity.class,
+                        "D07 activityClass must resolve to TotpActivity");
+                require(entry.searchText.contains("totp") && entry.searchText.contains("authenticator"),
+                        "D07 searchText must match totp and authenticator queries");
+                totpMatchedInSearch = true;
+            } else if ("V04".equals(entry.id)) {
+                require("AvWorkbenchActivity".equals(entry.module), "V04 must route to AvWorkbenchActivity");
+                require(entry.activityClass() == AvWorkbenchActivity.class,
+                        "V04 activityClass must resolve to AvWorkbenchActivity");
+            }
+        }
+        require(totpMatchedInSearch, "D07 TOTP entry must exist in selected-tools.json");
+        require(ToolCatalog.canonicalId("V04").equals("V01") && ToolCatalog.tabKeyFor("V04").equals("V04"),
+                "V04 AvWorkbenchActivity must alias to V01 workbench");
         require(found.contains("D05") && ToolCatalog.category("D05", "").equals("开发与文本"), "AI chat and API tester entry");
         require(ToolCatalog.keywords("D05").contains("openai") && ToolCatalog.keywords("D05").contains("sse"), "AI chat and API tester searchable");
         String[][] legacyWorkbenchNames = {

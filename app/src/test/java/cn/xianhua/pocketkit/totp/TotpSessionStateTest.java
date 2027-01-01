@@ -250,14 +250,20 @@ public class TotpSessionStateTest {
         assertTrue("TotpActivity must declare android:windowSoftInputMode=\"adjustResize\"",
                 activityTag.contains("android:windowSoftInputMode=\"adjustResize\""));
 
+        String catalog = TestPaths.readRepoFile("app/src/main/assets/selected-tools.json");
+        assertTrue("selected-tools.json must wire totp.TotpActivity",
+                catalog.contains("\"module\": \"totp.TotpActivity\""));
+        assertTrue("ToolCatalog must include D07 under 安全与隐私",
+                "安全与隐私".equals(cn.xianhua.pocketkit.ToolCatalog.category("D07", "")));
+
         String mainActivity = TestPaths.readRepoFile(
                 "app/src/main/java/cn/xianhua/pocketkit/MainActivity.java");
         int secIdx = mainActivity.indexOf("private void renderSecurityTab(");
         int nextIdx = mainActivity.indexOf("private String previewNames(", secIdx);
         assertTrue(secIdx > 0 && nextIdx > secIdx);
         String renderSecurityBody = mainActivity.substring(secIdx, nextIdx);
-        assertTrue("renderSecurityTab must launch TotpActivity via explicit Intent",
-                renderSecurityBody.contains("startActivity(new Intent(this, TotpActivity.class))"));
+        assertTrue("renderSecurityTab must delegate security tool rendering through LauncherRouting.tabPlan",
+                renderSecurityBody.contains("LauncherRouting.tabPlan("));
         assertFalse("renderSecurityTab must not show placeholder Toast",
                 renderSecurityBody.contains("Toast.makeText("));
     }

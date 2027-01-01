@@ -44,12 +44,12 @@ public final class ToolCatalog {
     private static final Map<String, String> AGGREGATED_KEYWORDS = new LinkedHashMap<>();
 
     static {
-        group("影音工作台", "048 080 A08 V01 V02 V03");
+        group("影音工作台", "048 080 A08 V01 V02 V03 V04");
         group("图片处理", "002 003 004 005 007 008 010 011 012 013 014 015 018 019 022 023 024 025 026 027 029 030 032 033 I01 I02 I03 I04");
         group("文档与 PDF", "020 031 034 A01 A02 A03 R01");
         group("网络与代理", "081 083 084 086 088 089 N01 N03 N04 N05 N06 P01");
         group("文件与存储", "074 075 076 078 079 M01 M02 M03 M04 M05 M06 F01 F02 F03");
-        group("安全与隐私", "A04 D03 D06 N02");
+        group("安全与隐私", "A04 D03 D06 D07 N02");
         group("开发与文本", "035 036 038 039 040 042 043 044 046 094 096 104 D02 D05");
         group("设备与系统", "067 068 069 070 072 073 077 L01 L02 D01 D04 U01 071 C01 C02");
         group("日常效率", "037 050 051 052 053 059 060 063 066 B02 057 062 064 065 087 054 056 061 105 113 B05");
@@ -59,12 +59,14 @@ public final class ToolCatalog {
         alias("V02", "V01", "V01", "音频变声转换");
         alias("015", "I03", "I03", "图片水印");
 
-        // 1. 影音工作台 (V01): 合并 V03, 080, A08 (+ 既有 048, V02)
+        // 1. 影音工作台 (V01): 合并 V04, V03, 080, A08 (+ 既有 048, V02)
         workbench("V01", Arrays.asList(
                 tab("V01", "声音工作台", "AiVoiceToolsActivity"),
+                tab("V04", "影音时间轴", "AvWorkbenchActivity"),
                 tab("V03", "悬浮录音", "VoiceOverlayActivity"),
                 tab("A08", "视频压缩裁剪", "MediaToolsActivity"),
                 tab("080", "视频提取音频", "MediaToolsActivity")));
+        alias("V04", "V01", "V04", "影音时间轴工作台");
         alias("V03", "V01", "V03", "悬浮录音变声");
         alias("080", "V01", "080", "视频提取音频");
         alias("A08", "V01", "A08", "视频压缩与裁剪");
@@ -300,8 +302,7 @@ public final class ToolCatalog {
     }
 
     public static boolean visibleInSearch(String id, boolean includeLabs) {
-        if (id == null || !canonicalId(id).equals(id)) return false;
-        return includeLabs || !archived(id);
+        return id != null && !id.isEmpty() && (includeLabs || !archived(id));
     }
 
     /** 返回工具所属合并工作台的全部子标签；若该工具未参与多标签合并则返回空列表。 */
@@ -366,6 +367,8 @@ public final class ToolCatalog {
             case "D04": return "屏幕与硬件测试";
             case "D05": return "AI 对话与 API 测试";
             case "D06": return "离线密码保险库";
+            case "D07": return "TOTP 动态口令验证器";
+            case "V04": return "影音时间轴工作台";
             case "C01": return "自动化连点";
             default: return fallback;
         }
@@ -386,6 +389,7 @@ public final class ToolCatalog {
             case "D03": return "密码 密钥 生成器 password SecureRandom 熵 UUID v4 v7 hex token 链接净化 去追踪 utm spm vd_source 分享链接 隐私";
             case "D05": return "ai chat llm openai api 聊天 对话 大模型 流式 sse 连通性 测试 延迟 temperature top_p max_tokens system prompt markdown ollama deepseek";
             case "D06": return "密码 保险库 密码库 密码管理 账号 凭据 安全笔记 加密 备份 同步 零知识 生物识别 指纹 password vault credential manager secret note pkv1 argon2 aes webdav github biometric";
+            case "D07": return "totp otp 2fa mfa authenticator 动态口令 验证器 令牌 两步验证 双重验证 身份验证器 二次验证 otpauth base32 扫码 pkv1";
             case "M01": return "MT 管理器 双窗 双窗口 文件管理 压缩包 免解压 APK AXML 代码编辑 语法高亮 Hex 十六进制 Diff 对比 权限 chmod SFTP SMB WebDAV Termux";
             case "M02": return "MT 压缩包 ZIP 7z RAR TAR APK 虚拟浏览 免解压 提取 增删改 加密密码";
             case "M03": return "APK 提取 导出 签名 证书 V1 V2 V3 AXML AndroidManifest 应用备份";
@@ -395,6 +399,7 @@ public final class ToolCatalog {
             // 原有专项工具
             case "V01": return "文字转语音 朗读 TTS 录音变声 音频变声转换 048 V02 声音工作台";
             case "V03": return "悬浮球 录音 变声 语音 悬浮窗 后台录音 小球 overlay voice changer";
+            case "V04": return "影音时间轴 音视频工作台 时间轴 波形 裁剪 静音 替换音轨 批量导出 timeline av workbench";
             case "R01": return "阅读 Markdown MD TXT HTML EPUB PDF DOCX XLSX PPTX 文档 电子书 代码 预览";
             case "I01": return "截图 贴屏 悬浮图 参考图 钉图 对照";
             case "I02": return "图片修字 修图 去字 消字 补字 复制 取样 修补";

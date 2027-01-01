@@ -32,15 +32,9 @@ public final class LabsSheet {
     private final List<ToolRegistry.Entry> allTools;
     private final int ink, muted, surface, accent;
     private final Listener listener;
-    private final Runnable openToolPacks;
 
     public LabsSheet(Activity activity, SharedPreferences prefs, List<ToolRegistry.Entry> allTools,
                      int ink, int muted, int surface, int accent, Listener listener) {
-        this(activity, prefs, allTools, ink, muted, surface, accent, listener, null);
-    }
-
-    public LabsSheet(Activity activity, SharedPreferences prefs, List<ToolRegistry.Entry> allTools,
-                     int ink, int muted, int surface, int accent, Listener listener, Runnable openToolPacks) {
         this.activity = activity;
         this.prefs = prefs;
         this.allTools = allTools;
@@ -49,7 +43,6 @@ public final class LabsSheet {
         this.surface = surface;
         this.accent = accent;
         this.listener = listener;
-        this.openToolPacks = openToolPacks;
     }
 
     public void show() {
@@ -99,22 +92,6 @@ public final class LabsSheet {
         body.addView(toggleRow, gapTop(12));
 
         final AlertDialog[] dialogRef = new AlertDialog[1];
-        if (openToolPacks != null) {
-            LinearLayout packRow = new LinearLayout(activity);
-            packRow.setOrientation(LinearLayout.VERTICAL);
-            packRow.setPadding(dp(14), dp(12), dp(14), dp(12));
-            packRow.setFocusable(true);
-            packRow.setBackground(ToolUi.ripple(activity, surface, dp(12), Color.TRANSPARENT, 0));
-            packRow.addView(caption("扩展工具包管理", accent, 15, true));
-            TextView packSub = caption("安装、更新或卸载可选扩展包，并查看磁盘占用", muted, 12, false);
-            packSub.setPadding(0, dp(3), 0, 0);
-            packRow.addView(packSub);
-            packRow.setOnClickListener(v -> {
-                if (dialogRef[0] != null) dialogRef[0].dismiss();
-                openToolPacks.run();
-            });
-            body.addView(packRow, gapTop(12));
-        }
 
         body.addView(caption("已归档离线工具（" + archived.size() + "）", ink, 14, true), gapTop(16));
         if (archived.isEmpty()) {
