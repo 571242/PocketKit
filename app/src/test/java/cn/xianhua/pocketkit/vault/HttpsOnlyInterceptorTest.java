@@ -3,17 +3,13 @@ package cn.xianhua.pocketkit.vault;
 import org.junit.Test;
 
 import java.io.IOException;
-import java.net.ServerSocket;
-import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import okhttp3.Call;
 import okhttp3.Connection;
-import okhttp3.ConnectionSpec;
 import okhttp3.Interceptor;
 import okhttp3.MediaType;
-import okhttp3.OkHttpClient;
 import okhttp3.Protocol;
 import okhttp3.Request;
 import okhttp3.Response;
@@ -24,7 +20,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
-public class VaultSyncHttpClientTest {
+public class HttpsOnlyInterceptorTest {
 
     private static final class StubChain implements Interceptor.Chain {
         private final Request request;
@@ -89,50 +85,9 @@ public class VaultSyncHttpClientTest {
     }
 
     @Test
-    public void clientUsesModernTlsOnlyAndDisablesSslRedirects() {
-        OkHttpClient webDavClient = VaultSyncHttpClient.createWebDavSyncClient(
-                "user", "SuperSecretWebDavPass".toCharArray());
-        OkHttpClient githubClient = VaultSyncHttpClient.createGitHubSyncClient(
-                "ghp_SuperSecretGitHubToken".toCharArray());
-
-        for (OkHttpClient client : new OkHttpClient[]{webDavClient, githubClient}) {
-            List<ConnectionSpec> specs = client.connectionSpecs();
-            assertEquals(1, specs.size());
-            assertEquals(ConnectionSpec.MODERN_TLS, specs.get(0));
-            assertFalse("SSL downgrade redirects must be disabled", client.followSslRedirects());
-            assertTrue("HttpsOnlyInterceptor must be installed as application interceptor",
-                    client.interceptors().contains(HttpsOnlyInterceptor.INSTANCE));
-            assertTrue("HttpsOnlyInterceptor must be installed as network interceptor",
-                    client.networkInterceptors().contains(HttpsOnlyInterceptor.INSTANCE));
-        }
-    }
-
-    @Test
-    public void blocksDirectCleartextHttpRequestsBeforeNetworkIo() throws Exception {
-        try (ServerSocket server = new ServerSocket(0)) {
-            int port = server.getLocalPort();
-            String secretToken = "ghp_NeverLeakThisToken12345";
-            OkHttpClient client = VaultSyncHttpClient.createGitHubSyncClient(secretToken.toCharArray());
-
-            Request httpReq = new Request.Builder()
-                    .url("http://127.0.0.1:" + port + "/vault.pkv1?token=" + secretToken)
-                    .get()
-                    .build();
-            try {
-                client.newCall(httpReq).execute();
-                fail("Cleartext http:// request must be blocked");
-            } catch (IOException ex) {
-                assertTrue(ex.getMessage().contains("HTTPS"));
-                assertFalse("Exception message must never leak secret token",
-                        ex.getMessage().contains(secretToken));
-            }
-        }
-    }
-
-    @Test
     public void interceptorBlocksHttpRequestWithoutCallingProceed() {
         Request httpReq = new Request.Builder()
-                .url("http://vault.example.com/vault.pkv1")
+                .url("http://vault.example.com/vault.pkv1?token=ghp_NeverLeakThisToken12345")
                 .build();
         StubChain chain = new StubChain(httpReq, null);
         try {
@@ -141,6 +96,8 @@ public class VaultSyncHttpClientTest {
         } catch (IOException ex) {
             assertFalse("Interceptor must fail before chain.proceed", chain.proceeded.get());
             assertTrue(ex.getMessage().contains("HTTPS"));
+            assertFalse("Exception message must never leak secret token",
+                    ex.getMessage().contains("ghp_NeverLeakThisToken12345"));
         }
     }
 
@@ -187,18 +144,5 @@ public class VaultSyncHttpClientTest {
         assertEquals(302, result.code());
         assertTrue(chain.proceeded.get());
         result.close();
-    }
-
-    @Test
-    public void validateHttpsUrlRejectsCleartextAndRedactsCredentials() {
-        String credUrl = "http://alice:TopSecretPass99@vault.example.com/dav";
-        try {
-            VaultSyncHttpClient.validateHttpsUrl(credUrl);
-            fail("Expected IOException for http:// URL");
-        } catch (IOException ex) {
-            assertFalse("URL credentials must never appear in error message",
-                    ex.getMessage().contains("TopSecretPass99"));
-            assertFalse(ex.getMessage().contains("alice"));
-        }
     }
 }

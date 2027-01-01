@@ -146,8 +146,6 @@
             <intent-filter><action android:name="cn.xianhua.pocketkit.timer.FIRE" /></intent-filter>
         </receiver>
         <activity android:name=".LocalToolsActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
-        <activity android:name=".VaultActivity" android:label="拾用·密码保险库" android:exported="false"
-            android:excludeFromRecents="true" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".MediaToolsActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".VoiceToolsActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".AiVoiceToolsActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
@@ -160,8 +158,13 @@
             android:configChanges="orientation|screenSize|keyboardHidden|uiMode" />
         <activity android:name=".ScreenTestActivity" android:label="拾用·屏幕与输入测试" android:exported="false"
             android:configChanges="orientation|screenSize|keyboardHidden|uiMode" />
+        <activity android:name=".VaultActivity" android:label="拾用·离线密码保险库" android:exported="false"
+            android:excludeFromRecents="true" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".AutomationToolsActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".proxy.ProxyActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".totp.TotpActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".TotpQrScannerActivity" android:label="拾用·离线扫码添加动态口令" android:exported="false"
+            android:excludeFromRecents="true" android:windowSoftInputMode="adjustResize" />
         <service android:name=".proxy.PocketVpnService"
             android:icon="@mipmap/ic_pocketkit"
             android:permission="android.permission.BIND_VPN_SERVICE"

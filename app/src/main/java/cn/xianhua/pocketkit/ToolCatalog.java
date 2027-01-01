@@ -46,7 +46,7 @@ public final class ToolCatalog {
         group("文档与 PDF", "020 031 034 A01 A02 A03 R01");
         group("网络与代理", "081 083 084 086 088 089 N01 N03 N04 N05 N06 P01");
         group("文件与存储", "074 075 076 078 079 M01 M02 M03 M04 M05 M06 F01 F02 F03");
-        group("安全与隐私", "A04 D03 N02");
+        group("安全与隐私", "A04 D03 D06 N02");
         group("开发与文本", "035 036 038 039 040 042 043 044 046 094 096 104 D02 D05");
         group("设备与系统", "067 068 069 070 072 073 077 L01 L02 D01 D04 U01 071 C01 C02");
         group("日常效率", "037 050 051 052 053 059 060 063 066 B02 057 062 064 065 087 054 056 061 095 097 105 106 111 113 B05");
@@ -360,6 +360,7 @@ public final class ToolCatalog {
             case "D03": return "密钥生成与链接净化";
             case "D04": return "屏幕与硬件测试";
             case "D05": return "AI 对话与 API 测试";
+            case "D06": return "离线密码保险库";
             case "C01": return "自动化连点";
             default: return fallback;
         }
@@ -379,6 +380,7 @@ public final class ToolCatalog {
             case "D02": return "开发者 编码 时间戳 timestamp unix 时区 JWT 验签 JSON 格式化 美化 压缩 URL 解码 正则 regex 哈希 hash md5 sha256 sha512 crc32 hmac";
             case "D03": return "密码 密钥 生成器 password SecureRandom 熵 UUID v4 v7 hex token 链接净化 去追踪 utm spm vd_source 分享链接 隐私";
             case "D05": return "ai chat llm openai api 聊天 对话 大模型 流式 sse 连通性 测试 延迟 temperature top_p max_tokens system prompt markdown ollama deepseek";
+            case "D06": return "密码 保险库 密码库 密码管理 账号 凭据 安全笔记 加密 备份 同步 零知识 生物识别 指纹 password vault credential manager secret note pkv1 argon2 aes webdav github biometric";
             case "M01": return "MT 管理器 双窗 双窗口 文件管理 压缩包 免解压 APK AXML 代码编辑 语法高亮 Hex 十六进制 Diff 对比 权限 chmod SFTP SMB WebDAV Termux";
             case "M02": return "MT 压缩包 ZIP 7z RAR TAR APK 虚拟浏览 免解压 提取 增删改 加密密码";
             case "M03": return "APK 提取 导出 签名 证书 V1 V2 V3 AXML AndroidManifest 应用备份";
@@ -496,7 +498,7 @@ public final class ToolCatalog {
             case "A04": return "打码 马赛克 脱敏 人脸 手机号 隐私";
             case "A08": return "视频 压缩 裁剪 剪辑 mp4";
             case "B02": return "比价 单价 性价比 购物";
-            case "B05": return "记账 账本 报销 收据 周期账单";
+            case "B05": return "记账 账本 报销 收据 周期账单 AA 分账 均摊 聚餐 结算 多人垫付 预算 账户 统计 图表 split bill";
             default: return "";
         }
     }

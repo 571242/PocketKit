@@ -171,7 +171,7 @@ public final class VaultStore {
     /**
      * Result of an authenticated vault unlock or creation carrying the decrypted document
      * and the derived 32-byte master key. Callers must wipe {@link #masterKey} when done
-     * or transfer ownership to {@link VaultSessionGuard}.
+     * or transfer ownership to {@link VaultSessionManager}.
      */
     public static final class UnlockedVault {
         public final VaultDocument document;
@@ -591,6 +591,18 @@ public final class VaultStore {
     public Pkv1Header inspectLocalHeader() throws VaultException {
         synchronized (pathLock) {
             return Pkv1Envelope.inspectHeader(readLocalEnvelope());
+        }
+    }
+
+    /**
+     * Reads the raw encrypted {@code PKV1} envelope bytes from local storage after validating
+     * the {@code PKV1} header magic and bounds, without decrypting or requiring the master password.
+     */
+    public byte[] readEncryptedEnvelopeBytes() throws VaultException {
+        synchronized (pathLock) {
+            byte[] raw = readLocalEnvelope();
+            Pkv1Envelope.inspectHeader(raw);
+            return raw;
         }
     }
 

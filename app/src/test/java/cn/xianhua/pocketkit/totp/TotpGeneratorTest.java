@@ -126,6 +126,11 @@ public class TotpGeneratorTest {
                 "otpauth://totp/C%2B%2B+Lab:dev+ops@example.com?secret=GEZDGNBVGY3TQOJQ");
         assertEquals("C+++Lab", plusIssuer.getIssuer());
         assertEquals("dev+ops@example.com", plusIssuer.getAccountName());
+
+        TotpGenerator.ParsedUri fromQuery = TotpGenerator.parseOtpAuthUri(
+                "otpauth://totp/Acme%20Inc:alice+ops%2B1%40example.com?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Acme%2BInc");
+        assertEquals("Acme+Inc", fromQuery.getIssuer());
+        assertEquals("alice+ops+1@example.com", fromQuery.getAccountName());
     }
 
     @Test

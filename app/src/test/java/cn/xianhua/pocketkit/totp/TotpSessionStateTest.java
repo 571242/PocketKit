@@ -237,6 +237,32 @@ public class TotpSessionStateTest {
     }
 
     @Test
+    public void totpActivityIsDeclaredInManifestAndWiredInMainActivity() throws Exception {
+        String manifest = TestPaths.readRepoFile("app/src/main/AndroidManifest.xml");
+        assertTrue("AndroidManifest.xml must declare .totp.TotpActivity",
+                manifest.contains("android:name=\".totp.TotpActivity\""));
+        int totpIdx = manifest.indexOf("android:name=\".totp.TotpActivity\"");
+        int tagEnd = manifest.indexOf('>', totpIdx);
+        assertTrue(totpIdx > 0 && tagEnd > totpIdx);
+        String activityTag = manifest.substring(totpIdx, tagEnd);
+        assertTrue("TotpActivity must declare android:exported=\"false\"",
+                activityTag.contains("android:exported=\"false\""));
+        assertTrue("TotpActivity must declare android:windowSoftInputMode=\"adjustResize\"",
+                activityTag.contains("android:windowSoftInputMode=\"adjustResize\""));
+
+        String mainActivity = TestPaths.readRepoFile(
+                "app/src/main/java/cn/xianhua/pocketkit/MainActivity.java");
+        int secIdx = mainActivity.indexOf("private void renderSecurityTab(");
+        int nextIdx = mainActivity.indexOf("private String previewNames(", secIdx);
+        assertTrue(secIdx > 0 && nextIdx > secIdx);
+        String renderSecurityBody = mainActivity.substring(secIdx, nextIdx);
+        assertTrue("renderSecurityTab must launch TotpActivity via explicit Intent",
+                renderSecurityBody.contains("startActivity(new Intent(this, TotpActivity.class))"));
+        assertFalse("renderSecurityTab must not show placeholder Toast",
+                renderSecurityBody.contains("Toast.makeText("));
+    }
+
+    @Test
     public void unlockFromDocumentProjectsAuthenticatorItemsAndZeroesSecretBuffersOnLock() throws Exception {
         VaultEntry standalone = VaultEntry.newTotp(
                         "GitHub",

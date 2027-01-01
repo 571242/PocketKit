@@ -39,6 +39,8 @@ public final class FtpClient implements RemoteClient {
     private final RemoteSession session;
     private final String serverHost;
     private final SSLSocketFactory sslSocketFactory;
+    private final int timeoutMs;
+    private final int drainTimeoutMs;
     private Socket control;
     private BufferedReader reader;
     private OutputStream writer;
@@ -46,16 +48,23 @@ public final class FtpClient implements RemoteClient {
     private volatile boolean poisoned;
 
     public FtpClient(RemoteSession session, String password) throws IOException {
-        this(session, password, null);
+        this(session, password, null, TIMEOUT_MS, DRAIN_TIMEOUT_MS);
     }
 
     public FtpClient(RemoteSession session, String password, SSLSocketFactory sslSocketFactory)
             throws IOException {
+        this(session, password, sslSocketFactory, TIMEOUT_MS, DRAIN_TIMEOUT_MS);
+    }
+
+    FtpClient(RemoteSession session, String password, SSLSocketFactory sslSocketFactory,
+            int timeoutMs, int drainTimeoutMs) throws IOException {
         this.session = session;
         this.serverHost = session == null || session.host == null ? "" : session.host.trim();
         this.sslSocketFactory = sslSocketFactory != null
                 ? sslSocketFactory
                 : (SSLSocketFactory) SSLSocketFactory.getDefault();
+        this.timeoutMs = timeoutMs > 0 ? timeoutMs : TIMEOUT_MS;
+        this.drainTimeoutMs = drainTimeoutMs > 0 ? drainTimeoutMs : DRAIN_TIMEOUT_MS;
         connect(password == null ? "" : password);
     }
 
@@ -64,8 +73,8 @@ public final class FtpClient implements RemoteClient {
         int port = session.port > 0 ? session.port : 21;
         try {
             control = new Socket();
-            control.connect(new InetSocketAddress(serverHost, port), TIMEOUT_MS);
-            control.setSoTimeout(TIMEOUT_MS);
+            control.connect(new InetSocketAddress(serverHost, port), timeoutMs);
+            control.setSoTimeout(timeoutMs);
             reader = new BufferedReader(new InputStreamReader(control.getInputStream(),
                     StandardCharsets.UTF_8));
             writer = control.getOutputStream();
@@ -109,7 +118,7 @@ public final class FtpClient implements RemoteClient {
             tls.setSSLParameters(parameters);
             tls.startHandshake();
             control = tls;
-            control.setSoTimeout(TIMEOUT_MS);
+            control.setSoTimeout(timeoutMs);
             reader = new BufferedReader(new InputStreamReader(control.getInputStream(),
                     StandardCharsets.UTF_8));
             writer = control.getOutputStream();
@@ -275,6 +284,19 @@ public final class FtpClient implements RemoteClient {
             final Socket transferSocket = data;
             return new FilterInputStream(raw) {
                 private final AtomicBoolean streamClosed = new AtomicBoolean();
+                private volatile boolean eof;
+
+                @Override public int read() throws IOException {
+                    int b = super.read();
+                    if (b == -1) eof = true;
+                    return b;
+                }
+
+                @Override public int read(byte[] b, int off, int len) throws IOException {
+                    int n = super.read(b, off, len);
+                    if (n == -1) eof = true;
+                    return n;
+                }
 
                 @Override public void close() throws IOException {
                     if (!streamClosed.compareAndSet(false, true)) return;
@@ -287,7 +309,11 @@ public final class FtpClient implements RemoteClient {
                         closeQuietly(transferSocket);
                     }
                     try {
-                        drainTransferComplete("下载没有正常结束", primary);
+                        if (eof) {
+                            drainTransferComplete("下载没有正常结束", primary);
+                        } else {
+                            drainEarlyDownloadClose("下载没有正常结束", primary);
+                        }
                     } catch (IOException e) {
                         if (primary != null) {
                             primary.addSuppressed(e);
@@ -357,6 +383,10 @@ public final class FtpClient implements RemoteClient {
         if (reply.code >= 400) throw new IOException("FTP 重命名失败：" + reply.text);
     }
 
+    boolean isPoisoned() {
+        return poisoned;
+    }
+
     @Override public boolean alive() {
         if (closed || poisoned || control == null || control.isClosed()) return false;
         try {
@@ -367,10 +397,11 @@ public final class FtpClient implements RemoteClient {
     }
 
     @Override public void close() {
-        closed = true;
-        if (control != null) {
+        boolean wasClosed = closed;
+        Socket ctrl = control;
+        if (ctrl != null) {
             try {
-                if (!poisoned && !control.isClosed()) {
+                if (!wasClosed && !poisoned && !ctrl.isClosed()) {
                     try {
                         command("QUIT");
                     } catch (IOException ignored) {
@@ -378,11 +409,14 @@ public final class FtpClient implements RemoteClient {
                     }
                 }
             } finally {
-                closeQuietly(control);
+                closed = true;
+                closeQuietly(ctrl);
                 control = null;
                 reader = null;
                 writer = null;
             }
+        } else {
+            closed = true;
         }
     }
 
@@ -458,8 +492,8 @@ public final class FtpClient implements RemoteClient {
         validatePort(port);
         Socket plain = new Socket();
         try {
-            plain.connect(new InetSocketAddress(control.getInetAddress(), port), TIMEOUT_MS);
-            plain.setSoTimeout(TIMEOUT_MS);
+            plain.connect(new InetSocketAddress(control.getInetAddress(), port), timeoutMs);
+            plain.setSoTimeout(timeoutMs);
             return plain;
         } catch (IOException e) {
             closeQuietly(plain);
@@ -481,7 +515,7 @@ public final class FtpClient implements RemoteClient {
             javax.net.ssl.SSLParameters parameters = tls.getSSLParameters();
             parameters.setEndpointIdentificationAlgorithm("HTTPS");
             tls.setSSLParameters(parameters);
-            tls.setSoTimeout(TIMEOUT_MS);
+            tls.setSoTimeout(timeoutMs);
             tls.startHandshake();
             return tls;
         } catch (IOException e) {
@@ -499,7 +533,7 @@ public final class FtpClient implements RemoteClient {
         if (line == null || line.indexOf('\r') >= 0 || line.indexOf('\n') >= 0) {
             throw new IOException("FTP 命令包含非法换行符");
         }
-        if (poisoned || writer == null) throw new IOException("FTP 连接已关闭");
+        if (closed || poisoned || writer == null) throw new IOException("FTP 连接已关闭");
         try {
             writer.write((line + "\r\n").getBytes(StandardCharsets.UTF_8));
             writer.flush();
@@ -511,28 +545,39 @@ public final class FtpClient implements RemoteClient {
     }
 
     private Reply readReply() throws IOException {
-        if (reader == null) throw new IOException("FTP 连接已关闭");
-        String line = reader.readLine();
-        if (line == null) throw new IOException("FTP 服务器关闭了连接");
-        if (line.length() < 3) throw new IOException("FTP 应答格式异常：" + line);
-        int code;
+        if (closed || poisoned || reader == null) throw new IOException("FTP 连接已关闭");
         try {
-            code = Integer.parseInt(line.substring(0, 3));
-        } catch (NumberFormatException e) {
-            throw new IOException("FTP 应答格式异常：" + line);
-        }
-        StringBuilder text = new StringBuilder(line);
-        // Multi-line replies: "123-..." continues until "123 ".
-        if (line.length() > 3 && line.charAt(3) == '-') {
-            String terminator = line.substring(0, 3) + " ";
-            while (true) {
-                String next = reader.readLine();
-                if (next == null) break;
-                text.append('\n').append(next);
-                if (next.startsWith(terminator)) break;
+            String line = reader.readLine();
+            if (line == null) {
+                throw new IOException("FTP 服务器关闭了连接");
             }
+            if (line.length() < 3) {
+                throw new IOException("FTP 应答格式异常：" + line);
+            }
+            int code;
+            try {
+                code = Integer.parseInt(line.substring(0, 3));
+            } catch (NumberFormatException e) {
+                throw new IOException("FTP 应答格式异常：" + line, e);
+            }
+            StringBuilder text = new StringBuilder(line);
+            // Multi-line replies: "123-..." continues until "123 ".
+            if (line.length() > 3 && line.charAt(3) == '-') {
+                String terminator = line.substring(0, 3) + " ";
+                while (true) {
+                    String next = reader.readLine();
+                    if (next == null) {
+                        throw new IOException("FTP 服务器关闭了连接：多行应答未结束");
+                    }
+                    text.append('\n').append(next);
+                    if (next.startsWith(terminator)) break;
+                }
+            }
+            return new Reply(code, text.toString());
+        } catch (IOException e) {
+            poisonControl();
+            throw e;
         }
-        return new Reply(code, text.toString());
     }
 
     private void expect(String code, String what) throws IOException {
@@ -543,13 +588,7 @@ public final class FtpClient implements RemoteClient {
     }
 
     private void expectTransferComplete(String what) throws IOException {
-        Reply reply;
-        try {
-            reply = readReply();
-        } catch (IOException e) {
-            poisonControl();
-            throw e;
-        }
+        Reply reply = readReply();
         if (reply.code != 226 && reply.code != 250) {
             throw new IOException("FTP " + what + "：" + reply.text);
         }
@@ -568,12 +607,12 @@ public final class FtpClient implements RemoteClient {
             return;
         }
         Socket ctrl = control;
-        int previousTimeout = TIMEOUT_MS;
+        int previousTimeout = timeoutMs;
         boolean timeoutAdjusted = false;
         try {
             if (ctrl != null && !ctrl.isClosed()) {
                 previousTimeout = ctrl.getSoTimeout();
-                ctrl.setSoTimeout(DRAIN_TIMEOUT_MS);
+                ctrl.setSoTimeout(drainTimeoutMs);
                 timeoutAdjusted = true;
             }
             readReply();
@@ -589,6 +628,50 @@ public final class FtpClient implements RemoteClient {
                 } catch (IOException ignored) {
                     // Best effort.
                 }
+            }
+        }
+    }
+
+    /**
+     * Bounded completion drain for download streams closed before EOF.
+     *
+     * <p>Accepts RFC 959 {@code 426} alongside {@code 226}/{@code 250} so cancelled transfers keep
+     * the control socket synchronized. If draining times out or fails, the control socket is
+     * poisoned so the next operation reconnects cleanly without throwing a spurious close error.
+     */
+    private void drainEarlyDownloadClose(String what, Throwable primary) throws IOException {
+        Socket ctrl = control;
+        int previousTimeout = timeoutMs;
+        boolean timeoutAdjusted = false;
+        Reply reply;
+        try {
+            if (ctrl != null && !ctrl.isClosed()) {
+                previousTimeout = ctrl.getSoTimeout();
+                ctrl.setSoTimeout(drainTimeoutMs);
+                timeoutAdjusted = true;
+            }
+            reply = readReply();
+        } catch (IOException drainError) {
+            poisonControl();
+            if (primary != null && drainError != primary) {
+                primary.addSuppressed(drainError);
+            }
+            return;
+        } finally {
+            if (timeoutAdjusted && ctrl != null && !ctrl.isClosed() && !poisoned) {
+                try {
+                    ctrl.setSoTimeout(previousTimeout);
+                } catch (IOException ignored) {
+                    // Best effort.
+                }
+            }
+        }
+        if (reply.code != 226 && reply.code != 250 && reply.code != 426) {
+            IOException unexpected = new IOException("FTP " + what + "：" + reply.text);
+            if (primary != null) {
+                primary.addSuppressed(unexpected);
+            } else {
+                throw unexpected;
             }
         }
     }

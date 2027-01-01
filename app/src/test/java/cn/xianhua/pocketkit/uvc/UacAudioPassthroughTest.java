@@ -229,6 +229,8 @@ public final class UacAudioPassthroughTest {
             input.triggerRoutingChange(builtInMic);
 
             assertTrue(blockedLatch.await(1, TimeUnit.SECONDS));
+            assertTrue("AudioTrack must be released", output.releasedLatch.await(1, TimeUnit.SECONDS));
+            assertTrue("AudioRecord must be released", input.releasedLatch.await(1, TimeUnit.SECONDS));
             assertEquals(AudioDeviceInfo.TYPE_BUILTIN_MIC, blockedType.get());
             assertFalse(engine.isStreaming());
             assertEquals(UacAudioPassthrough.State.WAITING_FOR_USB_AUDIO, engine.getState());
@@ -371,6 +373,8 @@ public final class UacAudioPassthroughTest {
             input.routed.set(usbInput(99, AudioDeviceInfo.TYPE_BUILTIN_MIC, new int[]{48000}, new int[]{1}));
 
             assertTrue(blockedLatch.await(1, TimeUnit.SECONDS));
+            assertTrue("AudioTrack must be released", output.releasedLatch.await(1, TimeUnit.SECONDS));
+            assertTrue("AudioRecord must be released", input.releasedLatch.await(1, TimeUnit.SECONDS));
             assertEquals(AudioDeviceInfo.TYPE_BUILTIN_MIC, blockedType.get());
             assertFalse(engine.isStreaming());
             assertTrue(output.released.get());
@@ -466,6 +470,7 @@ public final class UacAudioPassthroughTest {
         final AtomicBoolean recording = new AtomicBoolean(false);
         final AtomicBoolean stopped = new AtomicBoolean(false);
         final AtomicBoolean released = new AtomicBoolean(false);
+        final CountDownLatch releasedLatch = new CountDownLatch(1);
         final AtomicBoolean routingListenerRemoved = new AtomicBoolean(false);
         final AtomicReference<UacAudioPassthrough.UsbInputDevice> routed = new AtomicReference<>();
         volatile UacAudioPassthrough.UsbInputDevice preferredDevice;
@@ -542,6 +547,7 @@ public final class UacAudioPassthroughTest {
         public void release() {
             released.set(true);
             recording.set(false);
+            releasedLatch.countDown();
         }
     }
 
@@ -549,6 +555,7 @@ public final class UacAudioPassthroughTest {
         final AtomicBoolean played = new AtomicBoolean(false);
         final AtomicBoolean stopped = new AtomicBoolean(false);
         final AtomicBoolean released = new AtomicBoolean(false);
+        final CountDownLatch releasedLatch = new CountDownLatch(1);
         final CountDownLatch firstWriteLatch = new CountDownLatch(1);
         final CountDownLatch nonZeroWriteLatch = new CountDownLatch(1);
         final CountDownLatch zeroWriteLatch = new CountDownLatch(1);
@@ -610,6 +617,7 @@ public final class UacAudioPassthroughTest {
         @Override
         public void release() {
             released.set(true);
+            releasedLatch.countDown();
         }
     }
 }

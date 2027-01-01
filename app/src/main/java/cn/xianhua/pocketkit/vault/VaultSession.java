@@ -1,21 +1,25 @@
 package cn.xianhua.pocketkit.vault;
 
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * Lockable in-memory session for an unlocked {@code PKV1} vault.
  *
- * <p>Holds an owned copy of the master password {@code char[]} (master password only; no
- * recovery keys or secondary key-wrapping layers) and zeroizes it immediately when
- * {@link #lock()} or {@link #close()} is called.
+ * <p>Holds an owned copy of the derived 32-byte master key (and, when unlocked with the master
+ * password, an owned copy of the master password {@code char[]}) and zeroizes both buffers
+ * immediately when {@link #lock()} or {@link #close()} is called.
  *
  * <p>All mutations ({@link #mutate(DocumentMutator)}, {@link #save(VaultDocument)},
  * {@link #upsertEntry(VaultEntry)}, {@link #deleteEntry(String, long)},
+ * {@link #stageSecureNote(String, String, String, String)},
+ * {@link #confirmExtractCredential(String, Set, VaultEntry, SecureNoteLineEditor.PostExtractAction)},
  * {@link #sync(VaultSyncTransport)}, and backup imports) serialize on this session and
  * broadcast updated {@link VaultDocument} snapshots to registered {@link DocumentListener}s.
  */
@@ -35,12 +39,20 @@ public final class VaultSession implements AutoCloseable {
     private final List<Runnable> lockListeners = new ArrayList<>();
     private final List<DocumentListener> documentListeners = new ArrayList<>();
     private char[] masterPasswordCopy;
+    private byte[] masterKeyCopy;
     private VaultDocument currentDocument;
     private boolean locked;
 
-    private VaultSession(VaultStore store, char[] masterPassword, VaultDocument document) {
+    private VaultSession(
+            VaultStore store,
+            char[] masterPassword,
+            byte[] masterKey,
+            VaultDocument document) {
         this.store = Objects.requireNonNull(store, "store");
-        this.masterPasswordCopy = Arrays.copyOf(masterPassword, masterPassword.length);
+        this.masterPasswordCopy = masterPassword != null
+                ? Arrays.copyOf(masterPassword, masterPassword.length)
+                : null;
+        this.masterKeyCopy = Arrays.copyOf(masterKey, masterKey.length);
         this.currentDocument = Objects.requireNonNull(document, "document");
         this.locked = false;
     }
@@ -56,8 +68,12 @@ public final class VaultSession implements AutoCloseable {
         Objects.requireNonNull(store, "store");
         Objects.requireNonNull(initialDocument, "initialDocument");
         validatePassword(masterPassword);
-        VaultDocument created = store.create(initialDocument, masterPassword);
-        return new VaultSession(store, masterPassword, created);
+        VaultStore.UnlockedVault created = store.createWithKey(initialDocument, masterPassword);
+        try {
+            return new VaultSession(store, masterPassword, created.masterKey, created.document);
+        } finally {
+            created.wipeKey();
+        }
     }
 
     /**
@@ -67,8 +83,23 @@ public final class VaultSession implements AutoCloseable {
     public static VaultSession unlock(VaultStore store, char[] masterPassword) throws VaultException {
         Objects.requireNonNull(store, "store");
         validatePassword(masterPassword);
-        VaultDocument unlocked = store.unlock(masterPassword);
-        return new VaultSession(store, masterPassword, unlocked);
+        VaultStore.UnlockedVault unlocked = store.unlockWithKey(masterPassword);
+        try {
+            return new VaultSession(store, masterPassword, unlocked.masterKey, unlocked.document);
+        } finally {
+            unlocked.wipeKey();
+        }
+    }
+
+    /**
+     * Unlocks an existing vault using a biometrically unwrapped 32-byte master key.
+     * The caller may wipe its own {@code masterKey} array immediately after this call returns.
+     */
+    public static VaultSession unlockWithMasterKey(VaultStore store, byte[] masterKey) throws VaultException {
+        Objects.requireNonNull(store, "store");
+        validateMasterKey(masterKey);
+        VaultDocument unlocked = store.unlockWithMasterKey(masterKey);
+        return new VaultSession(store, null, masterKey, unlocked);
     }
 
     public VaultStore getStore() {
@@ -77,6 +108,19 @@ public final class VaultSession implements AutoCloseable {
 
     public synchronized boolean isLocked() {
         return locked;
+    }
+
+    public synchronized boolean hasMasterPassword() {
+        return !locked && masterPasswordCopy != null;
+    }
+
+    /**
+     * Returns a freshly copied 32-byte master key for biometric enrollment.
+     * The caller is responsible for wiping the returned array after use.
+     */
+    public synchronized byte[] copyMasterKey() throws VaultException {
+        ensureUnlocked();
+        return Arrays.copyOf(masterKeyCopy, masterKeyCopy.length);
     }
 
     public synchronized VaultDocument getDocument() throws VaultException {
@@ -99,7 +143,7 @@ public final class VaultSession implements AutoCloseable {
             if (next == null || next == currentDocument) {
                 return currentDocument;
             }
-            updatedDoc = store.save(next, masterPasswordCopy);
+            updatedDoc = persistDocumentLocked(next);
             this.currentDocument = updatedDoc;
             listenersToNotify = new ArrayList<>(documentListeners);
         }
@@ -113,7 +157,7 @@ public final class VaultSession implements AutoCloseable {
         List<DocumentListener> listenersToNotify;
         synchronized (this) {
             ensureUnlocked();
-            savedDoc = store.save(updated, masterPasswordCopy);
+            savedDoc = persistDocumentLocked(updated);
             this.currentDocument = savedDoc;
             listenersToNotify = new ArrayList<>(documentListeners);
         }
@@ -131,16 +175,73 @@ public final class VaultSession implements AutoCloseable {
         return mutate(current -> current.withDeletedEntry(entryId, deletedAtEpochMs));
     }
 
+    /**
+     * Persists a confirmed Secure Note into the encrypted vault.
+     */
+    public VaultDocument stageSecureNote(
+            String title,
+            String category,
+            String decodedText,
+            String sourceFormat) throws VaultException {
+        return mutate(current -> {
+            VaultEntry note = VaultDocumentImporter.buildSecureNoteEntry(title, category, decodedText, sourceFormat);
+            return current.withAddedEntry(note);
+        });
+    }
+
+    /**
+     * Atomically writes a user-confirmed structured credential entry and optionally marks or
+     * removes the extracted lines in the source Secure Note in a single encrypted PKV1 save.
+     */
+    public VaultDocument confirmExtractCredential(
+            String sourceNoteId,
+            Set<Integer> selectedLineIndices,
+            VaultEntry confirmedCredential,
+            SecureNoteLineEditor.PostExtractAction postAction) throws VaultException {
+        return mutate(current -> {
+            Objects.requireNonNull(confirmedCredential, "confirmedCredential");
+            if (confirmedCredential.getType() != VaultEntry.Type.CREDENTIAL) {
+                throw new IllegalArgumentException("Extracted entry must be of type CREDENTIAL");
+            }
+
+            VaultDocument nextDoc = current.withAddedEntry(confirmedCredential);
+
+            if (sourceNoteId != null
+                    && !sourceNoteId.isEmpty()
+                    && postAction != null
+                    && postAction != SecureNoteLineEditor.PostExtractAction.KEEP_UNCHANGED
+                    && selectedLineIndices != null
+                    && !selectedLineIndices.isEmpty()) {
+                VaultEntry sourceNote = nextDoc.findEntryById(sourceNoteId);
+                if (sourceNote != null && sourceNote.getType() == VaultEntry.Type.SECURE_NOTE) {
+                    String updatedNotes = SecureNoteLineEditor.applyPostExtractAction(
+                            sourceNote.getNotes(), selectedLineIndices, postAction);
+                    if (!updatedNotes.equals(sourceNote.getNotes())) {
+                        VaultEntry updatedSource = sourceNote.toBuilder()
+                                .notes(updatedNotes)
+                                .updatedAtEpochMs(System.currentTimeMillis())
+                                .revision(sourceNote.getRevision() + 1L)
+                                .build();
+                        nextDoc = nextDoc.withUpdatedEntry(updatedSource);
+                    }
+                }
+            }
+
+            return nextDoc;
+        });
+    }
+
     public VaultSyncEngine.SyncResult sync(VaultSyncTransport transport) throws VaultException {
         Objects.requireNonNull(transport, "transport");
         VaultSyncEngine.SyncResult result;
         VaultDocument updatedDoc;
         List<DocumentListener> listenersToNotify;
         synchronized (this) {
-            ensureUnlocked();
+            ensureMasterPasswordAvailable();
             result = VaultSyncEngine.syncWithLocalDocument(store, currentDocument, transport, masterPasswordCopy);
             updatedDoc = result.getDocument();
             this.currentDocument = updatedDoc;
+            refreshMasterKeyFromDiskLocked();
             listenersToNotify = new ArrayList<>(documentListeners);
         }
         notifyDocumentListeners(listenersToNotify, updatedDoc);
@@ -155,9 +256,10 @@ public final class VaultSession implements AutoCloseable {
         VaultDocument imported;
         List<DocumentListener> listenersToNotify;
         synchronized (this) {
-            ensureUnlocked();
+            ensureMasterPasswordAvailable();
             imported = store.importBackupBytes(backupBytes, masterPasswordCopy);
             this.currentDocument = imported;
+            refreshMasterKeyFromDiskLocked();
             listenersToNotify = new ArrayList<>(documentListeners);
         }
         notifyDocumentListeners(listenersToNotify, imported);
@@ -169,9 +271,10 @@ public final class VaultSession implements AutoCloseable {
         VaultDocument imported;
         List<DocumentListener> listenersToNotify;
         synchronized (this) {
-            ensureUnlocked();
+            ensureMasterPasswordAvailable();
             imported = store.importBackup(in, masterPasswordCopy);
             this.currentDocument = imported;
+            refreshMasterKeyFromDiskLocked();
             listenersToNotify = new ArrayList<>(documentListeners);
         }
         notifyDocumentListeners(listenersToNotify, imported);
@@ -186,7 +289,7 @@ public final class VaultSession implements AutoCloseable {
         VaultDocument merged;
         List<DocumentListener> listenersToNotify;
         synchronized (this) {
-            ensureUnlocked();
+            ensureMasterPasswordAvailable();
             Pkv1Envelope.inspectHeader(backupBytes);
             byte[] plaintext = null;
             try {
@@ -199,6 +302,7 @@ public final class VaultSession implements AutoCloseable {
                 VaultKeyDerivation.wipe(plaintext);
             }
             this.currentDocument = merged;
+            refreshMasterKeyFromDiskLocked();
             listenersToNotify = new ArrayList<>(documentListeners);
         }
         notifyDocumentListeners(listenersToNotify, merged);
@@ -210,9 +314,10 @@ public final class VaultSession implements AutoCloseable {
         VaultDocument merged;
         List<DocumentListener> listenersToNotify;
         synchronized (this) {
-            ensureUnlocked();
+            ensureMasterPasswordAvailable();
             merged = store.importAndMergeBackup(in, masterPasswordCopy);
             this.currentDocument = merged;
+            refreshMasterKeyFromDiskLocked();
             listenersToNotify = new ArrayList<>(documentListeners);
         }
         notifyDocumentListeners(listenersToNotify, merged);
@@ -221,34 +326,100 @@ public final class VaultSession implements AutoCloseable {
 
     public synchronized byte[] exportBackupBytes() throws VaultException {
         ensureUnlocked();
-        return store.exportBackupBytes(masterPasswordCopy);
+        if (masterPasswordCopy != null) {
+            return store.exportBackupBytes(masterPasswordCopy);
+        }
+        byte[] raw = store.readEncryptedBytesOrNull();
+        if (raw == null) {
+            throw new VaultException(VaultException.ErrorCode.VAULT_NOT_FOUND, "Local vault file does not exist");
+        }
+        return raw;
     }
 
     public synchronized void exportBackup(OutputStream out) throws VaultException {
         Objects.requireNonNull(out, "out");
         ensureUnlocked();
-        store.exportBackup(masterPasswordCopy, out);
+        if (masterPasswordCopy != null) {
+            store.exportBackup(masterPasswordCopy, out);
+            return;
+        }
+        byte[] raw = exportBackupBytes();
+        try {
+            out.write(raw);
+            out.flush();
+        } catch (IOException ex) {
+            throw new VaultException(VaultException.ErrorCode.IO_ERROR, "Failed to write encrypted backup");
+        }
     }
 
     /**
      * Rotates the vault master password while keeping this session unlocked and updating the
-     * held password buffer (zeroizing the previous buffer immediately).
+     * held password and master key buffers (zeroizing the previous buffers immediately).
      */
     public VaultDocument changeMasterPassword(char[] newPassword) throws VaultException {
         validatePassword(newPassword);
         VaultDocument updatedDoc;
         List<DocumentListener> listenersToNotify;
         synchronized (this) {
-            ensureUnlocked();
+            ensureMasterPasswordAvailable();
             updatedDoc = store.changeMasterPassword(masterPasswordCopy, newPassword);
             char[] nextCopy = Arrays.copyOf(newPassword, newPassword.length);
             VaultKeyDerivation.wipe(masterPasswordCopy);
             this.masterPasswordCopy = nextCopy;
             this.currentDocument = updatedDoc;
+            refreshMasterKeyFromDiskLocked();
             listenersToNotify = new ArrayList<>(documentListeners);
         }
         notifyDocumentListeners(listenersToNotify, updatedDoc);
         return updatedDoc;
+    }
+
+    /**
+     * Rotates the vault master password using an explicit {@code currentPassword}, allowing
+     * rotation even when the session was unlocked via biometrics.
+     */
+    public VaultDocument changeMasterPassword(char[] currentPassword, char[] newPassword) throws VaultException {
+        validatePassword(currentPassword);
+        validatePassword(newPassword);
+        VaultDocument updatedDoc;
+        List<DocumentListener> listenersToNotify;
+        synchronized (this) {
+            ensureUnlocked();
+            updatedDoc = store.changeMasterPassword(currentPassword, newPassword);
+            char[] nextCopy = Arrays.copyOf(newPassword, newPassword.length);
+            VaultKeyDerivation.wipe(masterPasswordCopy);
+            this.masterPasswordCopy = nextCopy;
+            this.currentDocument = updatedDoc;
+            refreshMasterKeyFromDiskLocked();
+            listenersToNotify = new ArrayList<>(documentListeners);
+        }
+        notifyDocumentListeners(listenersToNotify, updatedDoc);
+        return updatedDoc;
+    }
+
+    /**
+     * Attaches and verifies the master password on an active session that was unlocked via
+     * biometrics, enabling password-dependent operations (sync, backup import).
+     */
+    public synchronized void attachMasterPassword(char[] masterPassword) throws VaultException {
+        ensureUnlocked();
+        validatePassword(masterPassword);
+        if (masterPasswordCopy != null) {
+            if (!matchesPassword(masterPassword)) {
+                throw new VaultException(
+                        VaultException.ErrorCode.AUTHENTICATION_FAILED,
+                        "Master password verification failed");
+            }
+            return;
+        }
+        VaultStore.UnlockedVault verified = store.unlockWithKey(masterPassword);
+        try {
+            VaultKeyDerivation.wipe(masterKeyCopy);
+            this.masterKeyCopy = Arrays.copyOf(verified.masterKey, verified.masterKey.length);
+            this.masterPasswordCopy = Arrays.copyOf(masterPassword, masterPassword.length);
+        } finally {
+            verified.wipeKey();
+        }
     }
 
     /**
@@ -299,8 +470,9 @@ public final class VaultSession implements AutoCloseable {
     }
 
     /**
-     * Locks the session, zeroizing the held master password {@code char[]} in memory,
-     * clearing the in-memory decrypted document reference, and notifying lock listeners.
+     * Locks the session, zeroizing both the held master password {@code char[]} and 32-byte
+     * master key {@code byte[]} in memory, clearing the in-memory decrypted document reference,
+     * and notifying lock listeners.
      */
     public void lock() {
         List<Runnable> listenersToNotify;
@@ -310,6 +482,8 @@ public final class VaultSession implements AutoCloseable {
             }
             VaultKeyDerivation.wipe(masterPasswordCopy);
             masterPasswordCopy = null;
+            VaultKeyDerivation.wipe(masterKeyCopy);
+            masterKeyCopy = null;
             currentDocument = null;
             locked = true;
             documentListeners.clear();
@@ -336,6 +510,25 @@ public final class VaultSession implements AutoCloseable {
             diff |= (a ^ b);
         }
         return diff == 0;
+    }
+
+    private VaultDocument persistDocumentLocked(VaultDocument next) throws VaultException {
+        if (masterPasswordCopy != null) {
+            VaultDocument saved = store.save(next, masterPasswordCopy);
+            refreshMasterKeyFromDiskLocked();
+            return saved;
+        }
+        return store.saveWithMasterKey(next, masterKeyCopy);
+    }
+
+    private void refreshMasterKeyFromDiskLocked() throws VaultException {
+        if (masterPasswordCopy == null) {
+            return;
+        }
+        Pkv1Header header = store.inspectLocalHeader();
+        byte[] derived = VaultKeyDerivation.deriveMasterKey(masterPasswordCopy, header);
+        VaultKeyDerivation.wipe(masterKeyCopy);
+        this.masterKeyCopy = derived;
     }
 
     private static void notifyDocumentListeners(List<DocumentListener> listeners, VaultDocument doc) {
@@ -369,15 +562,35 @@ public final class VaultSession implements AutoCloseable {
         return masterPasswordCopy;
     }
 
+    /** Package-private for unit test verification of master key zeroization. */
+    synchronized byte[] internalMasterKeyBufferForTest() {
+        return masterKeyCopy;
+    }
+
     private void ensureUnlocked() throws VaultException {
-        if (locked || masterPasswordCopy == null) {
+        if (locked || masterKeyCopy == null) {
             throw new VaultException(VaultException.ErrorCode.AUTHENTICATION_FAILED, "Vault session is locked");
+        }
+    }
+
+    private void ensureMasterPasswordAvailable() throws VaultException {
+        ensureUnlocked();
+        if (masterPasswordCopy == null) {
+            throw new VaultException(
+                    VaultException.ErrorCode.AUTHENTICATION_FAILED,
+                    "Master password is required for this operation");
         }
     }
 
     private static void validatePassword(char[] masterPassword) throws VaultException {
         if (masterPassword == null || masterPassword.length == 0) {
             throw new VaultException(VaultException.ErrorCode.INVALID_FORMAT, "Master password must not be empty");
+        }
+    }
+
+    private static void validateMasterKey(byte[] masterKey) throws VaultException {
+        if (masterKey == null || masterKey.length != VaultKeyDerivation.KEY_BYTES) {
+            throw new VaultException(VaultException.ErrorCode.INVALID_FORMAT, "Invalid master key length");
         }
     }
 }
