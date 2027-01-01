@@ -24,12 +24,11 @@ public final class WebQueryTools {
     /**
      * 走本类 build 分支的编号。**已用真实请求验证**过接口可用。
      *
-     * 106 已实现但接口在开发环境不可达，因此不列入（不能把没验证过的标成可用）。
      * 096 对联与 113 以图搜番由各自的工具类实现，也不在这里。
      * 是否可用最终由 DeviceToolsActivity.SUPPORTED 统一裁决，这里保持一致。
      */
     private static final String[] IMPLEMENTED = {
-            "083", "084", "086", "088", "089", "097", "106",
+            "083", "084", "086", "088", "089",
     };
 
     public static boolean supports(String id) {
@@ -38,8 +37,8 @@ public final class WebQueryTools {
                 return true;
             }
         }
-        // 087 通知自己、095 日报(RSS)、111 QQ 会话：归这里统一分派。
-        return "087".equals(id) || "095".equals(id) || "111".equals(id) || MoeQueryTool.supports(id) || PostalTool.supports(id);
+        // 087 通知自己、词典与邮编查询：归这里统一分派。
+        return "087".equals(id) || MoeQueryTool.supports(id) || PostalTool.supports(id);
     }
 
     public static String limitation(String id) {
@@ -54,19 +53,11 @@ public final class WebQueryTools {
                 return "使用 TinyURL 与 v.gd 的公开接口生成短链，还原通过跟随重定向实现。短链服务是第三方，链接的有效期与可用性由它们决定；不要把含隐私参数的链接交给第三方服务。";
             case "089":
                 return "直接以 GET 方式取回目标网页的原始响应。会按原样显示，不执行页面里的脚本，也不渲染页面。";
-            case "097":
-                return "使用快递100的公开查询页面接口。多数快递公司需要正确的运单号与承运商；未填承运商时会先尝试自动识别。该接口不是官方开放平台 API，可能限流或变更。";
-            case "106":
-                return "使用维基百科 OnThisDay 公开接口获取指定月日的历史事件；网络失败会明确提示，不会伪造空结果。";
 
             case "087":
                 return NotifyTool.limitation(id);
-            case "111":
-                return QqChatTool.limitation(id);
             case "094":
                 return MoeQueryTool.limitation(id);
-            case "095":
-                return DailyNews.limitation(id);
             case "096":
                 return DuilianTool.limitation(id);
             case "104":
@@ -87,15 +78,10 @@ public final class WebQueryTools {
             case "086": SpeedTest.build(ui); return;
             case "088": ShortLink.build(ui); return;
             case "089": WebSource.build(ui); return;
-            case "097": ExpressQuery.build(ui); return;
-            case "106": OnThisDay.build(ui); return;
-            // 087 通知自己、095 日报、111 QQ 会话本地或走 RSS，归这里统一分派。
             case "087": NotifyTool.build(ui); return;
-            case "095": DailyNews.build(ui); return;
             case "105": PostalTool.build(ui); return;
             case "094":
             case "104": MoeQueryTool.build(ui, id); return;
-            case "111": QqChatTool.build(ui); return;
             default:
                 ui.note(limitation(id));
                 ui.fail(new UnsupportedOperationException("本工具尚未实现：" + id));
@@ -753,215 +739,6 @@ public final class WebQueryTools {
                 });
             });
             ui.show("输入网址后按「获取源码」。");
-        }
-    }
-
-    // ---- 097 快递查询 ----
-
-    static final class ExpressQuery {
-
-        static void build(Ui ui) {
-            ui.note("查询快递物流轨迹。可以只填运单号（会先尝试自动识别承运商），也可以手动指定。");
-            ui.note("联网说明：运单号会发送到快递100的公开查询接口。运单号属于个人信息，请注意分享屏幕时的隐私。");
-            ui.note("该接口不是官方开放平台 API，可能限流或变更；查询不到时会如实说明原因。");
-
-            android.widget.EditText number = ui.field("运单号", "例如 YT1234567890");
-            android.widget.EditText carrier = ui.field("承运商代码（可留空自动识别）", "例如 yuantong、shunfeng、zhongtong");
-
-            ui.button("自动识别承运商", () -> {
-                String postId = number.getText().toString().trim();
-                if (postId.isEmpty()) {
-                    ui.fail(new IllegalArgumentException("请先填写运单号。"));
-                    return;
-                }
-                ui.background(() -> {
-                    Http.Response response = Http.get(
-                            "https://www.kuaidi100.com/autonumber/autoComNum?text=" + encode(postId),
-                            "application/json");
-                    String text;
-                    if (!response.ok()) {
-                        text = "识别失败。\n" + failureText(response);
-                    } else {
-                        try {
-                            JSONObject json = new JSONObject(response.body);
-                            JSONArray auto = json.optJSONArray("auto");
-                            StringBuilder sb = new StringBuilder();
-                            sb.append("运单号：").append(postId).append('\n');
-                            if (auto == null || auto.length() == 0) {
-                                sb.append("未能识别出承运商，请手动指定承运商代码后查询。");
-                            } else {
-                                sb.append("可能的承运商：\n");
-                                for (int i = 0; i < auto.length(); i++) {
-                                    JSONObject item = auto.optJSONObject(i);
-                                    if (item != null) {
-                                        sb.append("  ").append(item.optString("name"))
-                                                .append("（代码 ").append(item.optString("comCode")).append("）\n");
-                                    }
-                                }
-                            }
-                            text = sb.toString();
-                        } catch (Exception ex) {
-                            text = "返回内容无法解析：" + response.body;
-                        }
-                    }
-                    final String result = text;
-                    ui.activity().runOnUiThread(() -> ui.show(result));
-                });
-            });
-
-            ui.button("查询物流轨迹", () -> {
-                String postId = number.getText().toString().trim();
-                String type = carrier.getText().toString().trim();
-                if (postId.isEmpty() || type.isEmpty()) {
-                    ui.fail(new IllegalArgumentException("查询需要同时填写运单号和承运商代码；可先用上面的识别按钮获取代码。"));
-                    return;
-                }
-                ui.background(() -> {
-                    Http.Response response = Http.get(
-                            "https://www.kuaidi100.com/query?type=" + encode(type) + "&postid=" + encode(postId),
-                            "application/json");
-                    ui.activity().runOnUiThread(() -> ui.show(renderExpress(postId, type, response)));
-                });
-            });
-            ui.show("填写运单号后按「自动识别承运商」，再按「查询物流轨迹」。");
-        }
-
-        static String renderExpress(String postId, String type, Http.Response response) {
-            if (!response.ok()) {
-                return "查询失败。\n" + failureText(response);
-            }
-            try {
-                JSONObject json = new JSONObject(response.body);
-                String message = json.optString("message");
-                if (!"ok".equalsIgnoreCase(message)) {
-                    return "接口返回失败：" + (message.isEmpty() ? response.body : message)
-                            + "\n请确认运单号与承运商代码是否匹配。";
-                }
-                StringBuilder sb = new StringBuilder();
-                sb.append("运单号：").append(json.optString("nu", postId)).append('\n');
-                sb.append("承运商：").append(json.optString("com", type)).append('\n');
-                String state = json.optString("state");
-                sb.append("状态：").append(stateText(state)).append('\n');
-                sb.append("是否已签收：").append("3".equals(state) ? "是" : "否").append("\n\n");
-
-                JSONArray data = json.optJSONArray("data");
-                if (data == null || data.length() == 0) {
-                    sb.append("暂无轨迹信息。可能是运单号刚生成、承运商未回传，或查询过于频繁被限流。");
-                } else {
-                    sb.append("物流轨迹（最新在前）：\n");
-                    for (int i = 0; i < data.length(); i++) {
-                        JSONObject item = data.optJSONObject(i);
-                        if (item != null) {
-                            sb.append('\n').append(item.optString("ftime", item.optString("time"))).append('\n');
-                            sb.append("  ").append(item.optString("context")).append('\n');
-                        }
-                    }
-                }
-                sb.append("\n数据来自快递100公开查询接口，非快递公司官方数据。");
-                return sb.toString();
-            } catch (Exception ex) {
-                return "返回内容无法解析为 JSON。\n" + failureText(response) + "\n解析错误：" + ex.getMessage();
-            }
-        }
-
-        private static String stateText(String state) {
-            switch (state) {
-                case "0": return "在途";
-                case "1": return "揽收";
-                case "2": return "疑难";
-                case "3": return "已签收";
-                case "4": return "退签";
-                case "5": return "派件";
-                case "6": return "退回";
-                default: return "未知";
-            }
-        }
-    }
-
-    // ---- 106 历史上的今天 ----
-
-    static final class OnThisDay {
-
-        static void build(Ui ui) {
-            ui.note("获取「历史上的今天」发生的事件，来自维基百科 OnThisDay 公开接口。");
-            ui.note("联网说明：只发送月日参数到 api.wikimedia.org，不发送任何个人信息。");
-            ui.note("内容由维基百科社区维护，可能不完整或存在争议；某些网络环境下该接口不可达。");
-
-            java.util.Calendar now = java.util.Calendar.getInstance();
-            int month = now.get(java.util.Calendar.MONTH) + 1;
-            int day = now.get(java.util.Calendar.DAY_OF_MONTH);
-
-            android.widget.EditText monthField = ui.field("月（1-12）", String.valueOf(month));
-            android.widget.EditText dayField = ui.field("日（1-31）", String.valueOf(day));
-
-            ui.button("查询今天", () -> fetch(ui, month, day));
-            ui.button("查询指定日期", () -> {
-                int m = parseInt(monthField.getText().toString(), -1);
-                int d = parseInt(dayField.getText().toString(), -1);
-                if (m < 1 || m > 12 || d < 1 || d > 31) {
-                    ui.fail(new IllegalArgumentException("月和日必须是合法数字（月 1-12，日 1-31）。"));
-                    return;
-                }
-                fetch(ui, m, d);
-            });
-            ui.show("按「查询今天」，或填写月日后按「查询指定日期」。");
-        }
-
-        private static void fetch(Ui ui, int month, int day) {
-            ui.background(() -> {
-                String url = String.format(Locale.US,
-                        "https://api.wikimedia.org/feed/v1/wikipedia/zh/onthisday/events/%d/%d", month, day);
-                Http.Response response = Http.get(url, "application/json");
-                ui.activity().runOnUiThread(() -> ui.show(render(response, month, day)));
-            });
-        }
-
-        static String render(Http.Response response, int month, int day) {
-            if (!response.ok()) {
-                return String.format(Locale.US, "%d 月 %d 日 查询失败。\n", month, day) + failureText(response)
-                        + "\n提示：api.wikimedia.org 在部分网络环境下不可达。";
-            }
-            try {
-                JSONObject json = new JSONObject(response.body);
-                JSONArray events = json.optJSONArray("events");
-                if (events == null || events.length() == 0) {
-                    return String.format(Locale.US, "%d 月 %d 日没有返回事件记录。", month, day);
-                }
-                StringBuilder sb = new StringBuilder();
-                sb.append(String.format(Locale.US, "%d 月 %d 日 历史上的今天（共 %d 条）\n",
-                        month, day, events.length()));
-                int shown = Math.min(events.length(), 15);
-                for (int i = 0; i < shown; i++) {
-                    JSONObject event = events.optJSONObject(i);
-                    if (event == null) {
-                        continue;
-                    }
-                    sb.append('\n').append(event.optInt("year", 0)).append(" 年\n  ")
-                            .append(event.optString("text")).append('\n');
-                    JSONArray pages = event.optJSONArray("pages");
-                    if (pages != null && pages.length() > 0) {
-                        JSONObject page = pages.optJSONObject(0);
-                        if (page != null) {
-                            sb.append("  参考：").append(page.optString("title")).append('\n');
-                        }
-                    }
-                }
-                if (events.length() > shown) {
-                    sb.append("\n…另有 ").append(events.length() - shown).append(" 条未显示。");
-                }
-                sb.append("\n\n来源：维基百科 OnThisDay（社区维护，CC BY-SA）。");
-                return sb.toString();
-            } catch (Exception ex) {
-                return "返回内容无法解析为 JSON。\n" + failureText(response) + "\n解析错误：" + ex.getMessage();
-            }
-        }
-
-        private static int parseInt(String raw, int fallback) {
-            try {
-                return Integer.parseInt(raw.trim());
-            } catch (NumberFormatException ex) {
-                return fallback;
-            }
         }
     }
 

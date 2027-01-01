@@ -42,8 +42,6 @@ public final class ToolDescriptions {
         COPY.put("V04", "统一音视频时间轴工作台，支持波形预览、裁剪压缩、静音换音与批量导出");
         COPY.put("104", "查询词语的近义词和反义词");
         COPY.put("105", "查询地区邮政编码");
-        COPY.put("106", "查询历史上的当天事件");
-        COPY.put("111", "打开 QQ 指定会话");
         COPY.put("113", "使用图片搜索番剧信息");
         COPY.put("002", "颜色码转换、配色方案、图片取色器与渐变背景制作");
         COPY.put("003", "根据基础颜色生成配色方案");
@@ -121,9 +119,7 @@ public final class ToolDescriptions {
         COPY.put("088", "生成短链接或还原短链接");
         COPY.put("089", "获取网页源代码文本");
         COPY.put("094", "查询汉字读音释义，支持词语近义词与反义词查询");
-        COPY.put("095", "查看每日世界资讯摘要");
         COPY.put("096", "生成一副对联");
-        COPY.put("097", "查询快递物流信息");
         COPY.put("A01", "PDF 合并拆分旋转删页、图片转 PDF 与 PDF 转图片");
         COPY.put("A02", "在图片与 PDF 页面之间转换");
         COPY.put("A03", "文档扫描切边去阴影、离线 OCR 识字与图片表格识别");

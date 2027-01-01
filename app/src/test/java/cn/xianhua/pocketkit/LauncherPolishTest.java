@@ -72,13 +72,13 @@ public final class LauncherPolishTest {
 
         int imageVisible = visibleCountByCategory.getOrDefault("图片处理", 0);
         int imageDistinct = distinctKeysByCategory.getOrDefault("图片处理", new HashSet<>()).size();
-        assertEquals("Expected 17 visible tools in 图片处理", 17, imageVisible);
-        assertEquals("All 17 图片处理 tools must have distinct icon keys", imageVisible, imageDistinct);
+        assertEquals("Expected 12 visible tools in 图片处理", 12, imageVisible);
+        assertEquals("All 12 图片处理 tools must have distinct icon keys", imageVisible, imageDistinct);
 
         int dailyVisible = visibleCountByCategory.getOrDefault("日常效率", 0);
         int dailyDistinct = distinctKeysByCategory.getOrDefault("日常效率", new HashSet<>()).size();
-        assertEquals("Expected 16 visible tools in 日常效率", 16, dailyVisible);
-        assertEquals("All 16 日常效率 tools must have distinct icon keys", dailyVisible, dailyDistinct);
+        assertEquals("Expected 6 visible tools in 日常效率", 6, dailyVisible);
+        assertEquals("All 6 日常效率 tools must have distinct icon keys", dailyVisible, dailyDistinct);
     }
 
     @Test

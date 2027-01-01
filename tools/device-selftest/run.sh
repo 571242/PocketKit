@@ -57,10 +57,10 @@ else
 fi
 
 echo
-echo "=== 3/12 文件规则、局域网地址与 QQ 号码校验自检 ==="
+echo "=== 3/12 文件规则与局域网地址校验自检 ==="
 rm -rf "$OUT/t2"; mkdir -p "$OUT/t2"
 "$JAVAC" -nowarn -encoding UTF-8 -cp "$(join_cp "$GRADLE_CLASSES" "$ANDROID_JAR")" -d "$(win_path "$OUT/t2")" \
-  "$SRC/device/FileRules.java" "$SRC/device/WifiAddress.java" "$SRC/device/QqChatTool.java" \
+  "$SRC/device/FileRules.java" "$SRC/device/WifiAddress.java" \
   "$SRC/device/Ui.java" "$SRC/ToolUi.java" "$SRC/BaseToolActivity.java" "$SRC/core/SizeFmt.java" \
   "$PROJ/tools/device-selftest/DeviceLogicTest.java" 2>&1 | sed 's/^/  /'
 [ "${PIPESTATUS[0]}" != "0" ] && fail=1

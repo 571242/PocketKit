@@ -135,58 +135,6 @@ public final class NetworkQueryTest {
             softFail("088 异常", ex.toString());
         }
 
-        // 097 快递：先自动识别承运商，再查询轨迹
-        try {
-            Http.Response auto = Http.get(
-                    "https://www.kuaidi100.com/autonumber/autoComNum?text=YT1234567890", "application/json");
-            if (auto.ok()) {
-                org.json.JSONObject json = new org.json.JSONObject(auto.body);
-                check("097 自动识别返回 auto 数组", json.has("auto"), snippet(auto.body));
-                org.json.JSONArray array = json.optJSONArray("auto");
-                check("097 auto 数组非空", array != null && array.length() > 0, snippet(auto.body));
-                if (array != null && array.length() > 0) {
-                    String code = array.optJSONObject(0).optString("comCode");
-                    check("097 识别出承运商代码", !code.isEmpty(), code);
-                    System.out.println("  · 097 实测识别：YT1234567890 → " + code);
-
-                    Http.Response query = Http.get(
-                            "https://www.kuaidi100.com/query?type=" + code + "&postid=YT1234567890",
-                            "application/json");
-                    if (query.ok()) {
-                        String text = WebQueryTools.ExpressQuery.renderExpress("YT1234567890", code, query);
-                        check("097 轨迹渲染无解析错误", !text.contains("无法解析"), snippet(text));
-                        check("097 轨迹含运单号", text.contains("YT1234567890"), snippet(text));
-                        System.out.println("  · 097 实测输出首行：" + firstLine(text));
-                    } else {
-                        softFail("097 轨迹查询失败", WebQueryTools.failureText(query));
-                    }
-                }
-            } else {
-                softFail("097 自动识别失败", WebQueryTools.failureText(auto));
-            }
-        } catch (Exception ex) {
-            softFail("097 异常", ex.toString());
-        }
-
-        // 106 历史上的今天
-        try {
-            Http.Response response = Http.get(
-                    "https://api.wikimedia.org/feed/v1/wikipedia/zh/onthisday/events/10/13", "application/json");
-            if (response.ok()) {
-                String text = WebQueryTools.OnThisDay.render(response, 10, 13);
-                check("106 渲染出事件", text.contains("年"), snippet(text));
-                check("106 无解析错误", !text.contains("无法解析"), snippet(text));
-                System.out.println("  · 106 实测输出首行：" + firstLine(text));
-            } else {
-                unreachable("106", "api.wikimedia.org",
-                        "该主机在本开发机的命令行网络下不可达（同一接口经另一条 fetch 通道已确认返回真实数据，"
-                                + "含 events/year/text 字段）。因此解析逻辑未能在本机走通真实响应，"
-                                + "真机行为未验证。\n     失败原因：" + WebQueryTools.failureText(response));
-            }
-        } catch (Exception ex) {
-            unreachable("106", "api.wikimedia.org", ex.toString());
-        }
-
         // 089 网页源码：真实取回
         try {
             Http.Response response = Http.get("https://example.com/", "text/html");
