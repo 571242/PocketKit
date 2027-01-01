@@ -23,23 +23,13 @@ import cn.xianhua.pocketkit.core.TextScript;
 import cn.xianhua.pocketkit.core.ToolException;
 import cn.xianhua.pocketkit.core.UrlCodec;
 
-/** 文本与编码：035 036 037 038 039 040 042 043 044 046 048。 */
+/** 文本与编码：035 036 037 038 039 040 042 043 044 046。 */
 public final class TextTools implements LocalTool {
-
-    /** TTS 只在当前 Activity 上有意义，销毁时必须释放，否则每个工具实例都会留下引擎连接。 */
-    private TtsHelper ttsHelper;
-
-    @Override public void release() {
-        if (ttsHelper != null) {
-            ttsHelper.shutdown();
-            ttsHelper = null;
-        }
-    }
 
     /** 各入口的简短说明。 */
     @Override public String[] ids() {
         return new String[]{"035", "036", "037", "038", "039", "040",
-                "042", "043", "044", "046", "048"};
+                "042", "043", "044", "046"};
     }
 
     @Override public Map<String, String> limitations() {
@@ -64,9 +54,6 @@ public final class TextTools implements LocalTool {
         m.put("044", "上标、下标受 Unicode 编码限制：q、ç 等没有对应字形，会原样保留并在结果里列出，"
                 + "不悄悄跳过。带圈数字 10–20 用独立码点。");
         m.put("046", "拆分选词按分隔符与列表位置拆分，纯本地。不做中文分词（那需要词典与模型）。");
-        m.put("048", "使用系统文字转语音引擎。"
-                + "没装中文语音时会明确提示去系统设置安装，不会假装朗读成功。"
-                + "纯离线取决于你的系统引擎，部分引擎需要联网合成。");
         return m;
     }
 
@@ -82,7 +69,6 @@ public final class TextTools implements LocalTool {
             case "043": morse(host); break;
             case "044": script(host); break;
             case "046": splitWords(host); break;
-            case "048": tts(host); break;
             default: break;
         }
     }
@@ -446,33 +432,6 @@ public final class TextTools implements LocalTool {
             }
             sb.append("\n去重后 ").append(n).append(" 项。");
             host.uiShow(sb.toString());
-        });
-    }
-
-    // ---------- 048 文字转语音 ----------
-
-    private void tts(LocalToolsActivity host) {
-        release();
-        TtsHelper helper = new TtsHelper(host);
-        ttsHelper = helper;
-        EditText input = host.uiField("要朗读的文字", "你好，世界");
-        host.uiNote("使用系统自带的文字转语音引擎。应用不内置、不下载语音包。"
-                + "如果系统没有中文语音，会用下面的按钮带你去系统设置安装。");
-        TextView state = host.uiOutputBlock();
-        host.uiButton("朗读", () -> {
-            String t = input.getText().toString();
-            try {
-                helper.speak(t);
-                state.setText("已交给系统引擎朗读。\n" + helper.describe());
-            } catch (ToolException e) {
-                host.uiFail(e);
-            }
-        });
-        host.uiButton("停止", () -> helper.stop());
-        host.uiButton("打开系统语音设置", () -> helper.openSettings());
-        host.uiButton("检查语音可用性", () -> {
-            helper.probe();
-            state.setText(helper.describe());
         });
     }
 }
