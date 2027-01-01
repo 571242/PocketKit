@@ -165,11 +165,13 @@ jobs:
           KEYSTORE_B64: ${{ secrets.POCKETKIT_KEYSTORE_B64 }}
           STORE_PASS: ${{ secrets.POCKETKIT_STORE_PASS }}
           KEY_ALIAS: ${{ secrets.POCKETKIT_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.POCKETKIT_KEY_PASS }}
         run: |
           set -euo pipefail
           test -n "${KEYSTORE_B64}" || { echo "::error::Missing POCKETKIT_KEYSTORE_B64 secret"; exit 1; }
           test -n "${STORE_PASS}" || { echo "::error::Missing POCKETKIT_STORE_PASS secret"; exit 1; }
           test -n "${KEY_ALIAS}" || { echo "::error::Missing POCKETKIT_KEY_ALIAS secret"; exit 1; }
+          test -n "${KEY_PASS}" || { echo "::error::Missing POCKETKIT_KEY_PASS secret"; exit 1; }
 
       - name: Bump version in app/build.gradle
         shell: bash
@@ -226,9 +228,17 @@ jobs:
           STORE_PASS: ${{ secrets.POCKETKIT_STORE_PASS }}
           KEY_ALIAS: ${{ secrets.POCKETKIT_KEY_ALIAS }}
           KEY_PASS: ${{ secrets.POCKETKIT_KEY_PASS }}
+          EXPECTED_CERT_SHA256_INPUT: ${{ vars.POCKETKIT_RELEASE_CERT_SHA256 }}
         run: |
           set -euo pipefail
           OUT_APK="dist/PocketKit-${NEXT_NAME}.apk"
+          DEFAULT_CERT_SHA256="36c01869c597c6a4a8db26612e75a2939d29ac2b2beca788b4c0f37fcb6347a4"
+          EXPECTED_CERT_SHA256="$(printf '%s' "${EXPECTED_CERT_SHA256_INPUT:-${DEFAULT_CERT_SHA256}}" | tr -d '[:space:]:' | tr '[:upper:]' '[:lower:]')"
+          if [[ ! "${EXPECTED_CERT_SHA256}" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::Invalid POCKETKIT_RELEASE_CERT_SHA256 format"
+            exit 1
+          fi
+
           mkdir -p dist "${RUNNER_TEMP}/signing"
           trap 'rm -rf "${RUNNER_TEMP}/signing"' EXIT
 
@@ -245,10 +255,40 @@ jobs:
             --ks-key-alias "${KEY_ALIAS}" \
             --ks-pass "env:STORE_PASS" \
             --key-pass "env:KEY_PASS" \
+            --v1-signing-enabled true \
+            --v2-signing-enabled true \
+            --v3-signing-enabled true \
             --out "${OUT_APK}" \
             "${RUNNER_TEMP}/signing/aligned.apk"
 
-          "${BUILD_TOOLS}/apksigner" verify --print-certs "${OUT_APK}"
+          # Verify post-signing 16 KiB alignment
+          "${BUILD_TOOLS}/zipalign" -c -P 16 4 "${OUT_APK}"
+
+          # Verify V1 + V2 + V3 schemes (--min-sdk-version 23 forces V1 verification alongside V2/V3)
+          # and also verify minSdk 26 compatibility.
+          VERIFY_V123_OUTPUT="$("${BUILD_TOOLS}/apksigner" verify --verbose --print-certs --min-sdk-version 23 "${OUT_APK}")"
+          printf '%s\n' "${VERIFY_V123_OUTPUT}" | tee "${RUNNER_TEMP}/apksigner-verify.txt"
+          "${BUILD_TOOLS}/apksigner" verify --verbose --print-certs --min-sdk-version 26 "${OUT_APK}" >/dev/null
+
+          printf '%s\n' "${VERIFY_V123_OUTPUT}" | grep -Eq '^Verified using v1 scheme.*:[[:space:]]*true$' \
+            || { echo "::error::APK missing required V1 signature scheme"; exit 1; }
+          printf '%s\n' "${VERIFY_V123_OUTPUT}" | grep -Eq '^Verified using v2 scheme.*:[[:space:]]*true$' \
+            || { echo "::error::APK missing required V2 signature scheme"; exit 1; }
+          printf '%s\n' "${VERIFY_V123_OUTPUT}" | grep -Eq '^Verified using v3 scheme.*:[[:space:]]*true$' \
+            || { echo "::error::APK missing required V3 signature scheme"; exit 1; }
+          ACTUAL_CERT_SHA256="$(printf '%s\n' "${VERIFY_V123_OUTPUT}" | sed -n 's/^Signer #1 certificate SHA-256 digest:[[:space:]]*//p' | head -n 1 | tr -d '[:space:]:' | tr '[:upper:]' '[:lower:]')"
+          if [ "${ACTUAL_CERT_SHA256}" != "${EXPECTED_CERT_SHA256}" ]; then
+            echo "::error::APK signer SHA-256 mismatch (actual=${ACTUAL_CERT_SHA256}, expected=${EXPECTED_CERT_SHA256})"
+            exit 1
+          fi
+
+          # Fail closed if the packaged APK is debuggable
+          BADGING_OUTPUT="$("${BUILD_TOOLS}/aapt2" dump badging "${OUT_APK}")"
+          if printf '%s\n' "${BADGING_OUTPUT}" | grep -Eq '(^|[[:space:]])application-debuggable([[:space:]]|$)'; then
+            echo "::error::Release APK must not have android:debuggable=true (application-debuggable detected)"
+            exit 1
+          fi
+
           sha256sum "${OUT_APK}" | awk '{print $1}' > "${OUT_APK}.sha256"
 
       - name: Run APK release verification gates
@@ -256,15 +296,28 @@ jobs:
         env:
           NEXT_NAME: ${{ needs.decide.outputs.next_version_name }}
           NEXT_CODE: ${{ needs.decide.outputs.next_version_code }}
+          EXPECTED_CERT_SHA256_INPUT: ${{ vars.POCKETKIT_RELEASE_CERT_SHA256 }}
         run: |
           set -euo pipefail
           APK="dist/PocketKit-${NEXT_NAME}.apk"
           MANIFEST="app/build/intermediates/merged_manifest/debug/processDebugMainManifest/AndroidManifest.xml"
           CLASSES="app/build/intermediates/javac/debug/compileDebugJavaWithJavac/classes"
           COV=".scratch/release-coverage.json"
+          DEFAULT_CERT_SHA256="36c01869c597c6a4a8db26612e75a2939d29ac2b2beca788b4c0f37fcb6347a4"
+          EXPECTED_CERT_SHA256="${EXPECTED_CERT_SHA256_INPUT:-${DEFAULT_CERT_SHA256}}"
 
           python3 tools/release-coverage.py --classes "${CLASSES}" --catalog app/src/main/assets/selected-tools.json --out "${COV}"
-          python3 tools/release-verify.py --apk "${APK}" --manifest "${MANIFEST}" --catalog app/src/main/assets/selected-tools.json --coverage "${COV}" --version-name "${NEXT_NAME}" --version-code "${NEXT_CODE}"
+          python3 tools/release-verify.py \
+            --apk "${APK}" \
+            --manifest "${MANIFEST}" \
+            --catalog app/src/main/assets/selected-tools.json \
+            --coverage "${COV}" \
+            --version-name "${NEXT_NAME}" \
+            --version-code "${NEXT_CODE}" \
+            --require-non-debuggable \
+            --apksigner "${ANDROID_HOME}/build-tools/36.0.0/apksigner" \
+            --expected-cert-sha256 "${EXPECTED_CERT_SHA256}" \
+            --min-sdk-version 26
           python3 tools/verify-proxy-apk.py "${APK}"
           python3 tools/verify-manager-release.py --apk "${APK}" --manifest "${MANIFEST}" --root .
 
@@ -291,6 +344,14 @@ jobs:
             fi
             echo ""
             echo "SHA-256: \`$(cat dist/PocketKit-${NEXT_NAME}.apk.sha256)\`"
+            if [ -f "${RUNNER_TEMP}/apksigner-verify.txt" ]; then
+              echo ""
+              echo "## 签名验证 (\`apksigner verify --verbose --print-certs --min-sdk-version 23\`)"
+              echo ""
+              echo '```text'
+              cat "${RUNNER_TEMP}/apksigner-verify.txt"
+              echo '```'
+            fi
           } > "${RUNNER_TEMP}/release-notes.md"
 
       - name: Commit version bump, tag, and publish GitHub Release
