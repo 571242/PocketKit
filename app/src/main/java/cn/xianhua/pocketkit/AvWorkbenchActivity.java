@@ -79,7 +79,7 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
     private static final int REQ_PERM_NOTIFY = 8106;
     private static final int RECORD_CHUNK_SAMPLES = 2048;
 
-    private static final String[] SUPPORTED_IDS = {"048", "V01", "V02", "080", "A08", "V03"};
+    private static final String[] SUPPORTED_IDS = {"048", "V01", "V02", "080", "A08", "V03", "V04"};
 
     public static boolean supports(String id) {
         if (id == null) return false;
@@ -151,7 +151,6 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
 
     @Override protected void onCreate(Bundle state) {
         getIntent().putExtra("title", ToolCatalog.name("V01", "影音工作台"));
-        getIntent().putExtra(WorkbenchTabBar.EXTRA_HIDE_TABS, true);
         super.onCreate(state);
         if (!supports(toolId)) {
             note("这个工具暂时不可用。");
@@ -183,7 +182,7 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
         String incomingLegacy = getIntent().getStringExtra("legacy_tool_id");
         String initialTabOverride = (incomingLegacy != null && !incomingLegacy.isEmpty())
                 ? AvDraftStore.drawerTabForLegacyId(incomingLegacy)
-                : (!"V01".equals(toolId) ? AvDraftStore.drawerTabForLegacyId(toolId) : null);
+                : (!"V01".equals(toolId) && !"V04".equals(toolId) ? AvDraftStore.drawerTabForLegacyId(toolId) : null);
 
         File filesDir = getFilesDir();
         try {
