@@ -43,6 +43,20 @@ public final class AvWorkbenchTest {
                 "AvWorkbenchActivity must integrate PR #108 AudioWorkbenchEngine");
         require(avActivity.contains("PcmTrackStore.create("),
                 "AvWorkbenchActivity must use disk-backed streaming PcmTrackStore recording");
+        int hideTabsIdx = avActivity.indexOf("WorkbenchTabBar.EXTRA_HIDE_TABS");
+        int superCreateIdx = avActivity.indexOf("super.onCreate(state);");
+        require(hideTabsIdx > 0 && superCreateIdx > hideTabsIdx,
+                "AvWorkbenchActivity must set WorkbenchTabBar.EXTRA_HIDE_TABS before super.onCreate(state)");
+
+        List<ToolCatalog.TabSpec> specialized = AvWorkbenchActivity.specializedTabs();
+        require(specialized.size() == 4,
+                "Expected 4 specialized AV tabs (V01, V03, A08, 080), got " + specialized.size());
+        java.util.List<String> specializedIds = new java.util.ArrayList<>();
+        for (ToolCatalog.TabSpec tab : specialized) {
+            specializedIds.add(tab.id);
+        }
+        require(specializedIds.equals(Arrays.asList("V01", "V03", "A08", "080")),
+                "Unexpected specialized AV tabs: " + specializedIds);
 
         String avEngine = readUtf8(root.resolve("app/src/main/java/cn/xianhua/pocketkit/av/AvMediaEngine.java"));
         require(avEngine.contains("AndroidAudioIo.exportM4a("),
