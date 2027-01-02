@@ -55,21 +55,21 @@ public final class ToolCatalog {
         group("日常效率", "037 050 051 052 053 059 060 063 066 B02 057 062 064 065 087 054 056 061 105 113 B05");
 
         // 既有合并别名（沿用同一单页工作台）
-        alias("048", "V01", "V01", "文字转语音");
-        alias("V02", "V01", "V01", "音频变声转换");
+        alias("048", "V04", "V01", "文字转语音");
+        alias("V02", "V04", "V01", "音频变声转换");
         alias("015", "I03", "I03", "图片水印");
 
-        // 1. 影音工作台 (V01): 合并 V04, V03, 080, A08 (+ 既有 048, V02)
-        workbench("V01", Arrays.asList(
-                tab("V01", "声音工作台", "AiVoiceToolsActivity"),
+        // 1. 影音工作台 (V04): 合并 V01, V03, 080, A08 (+ 既有 048, V02)
+        workbench("V04", Arrays.asList(
                 tab("V04", "影音时间轴", "AvWorkbenchActivity"),
+                tab("V01", "声音工作台", "AiVoiceToolsActivity"),
                 tab("V03", "悬浮录音", "VoiceOverlayActivity"),
                 tab("A08", "视频压缩裁剪", "MediaToolsActivity"),
                 tab("080", "视频提取音频", "MediaToolsActivity")));
-        alias("V04", "V01", "V04", "影音时间轴工作台");
-        alias("V03", "V01", "V03", "悬浮录音变声");
-        alias("080", "V01", "080", "视频提取音频");
-        alias("A08", "V01", "A08", "视频压缩与裁剪");
+        alias("V01", "V04", "V01", "声音工作台");
+        alias("V03", "V04", "V03", "悬浮录音变声");
+        alias("080", "V04", "080", "视频提取音频");
+        alias("A08", "V04", "A08", "视频压缩与裁剪");
 
         // 2. 图片编辑与压缩 (011): 合并 023, 029, 030, 032
         workbench("011", Arrays.asList(
@@ -338,7 +338,7 @@ public final class ToolCatalog {
 
     public static String name(String id, String fallback) {
         switch (id) {
-            case "V01": return "影音工作台";
+            case "V01": return "声音工作台";
             case "011": return "图片编辑与压缩";
             case "013": return "图片排版与拼图";
             case "002": return "色彩工作台";
@@ -368,7 +368,7 @@ public final class ToolCatalog {
             case "D05": return "AI 对话与 API 测试";
             case "D06": return "离线密码保险库";
             case "D07": return "TOTP 动态口令验证器";
-            case "V04": return "影音时间轴工作台";
+            case "V04": return "影音工作台";
             case "C01": return "自动化连点";
             default: return fallback;
         }
