@@ -33,7 +33,7 @@ import java.util.concurrent.TimeUnit;
  */
 public final class UpdateSheet {
     private final Activity activity;
-    private final int ink, muted, surface, accent;
+    private final int ink, muted, surface, surfaceTonal, accent, onAccent, outline;
     private final Runnable openLabs;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = new ThreadPoolExecutor(
@@ -43,16 +43,33 @@ public final class UpdateSheet {
     private EditText repository;
     private boolean busy;
 
+    public UpdateSheet(Activity activity, ToolUi.Palette palette, Runnable openLabs) {
+        ToolUi.Palette p = palette != null ? palette : ToolUi.Palette.from(activity.getResources().getConfiguration());
+        this.activity = activity;
+        this.ink = p.ink;
+        this.muted = p.muted;
+        this.surface = p.surface;
+        this.surfaceTonal = p.surfaceTonal;
+        this.accent = p.accent;
+        this.onAccent = p.onAccent;
+        this.outline = p.outline;
+        this.openLabs = openLabs;
+    }
+
     public UpdateSheet(Activity activity, int ink, int muted, int surface, int accent) {
         this(activity, ink, muted, surface, accent, null);
     }
 
     public UpdateSheet(Activity activity, int ink, int muted, int surface, int accent, Runnable openLabs) {
+        ToolUi.Palette p = ToolUi.Palette.of(ToolUi.relativeLuminance(surface) < 0.30);
         this.activity = activity;
         this.ink = ink;
         this.muted = muted;
         this.surface = surface;
+        this.surfaceTonal = p.surfaceTonal;
         this.accent = accent;
+        this.onAccent = ToolUi.onAccentColor(accent);
+        this.outline = p.outline;
         this.openLabs = openLabs;
     }
 
@@ -68,7 +85,7 @@ public final class UpdateSheet {
         if (showLabs) {
             body.addView(caption("实验室 / 归档工具", ink, 15, true), gapTop(18));
             body.addView(caption("低频离线小工具已收纳到此处以保持主目录清爽，可随时按需打开或在搜索中启用。", muted, 13, false), gapTop(4));
-            body.addView(action("打开实验室 / 归档工具", surface, accent, v -> {
+            body.addView(action("打开实验室 / 归档工具", surfaceTonal, accent, outline, dp(1), v -> {
                 if (dialogRef[0] != null) dialogRef[0].dismiss();
                 openLabs.run();
             }), gapTop(8));
@@ -91,15 +108,15 @@ public final class UpdateSheet {
         repository.setTextColor(ink);
         repository.setTextSize(14);
         repository.setPadding(dp(14), dp(12), dp(14), dp(12));
-        repository.setBackground(ToolUi.ripple(activity, surface, dp(12), muted, dp(1)));
+        repository.setBackground(ToolUi.ripple(activity, surfaceTonal, dp(12), outline, dp(1)));
         repository.setHint("571242/PocketKit");
         repository.setHintTextColor(muted);
         body.addView(repository, gapTop(8));
 
         LinearLayout actions = new LinearLayout(activity);
         actions.setOrientation(LinearLayout.HORIZONTAL);
-        actions.addView(action("检查更新", accent, ToolUi.onAccentColor(accent), v -> check()), weight(1, 0));
-        actions.addView(action("打开仓库", surface, accent, v -> openRepository()), weight(1, 8));
+        actions.addView(action("检查更新", accent, onAccent, Color.TRANSPARENT, 0, v -> check()), weight(1, 0));
+        actions.addView(action("打开仓库", surfaceTonal, accent, outline, dp(1), v -> openRepository()), weight(1, 8));
         body.addView(actions, gapTop(12));
 
         status = caption("", muted, 13, false);
@@ -218,7 +235,8 @@ public final class UpdateSheet {
         return view;
     }
 
-    private TextView action(String label, int background, int color, View.OnClickListener click) {
+    private TextView action(String label, int background, int color, int strokeColor, int strokeWidth,
+                            View.OnClickListener click) {
         TextView view = new TextView(activity);
         view.setText(label);
         view.setGravity(Gravity.CENTER);
@@ -226,7 +244,7 @@ public final class UpdateSheet {
         view.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         view.setFocusable(true);
         view.setMinHeight(dp(48));
-        view.setBackground(ToolUi.ripple(activity, background, dp(12), Color.TRANSPARENT, 0));
+        view.setBackground(ToolUi.ripple(activity, background, dp(12), strokeColor, strokeWidth));
         view.setOnClickListener(click);
         return view;
     }

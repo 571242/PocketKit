@@ -34,15 +34,18 @@ public enum TotpAlgorithm {
 
     /**
      * Parses an {@code otpauth://} algorithm identifier (case-insensitive {@code SHA1},
-     * {@code SHA256}, or {@code SHA512}).
+     * {@code SHA256}, or {@code SHA512}, with optional {@code -} or {@code _} separators).
      *
      * @throws IllegalArgumentException if the value is null, empty, or unsupported
      */
     public static TotpAlgorithm fromUriName(String value) {
-        if (value == null || value.isEmpty()) {
+        if (value == null || value.trim().isEmpty()) {
             throw new IllegalArgumentException("TOTP algorithm must not be empty");
         }
-        String normalized = value.trim().toUpperCase(Locale.ROOT);
+        String normalized = value.trim()
+                .toUpperCase(Locale.ROOT)
+                .replace("-", "")
+                .replace("_", "");
         switch (normalized) {
             case "SHA1":
                 return SHA1;

@@ -43,6 +43,13 @@ public final class MockLocationActivity extends Activity {
                 + "本工具尚未真机验收。";
     }
 
+    private ToolUi.Palette palette;
+    private int lastNightMode;
+    private String toolId;
+    private LinearLayout root;
+    private Button backBtn;
+    private TextView headingView;
+    private LinearLayout tabBarSlot;
     private int ink;
     private int base;
     private WebView web;
@@ -50,16 +57,17 @@ public final class MockLocationActivity extends Activity {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
-        boolean dark = (getResources().getConfiguration().uiMode
-                & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
-                == android.content.res.Configuration.UI_MODE_NIGHT_YES;
-        ink = Color.parseColor(dark ? "#E7EEFC" : "#172D4D");
-        int muted = Color.parseColor(dark ? "#A8B8D1" : "#61718A");
-        int surface = Color.parseColor(dark ? "#1B293E" : "#FFFFFF");
-        int accent = Color.parseColor(dark ? "#9BBCFF" : "#2264DC");
-        base = Color.parseColor(dark ? "#101B2B" : "#F3F6FB");
+        android.content.res.Configuration config = getResources().getConfiguration();
+        lastNightMode = config.uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK;
+        palette = ToolUi.Palette.from(config);
+        boolean dark = palette.dark;
+        ink = palette.ink;
+        int muted = palette.muted;
+        int surface = palette.surface;
+        int accent = palette.accent;
+        base = palette.base;
 
-        String toolId = getIntent().getStringExtra("tool_id");
+        toolId = getIntent().getStringExtra("tool_id");
         if (toolId == null) {
             toolId = "L02";
         }
@@ -75,7 +83,7 @@ public final class MockLocationActivity extends Activity {
         // 每次打开页面先扫一遍（有活会话时它自己会跳过）。
         cn.xianhua.pocketkit.mocklocation.MockLocationSession.sweepStale(this);
 
-        LinearLayout root = new LinearLayout(this);
+        root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(base);
         root.setOnApplyWindowInsetsListener((v, insets) -> {
@@ -87,26 +95,26 @@ public final class MockLocationActivity extends Activity {
 
         LinearLayout header = new LinearLayout(this);
         header.setGravity(Gravity.CENTER_VERTICAL);
-        Button back = new Button(this);
-        back.setText("返回");
-        ToolUi.text(back, accent, 15);
-        ToolUi.touch(back, dp(48));
-        back.setBackground(ToolUi.ripple(this, Color.TRANSPARENT, dp(12), Color.TRANSPARENT, 0));
-        back.setOnClickListener(v -> finish());
-        header.addView(back, new LinearLayout.LayoutParams(dp(72), dp(52)));
-        TextView heading = new TextView(this);
-        heading.setText(title);
-        ToolUi.text(heading, ink, 21);
-        heading.setTypeface(null, Typeface.BOLD);
-        header.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
+        backBtn = new Button(this);
+        backBtn.setText("返回");
+        ToolUi.text(backBtn, accent, 15);
+        ToolUi.touch(backBtn, dp(48));
+        backBtn.setBackground(ToolUi.ripple(this, Color.TRANSPARENT, dp(12), Color.TRANSPARENT, 0));
+        backBtn.setOnClickListener(v -> finish());
+        header.addView(backBtn, new LinearLayout.LayoutParams(dp(72), dp(52)));
+        headingView = new TextView(this);
+        headingView.setText(title);
+        ToolUi.text(headingView, ink, 21);
+        headingView.setTypeface(null, Typeface.BOLD);
+        header.addView(headingView, new LinearLayout.LayoutParams(0, -2, 1));
         root.addView(header);
         if (!getIntent().getBooleanExtra(WorkbenchTabBar.EXTRA_HIDE_TABS, false)) {
-            HorizontalScrollView tabBar = WorkbenchTabBar.create(this, toolId, surface, accent, muted);
-            if (tabBar != null) {
-                LinearLayout.LayoutParams tabLp = new LinearLayout.LayoutParams(-1, -2);
-                tabLp.setMargins(0, dp(2), 0, dp(6));
-                root.addView(tabBar, tabLp);
-            }
+            tabBarSlot = new LinearLayout(this);
+            tabBarSlot.setOrientation(LinearLayout.VERTICAL);
+            LinearLayout.LayoutParams tabLp = new LinearLayout.LayoutParams(-1, -2);
+            tabLp.setMargins(0, dp(2), 0, dp(6));
+            root.addView(tabBarSlot, tabLp);
+            mountWorkbenchTabBar(surface, accent, muted);
         }
 
         web = new WebView(this);
@@ -153,6 +161,43 @@ public final class MockLocationActivity extends Activity {
                     != android.content.pm.PackageManager.PERMISSION_GRANTED) {
                 requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 81);
             }
+        }
+    }
+
+    private void mountWorkbenchTabBar(int surface, int accent, int muted) {
+        if (tabBarSlot == null) return;
+        tabBarSlot.removeAllViews();
+        HorizontalScrollView tabBar = WorkbenchTabBar.create(this, toolId, surface, accent, muted);
+        if (tabBar != null) {
+            tabBarSlot.addView(tabBar, new LinearLayout.LayoutParams(-1, -2));
+        }
+    }
+
+    @Override
+    public void onConfigurationChanged(android.content.res.Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        if (newConfig == null) return;
+        int nightMode = newConfig.uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK;
+        if (nightMode == lastNightMode) return;
+        lastNightMode = nightMode;
+        palette = ToolUi.Palette.from(newConfig);
+        ink = palette.ink;
+        base = palette.base;
+        if (root != null) root.setBackgroundColor(base);
+        if (backBtn != null) {
+            backBtn.setTextColor(palette.accent);
+            backBtn.setBackground(ToolUi.ripple(this, Color.TRANSPARENT, dp(12), Color.TRANSPARENT, 0));
+        }
+        if (headingView != null) headingView.setTextColor(ink);
+        mountWorkbenchTabBar(palette.surface, palette.accent, palette.muted);
+        if (web != null) {
+            web.setBackgroundColor(base);
+            web.evaluateJavascript(
+                    "if(document.body){document.body.classList.toggle('dark'," + palette.dark + ");}",
+                    null);
+        }
+        if (Build.VERSION.SDK_INT >= 30) {
+            WindowInsetsHelper.applySystemBarAppearance(getWindow().getInsetsController(), !palette.dark);
         }
     }
 

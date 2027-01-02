@@ -226,7 +226,7 @@ public final class MainActivity extends BaseToolActivity {
         boolean hasLabs = !ToolCatalog.ARCHIVED.isEmpty();
         updateBtn.setContentDescription(hasLabs ? "设置、实验室与更新" : "关于、设置与更新");
         updateBtn.setOnClickListener(v -> new cn.xianhua.pocketkit.update.UpdateSheet(
-                this, ink, muted, surface, accent, hasLabs ? this::openLabs : null).show());
+                this, palette, hasLabs ? this::openLabs : null).show());
         heading.addView(updateBtn, new LinearLayout.LayoutParams(dp(48), dp(48)));
         topBar.addView(heading);
 
@@ -1017,7 +1017,7 @@ public final class MainActivity extends BaseToolActivity {
 
     private void openLabs() {
         if (ToolCatalog.ARCHIVED.isEmpty()) return;
-        new LabsSheet(this, prefs, tools, ink, muted, surface, accent, new LabsSheet.Listener() {
+        new LabsSheet(this, prefs, tools, palette, new LabsSheet.Listener() {
             @Override public void onOpenArchivedTool(ToolRegistry.Entry entry) { open(entry); }
             @Override public void onShowInSearchChanged(boolean enabled) { renderNow(); }
         }).show();

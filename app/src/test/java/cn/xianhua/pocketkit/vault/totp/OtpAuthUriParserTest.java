@@ -109,9 +109,11 @@ public class OtpAuthUriParserTest {
         assertParseFails("otpauth://totp/Example:alice?secret=" + RFC_SHA1_SECRET_B32 + "&digits=7", RFC_SHA1_SECRET_B32);
         assertParseFails("otpauth://totp/Example:alice?secret=" + RFC_SHA1_SECRET_B32 + "&digits=abc", RFC_SHA1_SECRET_B32);
 
-        // Non-positive or malformed periods
+        // Non-positive, out-of-range, or malformed periods
         assertParseFails("otpauth://totp/Example:alice?secret=" + RFC_SHA1_SECRET_B32 + "&period=0", RFC_SHA1_SECRET_B32);
         assertParseFails("otpauth://totp/Example:alice?secret=" + RFC_SHA1_SECRET_B32 + "&period=-30", RFC_SHA1_SECRET_B32);
+        assertParseFails("otpauth://totp/Example:alice?secret=" + RFC_SHA1_SECRET_B32 + "&period=301", RFC_SHA1_SECRET_B32);
+        assertParseFails("otpauth://totp/Example:alice?secret=" + RFC_SHA1_SECRET_B32 + "&period=600", RFC_SHA1_SECRET_B32);
         assertParseFails("otpauth://totp/Example:alice?secret=" + RFC_SHA1_SECRET_B32 + "&period=thirty", RFC_SHA1_SECRET_B32);
 
         // Missing label / malformed percent encoding / duplicate critical params / fragment
@@ -120,6 +122,34 @@ public class OtpAuthUriParserTest {
         assertParseFails("otpauth://totp/Bad%ZZLabel?secret=" + RFC_SHA1_SECRET_B32, RFC_SHA1_SECRET_B32);
         assertParseFails("otpauth://totp/Example:alice?secret=" + RFC_SHA1_SECRET_B32 + "&secret=" + RFC_SHA1_SECRET_B32, RFC_SHA1_SECRET_B32);
         assertParseFails("otpauth://totp/Example:alice?secret=" + RFC_SHA1_SECRET_B32 + "#frag", RFC_SHA1_SECRET_B32);
+    }
+
+    @Test
+    public void acceptsHyphenatedAndUnderscoredAlgorithmsAndBoundaryPeriods() {
+        TotpSpec sha1 = OtpAuthUriParser.parse(
+                "otpauth://totp/Example:alice?secret=" + RFC_SHA1_SECRET_B32 + "&algorithm=SHA-1&period=1");
+        assertEquals(TotpAlgorithm.SHA1, sha1.getAlgorithm());
+        assertEquals(1, sha1.getPeriodSeconds());
+
+        TotpSpec sha256 = OtpAuthUriParser.parse(
+                "otpauth://totp/Example:alice?secret=" + RFC_SHA1_SECRET_B32 + "&algorithm=SHA-256&period=300");
+        assertEquals(TotpAlgorithm.SHA256, sha256.getAlgorithm());
+        assertEquals(300, sha256.getPeriodSeconds());
+
+        TotpSpec sha512 = OtpAuthUriParser.parse(
+                "otpauth://totp/Example:alice?secret=" + RFC_SHA1_SECRET_B32 + "&algorithm=SHA-512");
+        assertEquals(TotpAlgorithm.SHA512, sha512.getAlgorithm());
+
+        assertEquals(TotpAlgorithm.SHA256, TotpAlgorithm.fromUriName("sha_256"));
+        assertEquals(TotpAlgorithm.SHA512, TotpAlgorithm.fromUriName("sha-512"));
+
+        byte[] raw = "12345678901234567890".getBytes(StandardCharsets.US_ASCII);
+        try {
+            new TotpSpec("Example", "alice", raw, TotpAlgorithm.SHA1, 6, 301);
+            fail("Expected IllegalArgumentException for period above MAX_PERIOD_SECONDS");
+        } catch (IllegalArgumentException expected) {
+            // expected
+        }
     }
 
     @Test
