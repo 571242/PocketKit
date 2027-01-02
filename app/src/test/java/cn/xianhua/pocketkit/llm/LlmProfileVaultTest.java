@@ -77,7 +77,7 @@ public class LlmProfileVaultTest {
             rawAfterSecondSave = Files.readAllBytes(store.getVaultFile().toPath());
         }
 
-        // Verify PKV1 default Argon2id parameters (64 MiB, 3 iterations, 1 lane) and per-save fresh salt + nonce.
+        // Verify PKV1 default Argon2id parameters (64 MiB, 3 iterations, 1 lane), salt preservation, and fresh nonce.
         Pkv1Header header1 = Pkv1Envelope.inspectHeader(rawAfterFirstSave);
         Pkv1Header header2 = Pkv1Envelope.inspectHeader(rawAfterSecondSave);
         assertEquals(Pkv1Header.DEFAULT_MEMORY_KIB, header1.getMemoryKiB());
@@ -86,8 +86,8 @@ public class LlmProfileVaultTest {
         assertEquals(Pkv1Header.DEFAULT_MEMORY_KIB, header2.getMemoryKiB());
         assertEquals(Pkv1Header.DEFAULT_ITERATIONS, header2.getIterations());
         assertEquals(Pkv1Header.DEFAULT_PARALLELISM, header2.getParallelism());
-        assertFalse("Consecutive save must use a fresh 32-byte salt",
-                Arrays.equals(header1.getSalt(), header2.getSalt()));
+        assertArrayEquals("Consecutive session save must preserve the 32-byte salt",
+                header1.getSalt(), header2.getSalt());
         assertFalse("Consecutive save must use a fresh 12-byte nonce",
                 Arrays.equals(header1.getNonce(), header2.getNonce()));
 

@@ -42,6 +42,18 @@ public final class ToolShellFeedbackTest {
         assertTrue(BaseToolActivity.shouldHideProgress(1L, 1L));
         assertFalse(BaseToolActivity.shouldHideProgress(2L, 1L));
         assertTrue(BaseToolActivity.shouldHideProgress(2L, 2L));
+
+        assertTrue(BaseToolActivity.SelectableUrlMovementMethod.isTouchWithinLineBounds(10f, 0, 100, 0f, 80f));
+        assertTrue(BaseToolActivity.SelectableUrlMovementMethod.isTouchWithinLineBounds(0f, 99, 100, 0f, 80f));
+        assertTrue(BaseToolActivity.SelectableUrlMovementMethod.isTouchWithinLineBounds(80f, 50, 100, 0f, 80f));
+        assertFalse("Trailing whitespace past lineRight must not open link",
+                BaseToolActivity.SelectableUrlMovementMethod.isTouchWithinLineBounds(80.5f, 50, 100, 0f, 80f));
+        assertFalse("Leading margin before lineLeft must not open link",
+                BaseToolActivity.SelectableUrlMovementMethod.isTouchWithinLineBounds(-1f, 50, 100, 0f, 80f));
+        assertFalse("Touch above layout top must not open link",
+                BaseToolActivity.SelectableUrlMovementMethod.isTouchWithinLineBounds(10f, -1, 100, 0f, 80f));
+        assertFalse("Touch below layout height must not open link",
+                BaseToolActivity.SelectableUrlMovementMethod.isTouchWithinLineBounds(10f, 100, 100, 0f, 80f));
     }
 
     @Test

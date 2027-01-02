@@ -721,7 +721,7 @@ public final class StampStudioActivity extends Activity {
                     worker.execute(() -> {
                         try {
                             StampLibrary.save(this, name.isEmpty() ? defaultName : name, bmp);
-                            runOnUiThread(() -> {
+                            UiLifecycle.runIfAlive(StampStudioActivity.this, () -> {
                                 bmp.recycle();
                                 toast("已保存到图章库，下次可直接点「盖章导出 → 贴图章」复用");
                             });
@@ -924,7 +924,7 @@ public final class StampStudioActivity extends Activity {
             } catch (SecurityException sec) {
                 if (local != null) {
                     final File locked = local;
-                    runOnUiThread(() -> promptPasswordToOpenBasePdf(locked));
+                    UiLifecycle.runIfAlive(StampStudioActivity.this, () -> promptPasswordToOpenBasePdf(locked));
                 } else {
                     reportError(sec);
                 }
@@ -1387,7 +1387,7 @@ public final class StampStudioActivity extends Activity {
                 PdfStampOps.applyStampsAndWatermarkToPdf(srcPdf, out, null, all, wm, encOpts);
                 final File ready = out;
                 String prefix = encOpts != null ? "已签章加密-" : "已签章水印-";
-                runOnUiThread(() -> launchSaveFile(ready, "application/pdf",
+                UiLifecycle.runIfAlive(StampStudioActivity.this, () -> launchSaveFile(ready, "application/pdf",
                         prefix + StampLibrary.defaultDateLabel() + ".pdf"));
             } catch (Exception | OutOfMemoryError ex) {
                 if (out != null) out.delete();
@@ -1458,7 +1458,7 @@ public final class StampStudioActivity extends Activity {
                     fos.write(taggedPng);
                 }
                 final File ready = out;
-                runOnUiThread(() -> launchSaveFile(ready, "image/png",
+                UiLifecycle.runIfAlive(StampStudioActivity.this, () -> launchSaveFile(ready, "image/png",
                         "已签章水印-" + StampLibrary.defaultDateLabel() + ".png"));
             } catch (Exception | OutOfMemoryError ex) {
                 if (out != null) out.delete();
@@ -1585,7 +1585,7 @@ public final class StampStudioActivity extends Activity {
                 PdfStampOps.encryptPdf(local, out, null, opts);
                 final File ready = out;
                 out = null;
-                runOnUiThread(() -> launchSaveFile(ready, "application/pdf", baseName + "-encrypted.pdf"));
+                UiLifecycle.runIfAlive(StampStudioActivity.this, () -> launchSaveFile(ready, "application/pdf", baseName + "-encrypted.pdf"));
             } catch (Exception ex) {
                 if (out != null) out.delete();
                 reportError(ex);
@@ -1611,7 +1611,7 @@ public final class StampStudioActivity extends Activity {
                 int pages = PdfStampOps.unlockPdf(local, out, pwd);
                 final File ready = out;
                 out = null;
-                runOnUiThread(() -> {
+                UiLifecycle.runIfAlive(StampStudioActivity.this, () -> {
                     toast("解密成功（共 " + pages + " 页），请选择保存位置");
                     launchSaveFile(ready, "application/pdf", baseName + "-unlocked.pdf");
                 });
@@ -1657,7 +1657,7 @@ public final class StampStudioActivity extends Activity {
             });
         } catch (IOException ex) {
             if (ex.getMessage() != null && ex.getMessage().contains("已加密")) {
-                runOnUiThread(() -> promptPasswordToInspectPdf(pdfFile, name));
+                UiLifecycle.runIfAlive(StampStudioActivity.this, () -> promptPasswordToInspectPdf(pdfFile, name));
             } else {
                 pdfFile.delete();
                 reportError(ex);
@@ -1816,12 +1816,12 @@ public final class StampStudioActivity extends Activity {
                     PdfStampOps.RemoveResult res = PdfStampOps.removeMarkedLayersFromPdf(pdf, out, pwd, true, true);
                     if (res.removedBlocks == 0) {
                         out.delete();
-                        runOnUiThread(() -> toast("未找到可移除的 PocketKit 标记图层"));
+                        UiLifecycle.runIfAlive(StampStudioActivity.this, () -> toast("未找到可移除的 PocketKit 标记图层"));
                         return;
                     }
                     final File ready = out;
                     out = null;
-                    runOnUiThread(() -> {
+                    UiLifecycle.runIfAlive(StampStudioActivity.this, () -> {
                         toast("已移除 " + res.removedBlocks + " 个标记图层（涉及 " + res.modifiedPages + " 页）");
                         launchSaveFile(ready, "application/pdf", baseName + "-cleaned.pdf");
                     });
@@ -1845,7 +1845,7 @@ public final class StampStudioActivity extends Activity {
                     }
                     final File ready = out;
                     out = null;
-                    runOnUiThread(() -> launchSaveFile(ready, "image/png", baseName + "-cleaned.png"));
+                    UiLifecycle.runIfAlive(StampStudioActivity.this, () -> launchSaveFile(ready, "image/png", baseName + "-cleaned.png"));
                 } catch (Exception ex) {
                     if (out != null) out.delete();
                     reportError(ex);
@@ -1939,7 +1939,7 @@ public final class StampStudioActivity extends Activity {
                     }
                 }
                 final File ready = out;
-                runOnUiThread(() -> launchSaveFile(ready, "image/png", fileName));
+                UiLifecycle.runIfAlive(StampStudioActivity.this, () -> launchSaveFile(ready, "image/png", fileName));
             } catch (Exception ex) {
                 if (out != null) out.delete();
                 reportError(ex);
@@ -2000,7 +2000,7 @@ public final class StampStudioActivity extends Activity {
                 worker.execute(() -> {
                     try {
                         MediaIo.publish(this, uri, file);
-                        runOnUiThread(() -> toast("已保存：" + name + "（原文件未修改）"));
+                        UiLifecycle.runIfAlive(StampStudioActivity.this, () -> toast("已保存：" + name + "（原文件未修改）"));
                     } catch (Exception ex) {
                         reportError(ex);
                     } finally {

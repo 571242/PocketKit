@@ -1,5 +1,7 @@
 package cn.xianhua.pocketkit.device;
 
+
+import cn.xianhua.pocketkit.UiLifecycle;
 import android.app.Activity;
 import android.content.Context;
 import android.content.SharedPreferences;
@@ -150,7 +152,7 @@ public final class WolSubnetTool {
                     sb.append("广播地址：").append(broadcast).append(':').append(port).append('\n');
                     sb.append("数据包长：").append(packet.length).append(" 字节（6×0xFF + 16×MAC）\n");
                     sb.append("报文预览：").append(WolSubnetCore.magicPacketPreviewHex(packet));
-                    activity.runOnUiThread(() -> ui.show(sb.toString()));
+                    UiLifecycle.runIfAlive(activity, () -> ui.show(sb.toString()));
                 } catch (Exception ex) {
                     recordHistory(prefs, new WolSubnetCore.WakeRecord(
                             System.currentTimeMillis(), deviceName, normalizedMac, broadcast, port, false,
@@ -177,7 +179,7 @@ public final class WolSubnetTool {
             cancelFlag.set(false);
             ui.background(() -> {
                 byte[] packet = WolSubnetCore.sendMagicPacket(normalizedMac, broadcast, port);
-                activity.runOnUiThread(() -> ui.show("已向 " + broadcast + ":" + port + " 发送 102 字节魔术包（"
+                UiLifecycle.runIfAlive(activity, () -> ui.show("已向 " + broadcast + ":" + port + " 发送 102 字节魔术包（"
                         + normalizedMac + "），正在探测 " + targetIp + " 是否上线…"));
 
                 ProbeOutcome outcome = waitForHostOnline(targetIp, cancelFlag);
@@ -196,7 +198,7 @@ public final class WolSubnetTool {
                 sb.append("探测目标：").append(targetIp).append('\n');
                 sb.append("在线状态：").append(outcome.online ? "已上线" : (cancelFlag.get() ? "已中止" : "暂未响应")).append('\n');
                 sb.append("探测详情：").append(outcome.detail);
-                activity.runOnUiThread(() -> ui.show(sb.toString()));
+                UiLifecycle.runIfAlive(activity, () -> ui.show(sb.toString()));
             });
         });
 

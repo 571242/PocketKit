@@ -354,4 +354,90 @@ public class TotpSessionStateTest {
         assertTrue(afterDelete.getEntries().get(0).isDeleted());
         assertTrue(afterDelete.listAuthenticatorItems().isEmpty());
     }
+
+    @Test
+    public void hasSameEntryOrderDetectsStructuralChangesAndReorders() {
+        assertTrue(TotpActivity.hasSameEntryOrder(
+                Arrays.asList("entry-1", "entry-2"),
+                Arrays.asList("entry-1", "entry-2")));
+        assertTrue(TotpActivity.hasSameEntryOrder(
+                Collections.<String>emptyList(),
+                Collections.<String>emptyList()));
+
+        assertFalse("Reordered entries must trigger rebuild",
+                TotpActivity.hasSameEntryOrder(
+                        Arrays.asList("entry-1", "entry-2"),
+                        Arrays.asList("entry-2", "entry-1")));
+        assertFalse("Added entry must trigger rebuild",
+                TotpActivity.hasSameEntryOrder(
+                        Collections.singletonList("entry-1"),
+                        Arrays.asList("entry-1", "entry-2")));
+        assertFalse("Removed entry must trigger rebuild",
+                TotpActivity.hasSameEntryOrder(
+                        Arrays.asList("entry-1", "entry-2"),
+                        Collections.singletonList("entry-1")));
+        assertFalse("Empty to non-empty transition must trigger rebuild",
+                TotpActivity.hasSameEntryOrder(
+                        Collections.<String>emptyList(),
+                        Collections.singletonList("entry-1")));
+        assertFalse("Null collections must not match",
+                TotpActivity.hasSameEntryOrder(null, Collections.singletonList("entry-1")));
+        assertFalse("Null target list must not match",
+                TotpActivity.hasSameEntryOrder(Collections.singletonList("entry-1"), null));
+    }
+
+    @Test
+    public void shouldUpdateTextSkipsUnchangedTextToAvoidAccessibilityChurn() {
+        assertFalse(TotpActivity.shouldUpdateText("123 456", "123 456"));
+        assertTrue(TotpActivity.shouldUpdateText("123 456", "654 321"));
+        assertTrue(TotpActivity.shouldUpdateText(null, "123 456"));
+        assertFalse(TotpActivity.shouldUpdateText("", null));
+        assertTrue(TotpActivity.shouldUpdateText("123 456", null));
+    }
+
+    @Test
+    public void totpTickRunnableUpdatesCardsInPlaceWithoutRebuildingViews() throws Exception {
+        String source = TestPaths.readRepoFile(
+                "app/src/main/java/cn/xianhua/pocketkit/totp/TotpActivity.java");
+
+        int tickIdx = source.indexOf("private final Runnable totpTickRunnable");
+        int listenerIdx = source.indexOf("private final VaultSessionManager.SessionListener vaultListener");
+        assertTrue(tickIdx > 0 && listenerIdx > tickIdx);
+        String tickBody = source.substring(tickIdx, listenerIdx);
+        assertTrue("totpTickRunnable must call updateAccountCardTicks()",
+                tickBody.contains("updateAccountCardTicks();"));
+        assertFalse("totpTickRunnable must not rebuild cards via renderAccountCards()",
+                tickBody.contains("renderAccountCards("));
+        assertFalse("totpTickRunnable must not call removeAllViews()",
+                tickBody.contains("removeAllViews("));
+
+        int updateIdx = source.indexOf("private void updateAccountCardTicks()");
+        int formatIdx = source.indexOf("private static String formatCode(");
+        assertTrue(updateIdx > 0 && formatIdx > updateIdx);
+        String updateBody = source.substring(updateIdx, formatIdx);
+        assertFalse("updateAccountCardTicks must not call removeAllViews()",
+                updateBody.contains("removeAllViews("));
+        assertTrue("updateAccountCardTicks must update codeView conditionally",
+                updateBody.contains("shouldUpdateText(holder.codeView.getText(), formattedCode)"));
+        assertTrue("updateAccountCardTicks must update timerView text and color in place",
+                updateBody.contains("holder.timerView.setText(timerText)")
+                        && updateBody.contains("holder.timerView.setTextColor(timerColor)"));
+
+        int clearIdx = source.indexOf("private void clearSensitiveViewsAndLockUi(");
+        int showLockedIdx = source.indexOf("private void showLockedUi(");
+        assertTrue(clearIdx > 0 && showLockedIdx > clearIdx);
+        String clearBody = source.substring(clearIdx, showLockedIdx);
+        int clearHoldersPos = clearBody.indexOf("clearCardHolders();");
+        int removeViewsPos = clearBody.indexOf("accountListContainer.removeAllViews();");
+        assertTrue("clearSensitiveViewsAndLockUi must clear cardHolders before removeAllViews",
+                clearHoldersPos >= 0 && removeViewsPos > clearHoldersPos);
+
+        int holderFactoryIdx = source.indexOf("private AccountCardHolder createAccountCardHolder(");
+        assertTrue(holderFactoryIdx > 0 && updateIdx > holderFactoryIdx);
+        String holderFactoryBody = source.substring(holderFactoryIdx, updateIdx);
+        assertTrue("Card click listener must read holder.item dynamically and compute current code",
+                holderFactoryBody.contains("holder.item")
+                        && holderFactoryBody.contains("current.isWiped()")
+                        && holderFactoryBody.contains("current.generateCode("));
+    }
 }

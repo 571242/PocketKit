@@ -1,5 +1,7 @@
 package cn.xianhua.pocketkit.device;
 
+
+import cn.xianhua.pocketkit.UiLifecycle;
 import android.app.ActivityManager;
 import android.content.ClipData;
 import android.content.ClipboardManager;
@@ -57,7 +59,7 @@ public final class DeviceInfoTool {
 
         Runnable refreshTask = () -> ui.background(() -> {
             String report = collectReport(ui.activity());
-            ui.activity().runOnUiThread(() -> {
+            UiLifecycle.runIfAlive(ui.activity(), () -> {
                 lastReport[0] = report;
                 ui.show(report);
             });

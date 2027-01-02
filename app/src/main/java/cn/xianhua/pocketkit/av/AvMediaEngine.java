@@ -12,12 +12,12 @@ import android.os.Build;
 
 import java.io.File;
 import java.io.IOException;
-import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
 import cn.xianhua.pocketkit.media.Cancel;
+import cn.xianhua.pocketkit.media.SampleBuffer;
 import cn.xianhua.pocketkit.media.SampleFlags;
 import cn.xianhua.pocketkit.media.video.LosslessRemuxer;
 import cn.xianhua.pocketkit.media.video.VideoEditSpec;
@@ -349,7 +349,8 @@ public final class AvMediaEngine {
 
     /**
      * Extracts the audio track from a video/audio source into {@code outFile}.
-     * Delegates full-span extraction to {@link LosslessRemuxer#extractAudio}.
+     * Delegates both full-span and trimmed extraction to {@link LosslessRemuxer#extractAudio}
+     * so container format selection and dynamic {@link SampleBuffer} sizing are shared.
      */
     public static String extractAudio(Context context, Uri uri, long startMs, long endMs,
                                       long totalDurationMs, File outFile, Cancel cancel) throws Exception {
@@ -357,64 +358,7 @@ public final class AvMediaEngine {
         if (fullSpan) {
             return LosslessRemuxer.extractAudio(context, uri, outFile, cancel, null);
         }
-        MediaExtractor extractor = new MediaExtractor();
-        MediaMuxer muxer = null;
-        boolean muxerStarted = false;
-        try {
-            extractor.setDataSource(context, uri, null);
-            int audioTrack = -1;
-            MediaFormat audioFormat = null;
-            for (int i = 0; i < extractor.getTrackCount(); i++) {
-                MediaFormat fmt = extractor.getTrackFormat(i);
-                String mime = fmt.getString(MediaFormat.KEY_MIME);
-                if (mime != null && mime.startsWith("audio/")) {
-                    audioTrack = i;
-                    audioFormat = fmt;
-                    break;
-                }
-            }
-            if (audioTrack < 0 || audioFormat == null) throw new IOException("该文件没有音轨，无法提取音频。");
-            muxer = new MediaMuxer(outFile.getAbsolutePath(), MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
-            int dst = muxer.addTrack(audioFormat);
-            extractor.selectTrack(audioTrack);
-            long startUs = Math.max(0L, startMs) * 1000L;
-            long endUs = endMs <= 0L || endMs >= OPEN_END_MS ? Long.MAX_VALUE : endMs * 1000L;
-            extractor.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
-            muxer.start();
-            muxerStarted = true;
-
-            MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
-            ByteBuffer buffer = ByteBuffer.allocate(512 * 1024);
-            long written = 0;
-            long baseUs = -1L;
-            while (true) {
-                if (cancel != null) cancel.check();
-                long pts = extractor.getSampleTime();
-                if (pts < 0 || pts > endUs) break;
-                int size = extractor.readSampleData(buffer, 0);
-                if (size < 0) break;
-                if (baseUs < 0L) baseUs = pts;
-                info.offset = 0;
-                info.size = size;
-                info.presentationTimeUs = Math.max(0L, pts - baseUs);
-                info.flags = SampleFlags.forMuxer(extractor.getSampleFlags());
-                muxer.writeSampleData(dst, buffer, info);
-                written += size;
-                extractor.advance();
-            }
-            if (written == 0) throw new IOException("所选时间段内没有可提取的音频数据");
-            muxer.stop();
-            muxerStarted = false;
-            return audioFormat.getString(MediaFormat.KEY_MIME);
-        } finally {
-            extractor.release();
-            if (muxer != null) {
-                if (muxerStarted) {
-                    try { muxer.stop(); } catch (Exception ignored) { }
-                }
-                try { muxer.release(); } catch (Exception ignored) { }
-            }
-        }
+        return LosslessRemuxer.extractAudio(context, uri, outFile, startMs, endMs, cancel, null);
     }
 
     /**
@@ -437,12 +381,14 @@ public final class AvMediaEngine {
             muxer = new MediaMuxer(outFile.getAbsolutePath(), MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
             int videoTrack = -1;
             int outVideoTrack = -1;
+            MediaFormat videoFmt = null;
             int rotation = 0;
             for (int i = 0; i < extractor.getTrackCount(); i++) {
                 MediaFormat fmt = extractor.getTrackFormat(i);
                 String mime = fmt.getString(MediaFormat.KEY_MIME);
                 if (mime != null && mime.startsWith("video/")) {
                     videoTrack = i;
+                    videoFmt = fmt;
                     outVideoTrack = muxer.addTrack(fmt);
                     if (fmt.containsKey(MediaFormat.KEY_ROTATION)) {
                         rotation = fmt.getInteger(MediaFormat.KEY_ROTATION);
@@ -450,7 +396,9 @@ public final class AvMediaEngine {
                     break;
                 }
             }
-            if (videoTrack < 0 || outVideoTrack < 0) throw new IOException("该文件没有视频轨道。");
+            if (videoTrack < 0 || outVideoTrack < 0 || videoFmt == null) {
+                throw new IOException("该文件没有视频轨道。");
+            }
             if (rotation != 0) muxer.setOrientationHint(rotation);
 
             long startUs = safeStartMs * 1000L;
@@ -464,23 +412,24 @@ public final class AvMediaEngine {
             muxerStarted = true;
 
             MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
-            ByteBuffer buffer = ByteBuffer.allocate(1024 * 1024);
+            SampleBuffer sampleBuffer = SampleBuffer.forVideo(videoFmt);
+            long videoStopUs = VideoTranscoder.reorderLimitUs(endUs);
             long written = 0;
             while (true) {
                 if (cancel != null) cancel.check();
                 long pts = extractor.getSampleTime();
-                if (pts < 0 || pts > endUs) break;
-                int size = extractor.readSampleData(buffer, 0);
-                if (size < 0) break;
-                if (pts < baseUs) {
+                if (pts < 0L || pts > videoStopUs) break;
+                if (pts > endUs || pts < baseUs) {
                     extractor.advance();
                     continue;
                 }
+                int size = sampleBuffer.readSample(extractor);
+                if (size < 0) break;
                 info.offset = 0;
                 info.size = size;
                 info.presentationTimeUs = pts - baseUs;
                 info.flags = SampleFlags.forMuxer(extractor.getSampleFlags());
-                muxer.writeSampleData(outVideoTrack, buffer, info);
+                muxer.writeSampleData(outVideoTrack, sampleBuffer.buffer(), info);
                 written += size;
                 extractor.advance();
             }
@@ -494,6 +443,142 @@ public final class AvMediaEngine {
                     try { muxer.stop(); } catch (Exception ignored) { }
                 }
                 try { muxer.release(); } catch (Exception ignored) { }
+            }
+        }
+    }
+
+    /** Pure-Java sample stream abstraction for interleaving remuxed video and replacement audio. */
+    public interface SampleStream {
+        /** Returns the current sample timestamp in microseconds, or {@code -1} on EOF. */
+        long sampleTimeUs();
+
+        /**
+         * Reads and writes the current sample with the given rebased presentation timestamp.
+         *
+         * @return {@code true} if a sample was written, or {@code false} on EOF.
+         */
+        boolean writeSample(long rebasedPtsUs) throws Exception;
+
+        /** Advances the stream to the next sample. */
+        void advance();
+    }
+
+    /**
+     * Pure-Java chronological merge helper for {@link #replaceVideoAudio}.
+     *
+     * <p>Drains video B-frames up to {@link VideoTranscoder#reorderLimitUs(long)} while skipping
+     * out-of-range frames ({@code pts > endUs} or {@code pts < baseVideoUs}), interleaves video
+     * and audio samples in ascending rebased PTS order, continues writing remaining video if audio
+     * ends early, and caps trailing audio at {@code maxVideoPts + lastVideoFrameDurationUs}
+     * (falling back to {@code fallbackFrameDurationUs} or {@code maxVideoPts} for single-frame
+     * video without frame-rate metadata).
+     *
+     * @return the number of video samples written
+     */
+    public static long interleaveReplacedAudio(
+            SampleStream video,
+            SampleStream audio,
+            long baseVideoUs,
+            long endUs,
+            long fallbackFrameDurationUs,
+            Cancel cancel) throws Exception {
+        long videoStopUs = VideoTranscoder.reorderLimitUs(endUs);
+        long videoPts = advanceToValidVideo(video, baseVideoUs, endUs, videoStopUs, cancel);
+        long baseAudioUs = -1L;
+        long audioPts = -1L;
+        long firstAudioRaw = audio.sampleTimeUs();
+        if (firstAudioRaw >= 0L) {
+            baseAudioUs = firstAudioRaw;
+            audioPts = 0L;
+        }
+
+        long videoSamplesWritten = 0L;
+        long maxVideoPts = -1L;
+        long prevMaxVideoPts = -1L;
+
+        while (videoPts >= 0L || audioPts >= 0L) {
+            if (cancel != null) cancel.check();
+            if (videoPts >= 0L && (audioPts < 0L || videoPts <= audioPts)) {
+                if (!video.writeSample(videoPts)) {
+                    videoPts = -1L;
+                    continue;
+                }
+                videoSamplesWritten++;
+                if (videoPts > maxVideoPts) {
+                    if (maxVideoPts >= 0L) {
+                        prevMaxVideoPts = maxVideoPts;
+                    }
+                    maxVideoPts = videoPts;
+                } else if (videoPts < maxVideoPts && videoPts > prevMaxVideoPts) {
+                    prevMaxVideoPts = videoPts;
+                }
+                video.advance();
+                videoPts = advanceToValidVideo(video, baseVideoUs, endUs, videoStopUs, cancel);
+            } else if (audioPts >= 0L) {
+                if (videoPts < 0L) {
+                    if (videoSamplesWritten == 0L) {
+                        break;
+                    }
+                    long lastFrameDurationUs = prevMaxVideoPts >= 0L
+                            ? (maxVideoPts - prevMaxVideoPts)
+                            : Math.max(0L, fallbackFrameDurationUs);
+                    long audioCapUs = (lastFrameDurationUs > 0L
+                            && maxVideoPts <= Long.MAX_VALUE - lastFrameDurationUs)
+                            ? maxVideoPts + lastFrameDurationUs
+                            : maxVideoPts;
+                    if (audioPts > audioCapUs) {
+                        break;
+                    }
+                }
+                if (!audio.writeSample(audioPts)) {
+                    audioPts = -1L;
+                    continue;
+                }
+                audio.advance();
+                long nextAudioRaw = audio.sampleTimeUs();
+                if (nextAudioRaw < 0L) {
+                    audioPts = -1L;
+                } else {
+                    audioPts = Math.max(0L, nextAudioRaw - baseAudioUs);
+                }
+            }
+        }
+        return videoSamplesWritten;
+    }
+
+    private static long advanceToValidVideo(
+            SampleStream video,
+            long baseVideoUs,
+            long endUs,
+            long videoStopUs,
+            Cancel cancel) throws Exception {
+        while (true) {
+            if (cancel != null) cancel.check();
+            long pts = video.sampleTimeUs();
+            if (pts < 0L || pts > videoStopUs) {
+                return -1L;
+            }
+            if (pts > endUs || pts < baseVideoUs) {
+                video.advance();
+                continue;
+            }
+            return pts - baseVideoUs;
+        }
+    }
+
+    private static long extractFrameDurationUs(MediaFormat videoFmt) {
+        if (videoFmt == null || !videoFmt.containsKey(MediaFormat.KEY_FRAME_RATE)) {
+            return 0L;
+        }
+        try {
+            int fps = videoFmt.getInteger(MediaFormat.KEY_FRAME_RATE);
+            return fps > 0 ? 1_000_000L / fps : 0L;
+        } catch (RuntimeException ignored) {
+            try {
+                float fps = videoFmt.getFloat(MediaFormat.KEY_FRAME_RATE);
+                return fps > 0f ? Math.round(1_000_000.0 / fps) : 0L;
+            } catch (RuntimeException ignoredAgain) {
+                return 0L;
             }
         }
     }
@@ -537,72 +622,89 @@ public final class AvMediaEngine {
             if (audioTrack < 0 || audioFmt == null) throw new IOException("替换音频文件中没有可用音轨。");
 
             muxer = new MediaMuxer(outFile.getAbsolutePath(), MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
-            int outVideo = muxer.addTrack(videoFmt);
-            int outAudio;
+            final MediaMuxer activeMuxer = muxer;
+            final int outVideo = activeMuxer.addTrack(videoFmt);
+            final int outAudio;
             try {
-                outAudio = muxer.addTrack(audioFmt);
+                outAudio = activeMuxer.addTrack(audioFmt);
             } catch (Exception unsupportedFormat) {
                 throw new IOException("MP4 容器不支持直接封装该音频格式（"
                         + audioFmt.getString(MediaFormat.KEY_MIME) + "），请先在「转换」标签转为 M4A 后再替换。", unsupportedFormat);
             }
-            if (rotation != 0) muxer.setOrientationHint(rotation);
+            if (rotation != 0) activeMuxer.setOrientationHint(rotation);
 
             long startUs = Math.max(0L, startMs) * 1000L;
             long endUs = endMs <= 0L || endMs >= OPEN_END_MS ? Long.MAX_VALUE : endMs * 1000L;
-            long spanUs = endUs == Long.MAX_VALUE ? Long.MAX_VALUE : Math.max(0L, endUs - startUs);
 
             videoEx.selectTrack(videoTrack);
             videoEx.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
             long baseVideoUs = videoEx.getSampleTime();
             if (baseVideoUs < 0L) throw new IOException("所选时间段内没有可复制的视频数据");
 
-            muxer.start();
-            muxerStarted = true;
-
-            MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
-            ByteBuffer buffer = ByteBuffer.allocate(1024 * 1024);
-
-            long maxVideoPts = 0L;
-            while (true) {
-                if (cancel != null) cancel.check();
-                long pts = videoEx.getSampleTime();
-                if (pts < 0 || pts > endUs) break;
-                int size = videoEx.readSampleData(buffer, 0);
-                if (size < 0) break;
-                if (pts < baseVideoUs) {
-                    videoEx.advance();
-                    continue;
-                }
-                info.offset = 0;
-                info.size = size;
-                info.presentationTimeUs = pts - baseVideoUs;
-                maxVideoPts = Math.max(maxVideoPts, info.presentationTimeUs);
-                info.flags = SampleFlags.forMuxer(videoEx.getSampleFlags());
-                muxer.writeSampleData(outVideo, buffer, info);
-                videoEx.advance();
-            }
-
-            long audioLimitUs = spanUs == Long.MAX_VALUE ? (maxVideoPts > 0L ? maxVideoPts : Long.MAX_VALUE) : spanUs;
             audioEx.selectTrack(audioTrack);
             audioEx.seekTo(0L, MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
-            long baseAudioUs = -1L;
-            while (true) {
-                if (cancel != null) cancel.check();
-                long pts = audioEx.getSampleTime();
-                if (pts < 0) break;
-                if (baseAudioUs < 0L) baseAudioUs = pts;
-                long rebased = Math.max(0L, pts - baseAudioUs);
-                if (rebased > audioLimitUs) break;
-                int size = audioEx.readSampleData(buffer, 0);
-                if (size < 0) break;
-                info.offset = 0;
-                info.size = size;
-                info.presentationTimeUs = rebased;
-                info.flags = SampleFlags.forMuxer(audioEx.getSampleFlags());
-                muxer.writeSampleData(outAudio, buffer, info);
-                audioEx.advance();
+
+            activeMuxer.start();
+            muxerStarted = true;
+
+            final MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+            final SampleBuffer sampleBuffer = SampleBuffer.forVideo(videoFmt, audioFmt);
+            long fallbackFrameDurationUs = extractFrameDurationUs(videoFmt);
+
+            SampleStream videoStream = new SampleStream() {
+                @Override
+                public long sampleTimeUs() {
+                    return videoEx.getSampleTime();
+                }
+
+                @Override
+                public boolean writeSample(long rebasedPtsUs) throws Exception {
+                    int size = sampleBuffer.readSample(videoEx);
+                    if (size < 0) return false;
+                    info.offset = 0;
+                    info.size = size;
+                    info.presentationTimeUs = rebasedPtsUs;
+                    info.flags = SampleFlags.forMuxer(videoEx.getSampleFlags());
+                    activeMuxer.writeSampleData(outVideo, sampleBuffer.buffer(), info);
+                    return true;
+                }
+
+                @Override
+                public void advance() {
+                    videoEx.advance();
+                }
+            };
+
+            SampleStream audioStream = new SampleStream() {
+                @Override
+                public long sampleTimeUs() {
+                    return audioEx.getSampleTime();
+                }
+
+                @Override
+                public boolean writeSample(long rebasedPtsUs) throws Exception {
+                    int size = sampleBuffer.readSample(audioEx);
+                    if (size < 0) return false;
+                    info.offset = 0;
+                    info.size = size;
+                    info.presentationTimeUs = rebasedPtsUs;
+                    info.flags = SampleFlags.forMuxer(audioEx.getSampleFlags());
+                    activeMuxer.writeSampleData(outAudio, sampleBuffer.buffer(), info);
+                    return true;
+                }
+
+                @Override
+                public void advance() {
+                    audioEx.advance();
+                }
+            };
+
+            long videoWritten = interleaveReplacedAudio(
+                    videoStream, audioStream, baseVideoUs, endUs, fallbackFrameDurationUs, cancel);
+            if (videoWritten == 0L) {
+                throw new IOException("所选时间段内没有可复制的视频数据");
             }
-            muxer.stop();
+            activeMuxer.stop();
             muxerStarted = false;
         } finally {
             videoEx.release();

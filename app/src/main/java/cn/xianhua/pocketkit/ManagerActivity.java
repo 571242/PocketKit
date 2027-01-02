@@ -916,9 +916,10 @@ public final class ManagerActivity extends BaseToolActivity {
             @Override
             public void requestAddSafTree(int paneIndex) {
                 pickPane = paneIndex;
-                startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+                Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
                         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                                | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION), TREE);
+                                | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
+                UiLifecycle.startActivityForResultSafe(ManagerActivity.this, intent, TREE, () -> pickPane = active, ManagerActivity.this::error);
             }
 
             @Override
@@ -1697,10 +1698,11 @@ public final class ManagerActivity extends BaseToolActivity {
 
     private void pick(String mode) {
         pendingMode = mode;
-        startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT)
                 .addCategory(Intent.CATEGORY_OPENABLE)
                 .setType("*/*")
-                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), FILE);
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        UiLifecycle.startActivityForResultSafe(this, intent, FILE, () -> pendingMode = "", this::error);
     }
 
     @Override

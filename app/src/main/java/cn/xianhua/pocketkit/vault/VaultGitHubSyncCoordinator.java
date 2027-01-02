@@ -28,6 +28,17 @@ public final class VaultGitHubSyncCoordinator {
     }
 
     /**
+     * Verifies that the configured GitHub repository is strictly private before any upload,
+     * download, history listing, or rollback executes.
+     */
+    public VaultGitHubSyncClient.RepositoryStatus verifyPrivateRepository(
+            VaultGitHubConfig config,
+            String pat) throws VaultSyncException {
+        Objects.requireNonNull(config, "config");
+        return syncClient.verifyPrivateRepository(config, pat);
+    }
+
+    /**
      * Pushes the local encrypted {@code PKV1} vault to GitHub using the last tracked remote blob SHA.
      *
      * <p>If GitHub returns HTTP 409 or 422, returns a conflict {@link VaultGitHubSyncClient.SyncPushResult}
