@@ -16,6 +16,7 @@ import android.text.util.Linkify;
 import android.view.View;
 import android.view.WindowInsets;
 import android.widget.*;
+import cn.xianhua.pocketkit.vault.SensitiveClipboardHelper;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicLong;
@@ -293,6 +294,14 @@ public abstract class BaseToolActivity extends Activity {
         } catch (RuntimeException ex) {
             finishBackgroundJob(token);
             fail(ex);
+        }
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) {
+            SensitiveClipboardHelper.flushPendingClearIfDue(this);
         }
     }
 

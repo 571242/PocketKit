@@ -267,6 +267,14 @@ public final class VaultActivity extends Activity {
     }
 
     @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) {
+            SensitiveClipboardHelper.flushPendingClearIfDue(this);
+        }
+    }
+
+    @Override
     protected void onStop() {
         cancelActiveBiometric();
         sessionManager.removeListener(sessionListener);
