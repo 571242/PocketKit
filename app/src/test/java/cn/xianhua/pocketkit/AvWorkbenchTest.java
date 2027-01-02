@@ -14,6 +14,7 @@ import java.util.List;
 
 import cn.xianhua.pocketkit.av.AvDraftStore;
 import cn.xianhua.pocketkit.av.AvMediaEngine;
+import cn.xianhua.pocketkit.av.AvPreviewController;
 import cn.xianhua.pocketkit.av.AvTimelineMath;
 import cn.xianhua.pocketkit.media.Cancel;
 import cn.xianhua.pocketkit.media.video.VideoTranscoder;
@@ -78,6 +79,18 @@ public final class AvWorkbenchTest {
         String avPreview = readUtf8(root.resolve("app/src/main/java/cn/xianhua/pocketkit/av/AvPreviewController.java"));
         require(avPreview.contains("StreamingAudioPlayer"),
                 "AvPreviewController must delegate audio playback to PR #96 StreamingAudioPlayer");
+        require(avPreview.contains("processedTrimmed"),
+                "AvPreviewController must track processedTrimmed to prevent double-slicing");
+        require(avPreview.contains("this.videoUri = null;"),
+                "AvPreviewController must clear videoUri when switching to audio preview");
+        int normIdx = avActivity.indexOf("private void runAudioNormalize()");
+        int extractIdx = avActivity.indexOf("private void runExtractAudio()");
+        require(normIdx >= 0 && extractIdx > normIdx, "Could not locate runAudioNormalize in AvWorkbenchActivity");
+        String normBody = avActivity.substring(normIdx, extractIdx);
+        require(normBody.contains("previewController.loadAudio(origSource, outStore, nextTrimmed)"),
+                "runAudioNormalize must load both A and B sources via previewController.loadAudio");
+        require(!normBody.contains("previewController.setProcessedAudio("),
+                "runAudioNormalize must not rely on setProcessedAudio without loading originalAudio");
 
         // Owner features and existing routes must remain untouched (additive only).
         String aiVoice = readUtf8(root.resolve("app/src/main/java/cn/xianhua/pocketkit/AiVoiceToolsActivity.java"));
@@ -200,6 +213,81 @@ public final class AvWorkbenchTest {
         } finally {
             deleteRecursively(tmpDir.toFile());
         }
+    }
+
+    @Test
+    public void verifyPreviewWindowSelectionAndProportionalMapping() throws Exception {
+        int rate = 16000;
+        // 10s original audio where each sample encodes its frame index / 1e6
+        float[] origSamples = new float[rate * 10];
+        for (int i = 0; i < origSamples.length; i++) {
+            origSamples[i] = i / 1_000_000f;
+        }
+        // 2s already-trimmed processed clip (e.g., trimmed from [5000ms, 7000ms])
+        float[] trimmedSamples = new float[rate * 2];
+        for (int i = 0; i < trimmedSamples.length; i++) {
+            trimmedSamples[i] = 0.5f + (i / 1_000_000f);
+        }
+        PcmFrameSource original = AvMediaEngine.asFrameSource(new AvMediaEngine.AudioData(origSamples, rate));
+        PcmFrameSource fullProcessed = AvMediaEngine.asFrameSource(new AvMediaEngine.AudioData(origSamples, rate));
+        PcmFrameSource trimmedProcessed = AvMediaEngine.asFrameSource(new AvMediaEngine.AudioData(trimmedSamples, rate));
+
+        // 1. Full-span processed audio is sliced by [trimStartMs, trimEndMs]
+        PcmFrameSource fullWindow = AvPreviewController.selectWindowedAudioSource(
+                original, fullProcessed, true, false, 2_000L, 6_000L);
+        require(fullWindow != null && fullWindow.totalFrames() == rate * 4L,
+                "Expected full-span processed window of 4s (64000 frames), got "
+                        + (fullWindow == null ? -1 : fullWindow.totalFrames()));
+
+        // 2. Already-trimmed processed audio is NOT double-sliced even when trimStartMs > trimmed duration
+        PcmFrameSource trimmedWindow = AvPreviewController.selectWindowedAudioSource(
+                original, trimmedProcessed, true, true, 5_000L, 7_000L);
+        require(trimmedWindow == trimmedProcessed && trimmedWindow.totalFrames() == rate * 2L,
+                "Expected trimmed processed clip returned directly with 32000 frames, got "
+                        + (trimmedWindow == null ? -1 : trimmedWindow.totalFrames()));
+        float[] probe = new float[1];
+        require(trimmedWindow.readFrames(0L, probe, 1) == 1 && Math.abs(probe[0] - 0.5f) < 1e-6f,
+                "Expected trimmed processed clip to start at frame 0, got " + probe[0]);
+
+        // 3. Switching back to A-track slices original audio to [5000ms, 7000ms]
+        PcmFrameSource aWindow = AvPreviewController.selectWindowedAudioSource(
+                original, trimmedProcessed, false, true, 5_000L, 7_000L);
+        require(aWindow != null && aWindow.totalFrames() == rate * 2L,
+                "Expected A-track window of 2s (32000 frames), got "
+                        + (aWindow == null ? -1 : aWindow.totalFrames()));
+        require(aWindow.readFrames(0L, probe, 1) == 1 && Math.abs(probe[0] - (rate * 5 / 1_000_000f)) < 1e-6f,
+                "Expected A-track window to start at 5000ms of original, got " + probe[0]);
+
+        // 4. Proportional seek & playhead mapping for speed-changed trimmed clip
+        // Trim window [2000ms, 6000ms] (4s), 1.25x speed -> 3.2s = 51200 frames at 16 kHz
+        long speedFrames = 51_200L;
+        require(AvPreviewController.timelineMsToFrame(2_000L, 2_000L, 6_000L, speedFrames, rate, true) == 0L,
+                "Start of trim window must map to frame 0");
+        require(AvPreviewController.timelineMsToFrame(4_000L, 2_000L, 6_000L, speedFrames, rate, true) == 25_600L,
+                "Midpoint of trim window must map proportionally to midpoint frame");
+        require(AvPreviewController.timelineMsToFrame(6_000L, 2_000L, 6_000L, speedFrames, rate, true) == speedFrames,
+                "End of trim window must map to totalFrames");
+        require(AvPreviewController.timelineMsToFrame(1_000L, 2_000L, 6_000L, speedFrames, rate, true) == 0L,
+                "Position before trimStartMs must clamp to frame 0");
+        require(AvPreviewController.timelineMsToFrame(9_000L, 2_000L, 6_000L, speedFrames, rate, true) == speedFrames,
+                "Position after trimEndMs must clamp to totalFrames");
+
+        require(AvPreviewController.frameToTimelineMs(0L, speedFrames, rate, 2_000L, 6_000L, true) == 2_000L,
+                "Frame 0 must map to trimStartMs");
+        require(AvPreviewController.frameToTimelineMs(25_600L, speedFrames, rate, 2_000L, 6_000L, true) == 4_000L,
+                "Midpoint frame must map proportionally to midpoint timeline ms");
+        require(AvPreviewController.frameToTimelineMs(speedFrames, speedFrames, rate, 2_000L, 6_000L, true) == 6_000L,
+                "End frame must map to trimEndMs");
+
+        // 5. Linear fallback when non-proportional or unbounded trimEndMs
+        require(AvPreviewController.timelineMsToFrame(3_500L, 2_000L, 6_000L, 64_000L, rate, false) == 24_000L,
+                "Non-proportional seek should use linear sampleRate mapping");
+        require(AvPreviewController.frameToTimelineMs(24_000L, 64_000L, rate, 2_000L, 6_000L, false) == 3_500L,
+                "Non-proportional position should use linear sampleRate mapping");
+        require(AvPreviewController.timelineMsToFrame(3_500L, 2_000L, Long.MAX_VALUE, 64_000L, rate, true) == 24_000L,
+                "Unbounded trimEndMs should fall back to linear mapping");
+        require(AvPreviewController.frameToTimelineMs(24_000L, 64_000L, rate, 2_000L, Long.MAX_VALUE, true) == 3_500L,
+                "Unbounded trimEndMs position should fall back to linear mapping");
     }
 
     @Test
