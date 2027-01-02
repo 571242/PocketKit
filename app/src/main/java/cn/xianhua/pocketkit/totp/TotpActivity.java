@@ -248,6 +248,7 @@ public final class TotpActivity extends Activity {
             mainHandler.removeCallbacks(totpTickRunnable);
         }
         if (sessionManager != null) {
+            sessionManager.endExternalFlow(this);
             sessionManager.removeListener(vaultListener);
         }
         wipeRenderedAccounts();
@@ -820,9 +821,11 @@ public final class TotpActivity extends Activity {
                 .addCategory(Intent.CATEGORY_OPENABLE)
                 .setType("image/*")
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        sessionManager.beginExternalFlow(this);
         try {
             startActivityForResult(intent, REQ_PICK_TOTP_QR_IMAGE);
         } catch (RuntimeException ex) {
+            sessionManager.endExternalFlow(this);
             Toast.makeText(this, "无法打开图片选择器", Toast.LENGTH_SHORT).show();
         }
     }
@@ -862,8 +865,24 @@ public final class TotpActivity extends Activity {
             }
             return;
         }
-        if (requestCode == REQ_PICK_TOTP_QR_IMAGE && resultCode == RESULT_OK && data != null && data.getData() != null) {
-            decodeTotpQrImageUri(data.getData());
+        if (requestCode == REQ_PICK_TOTP_QR_IMAGE) {
+            if (sessionManager != null) {
+                sessionManager.endExternalFlow(this);
+                if (sessionManager.checkTimeoutOnForeground()) {
+                    wipeRenderedAccounts();
+                    clearSensitiveViewsAndLockUi("后台超时，已自动锁定并清空内存密钥");
+                }
+            }
+            if (resultCode == RESULT_OK && data != null && data.getData() != null) {
+                if (sessionManager == null || !sessionManager.isUnlocked()) {
+                    wipeRenderedAccounts();
+                    String lockMessage = "保险库已自动锁定，请重新解锁后再导入二维码图片";
+                    clearSensitiveViewsAndLockUi(lockMessage);
+                    Toast.makeText(this, lockMessage, Toast.LENGTH_LONG).show();
+                    return;
+                }
+                decodeTotpQrImageUri(data.getData());
+            }
         }
     }
 
@@ -1111,7 +1130,7 @@ public final class TotpActivity extends Activity {
         AlertDialog dialog = new AlertDialog.Builder(this)
                 .setTitle("后台自动锁定时间")
                 .setSingleChoiceItems(labels, checked, (d, which) -> {
-                    sessionManager.setGracePeriodMs(values[which]);
+                    sessionManager.setGracePeriodMs(this, values[which]);
                     d.dismiss();
                     Toast.makeText(this, "已设置：" + labels[which], Toast.LENGTH_SHORT).show();
                 })

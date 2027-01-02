@@ -103,7 +103,6 @@ public final class VaultActivity extends Activity {
     private static final String KEY_GH_REPO = "gh_repo";
     private static final String KEY_GH_BRANCH = "gh_branch";
     private static final String KEY_GH_PATH = "gh_path";
-    private static final String KEY_GRACE_PERIOD_MS = "grace_period_ms";
 
     private static final long[] GRACE_OPTIONS_MS = {
             VaultSessionManager.GRACE_IMMEDIATE_MS,
@@ -196,12 +195,6 @@ public final class VaultActivity extends Activity {
         vaultStore = sessionManager.getStore();
         biometricKeyStore = VaultBiometricKeyStore.forContext(this);
 
-        SharedPreferences prefs = getSharedPreferences(SYNC_META_PREFS, MODE_PRIVATE);
-        if (prefs.contains(KEY_GRACE_PERIOD_MS)) {
-            sessionManager.setGracePeriodMs(
-                    prefs.getLong(KEY_GRACE_PERIOD_MS, VaultSessionManager.DEFAULT_GRACE_PERIOD_MS));
-        }
-
         dark = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
                 == Configuration.UI_MODE_NIGHT_YES;
         ink = Color.parseColor(dark ? "#E7EEFC" : "#172D4D");
@@ -282,6 +275,7 @@ public final class VaultActivity extends Activity {
     @Override
     protected void onDestroy() {
         cancelActiveBiometric();
+        sessionManager.endExternalFlow(this);
         sessionManager.removeListener(sessionListener);
         pendingStagedDocument = null;
         currentDocument = null;
@@ -292,6 +286,14 @@ public final class VaultActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_EXPORT_BACKUP
+                || requestCode == REQ_IMPORT_BACKUP
+                || requestCode == REQ_PICK_DOCUMENT) {
+            sessionManager.endExternalFlow(this);
+            if (sessionManager.checkTimeoutOnForeground()) {
+                handleLockedUi("已自动锁定保险库并清零内存密钥");
+            }
+        }
         if (resultCode != RESULT_OK || data == null || data.getData() == null) {
             return;
         }
@@ -1141,9 +1143,11 @@ public final class VaultActivity extends Activity {
                 .setType("*/*")
                 .putExtra(Intent.EXTRA_MIME_TYPES, VaultDocumentImporter.pickerMimeTypes())
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        sessionManager.beginExternalFlow(this);
         try {
             startActivityForResult(intent, REQ_PICK_DOCUMENT);
         } catch (RuntimeException ex) {
+            sessionManager.endExternalFlow(this);
             showBanner("无法打开系统文件选择器", true);
         }
     }
@@ -2103,9 +2107,7 @@ public final class VaultActivity extends Activity {
                 .setTitle("后台自动锁定宽限期")
                 .setSingleChoiceItems(GRACE_LABELS, currentIdx, (d, which) -> {
                     long chosen = GRACE_OPTIONS_MS[which];
-                    sessionManager.setGracePeriodMs(chosen);
-                    getSharedPreferences(SYNC_META_PREFS, MODE_PRIVATE)
-                            .edit().putLong(KEY_GRACE_PERIOD_MS, chosen).apply();
+                    sessionManager.setGracePeriodMs(this, chosen);
                     summaryButton.setText("后台自动锁定：" + formatGracePeriod(chosen));
                     d.dismiss();
                 })
@@ -2183,18 +2185,34 @@ public final class VaultActivity extends Activity {
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType("application/octet-stream");
         intent.putExtra(Intent.EXTRA_TITLE, "pocketkit-vault-" + stamp + ".pkv1");
-        startActivityForResult(intent, REQ_EXPORT_BACKUP);
+        sessionManager.beginExternalFlow(this);
+        try {
+            startActivityForResult(intent, REQ_EXPORT_BACKUP);
+        } catch (RuntimeException ex) {
+            sessionManager.endExternalFlow(this);
+            showBanner("无法打开系统文件选择器", true);
+        }
     }
 
     private void launchImportBackupPicker() {
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType("*/*");
-        startActivityForResult(intent, REQ_IMPORT_BACKUP);
+        sessionManager.beginExternalFlow(this);
+        try {
+            startActivityForResult(intent, REQ_IMPORT_BACKUP);
+        } catch (RuntimeException ex) {
+            sessionManager.endExternalFlow(this);
+            showBanner("无法打开系统文件选择器", true);
+        }
     }
 
     private void performBackupExport(Uri destinationUri) {
-        if (!sessionManager.isUnlocked() || busy) return;
+        if (!sessionManager.isUnlocked()) {
+            showBanner("保险库已锁定，请重新解锁后再导出", true);
+            return;
+        }
+        if (busy) return;
         setBusy(true, "正在导出 PKV1 加密备份…");
         workers.execute(() -> {
             try (OutputStream out = getContentResolver().openOutputStream(destinationUri)) {
