@@ -108,6 +108,7 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
     private volatile Cancel activeCancel = new Cancel();
     private volatile AudioRecord audioRecord;
     private volatile PcmTrackStore processedStore;
+    private volatile boolean processedStoreTrimmed;
     private TtsHelper ttsHelper;
     private AvPreviewController previewController;
 
@@ -487,16 +488,17 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
         } catch (RejectedExecutionException ignored) { }
     }
 
-    private synchronized void setProcessedStore(PcmTrackStore next) {
+    private synchronized void setProcessedStore(PcmTrackStore next, boolean trimmed) {
         PcmTrackStore old = processedStore;
         processedStore = next;
+        processedStoreTrimmed = next != null && trimmed;
         if (old != null && old != next) {
             old.close();
         }
     }
 
     private void clearProcessedStore() {
-        setProcessedStore(null);
+        setProcessedStore(null, false);
     }
 
     private PcmFrameSource currentActiveAudioSource() {
@@ -621,7 +623,9 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
     private void runAudioTrim() {
         long start = timelineView.getTrimStartMs();
         long end = timelineView.getTrimEndMs();
-        PcmFrameSource activeSource = currentActiveAudioSource();
+        PcmFrameSource activeSource = (processedStoreTrimmed && !workbenchEngine.isEmpty())
+                ? workbenchEngine.asFrameSource()
+                : currentActiveAudioSource();
         if (activeSource != null && activeSource.totalFrames() > 0L) {
             runJob("裁剪音频", cancel -> {
                 PcmFrameSource sliced = AvMediaEngine.sliceFrameSource(activeSource, start, end);
@@ -632,15 +636,15 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
                     File outFile = MediaIo.scratch(this, ".wav");
                     AvMediaEngine.writePcmToWav(outFile, outStore, cancel::isCancelled);
                     setPreparedExport(outFile, "PocketKit-audio-trim.wav", "audio/wav", false);
-                    float[] peaks = outStore.waveformPeaks().sampleForWidth(96);
-                    setProcessedStore(outStore);
+                    setProcessedStore(outStore, true);
                     kept = true;
                     PcmFrameSource orig = workbenchEngine.isEmpty() ? outStore : workbenchEngine.asFrameSource();
                     runOnUiThread(() -> {
-                        previewController.loadAudio(orig, outStore);
+                        previewController.loadAudio(orig, outStore, true);
                         previewController.setUseProcessed(true);
-                        timelineView.setWaveform(peaks);
+                        draft.abProcessed = true;
                         updateAbToggleLabel();
+                        scheduleDraftSave();
                         show("音频裁剪完成（" + VideoTool.formatDuration(start) + " – " + VideoTool.formatDuration(end)
                                 + "，大小 " + SizeFmt.bytes(outFile.length()) + "）。可点击下方「保存到媒体库」导出。");
                     });
@@ -667,12 +671,14 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
             show("请先导入音频、或先录音/配音。");
             return;
         }
+        final boolean normalizingProcessed = processedStore != null && previewController.isUseProcessed();
+        final boolean nextTrimmed = normalizingProcessed && processedStoreTrimmed;
         runJob("响度归一化", cancel -> {
             VoiceProcessor.Params neutral = new VoiceProcessor.Params(VoiceProcessor.Preset.ORIGINAL, 0f, 1.0f);
             DspNodes.MasterSettings normMaster = new DspNodes.MasterSettings(
                     0f, 0f, 0f, DspNodes.FadeCurve.EQUAL_POWER, true);
             PcmTrackStore outStore;
-            if (processedStore != null && previewController.isUseProcessed()) {
+            if (normalizingProcessed) {
                 outStore = PcmTrackStore.create(getCacheDir(), activeSource.sampleRate(), activeSource.channels());
                 try {
                     voiceProcessor.processStream(activeSource, outStore, neutral, normMaster, null, cancel::isCancelled);
@@ -689,13 +695,19 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
                 File outFile = MediaIo.scratch(this, ".wav");
                 AvMediaEngine.writePcmToWav(outFile, outStore, cancel::isCancelled);
                 setPreparedExport(outFile, "PocketKit-normalized.wav", "audio/wav", false);
-                float[] peaks = outStore.waveformPeaks().sampleForWidth(96);
-                setProcessedStore(outStore);
+                float[] peaks = nextTrimmed ? null : outStore.waveformPeaks().sampleForWidth(96);
+                setProcessedStore(outStore, nextTrimmed);
                 kept = true;
+                PcmFrameSource origSource = workbenchEngine.isEmpty() ? outStore : workbenchEngine.asFrameSource();
                 runOnUiThread(() -> {
-                    previewController.setProcessedAudio(outStore);
-                    timelineView.setWaveform(peaks);
+                    previewController.loadAudio(origSource, outStore, nextTrimmed);
+                    previewController.setUseProcessed(true);
+                    draft.abProcessed = true;
+                    if (!nextTrimmed && peaks != null) {
+                        timelineView.setWaveform(peaks);
+                    }
                     updateAbToggleLabel();
+                    scheduleDraftSave();
                     show("响度已归一化至 -1 dBFS（" + SizeFmt.bytes(outFile.length()) + "）。可用 A/B 按钮对比原声并导出。");
                 });
             } finally {
@@ -1088,17 +1100,20 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
                 File outFile = MediaIo.scratch(this, ".wav");
                 AvMediaEngine.writePcmToWav(outFile, outStore, cancel::isCancelled);
                 setPreparedExport(outFile, "PocketKit-voice.wav", "audio/wav", false);
-                float[] peaks = outStore.waveformPeaks().sampleForWidth(96);
+                float[] peaks = fullSpan ? outStore.waveformPeaks().sampleForWidth(96) : null;
                 double sec = outStore.durationSeconds();
                 int outRate = outStore.sampleRate();
-                setProcessedStore(outStore);
+                boolean trimmed = !fullSpan;
+                setProcessedStore(outStore, trimmed);
                 kept = true;
                 PcmFrameSource origSource = workbenchEngine.asFrameSource();
                 runOnUiThread(() -> {
-                    previewController.loadAudio(origSource, outStore);
+                    previewController.loadAudio(origSource, outStore, trimmed);
                     previewController.setUseProcessed(true);
                     draft.abProcessed = true;
-                    timelineView.setWaveform(peaks);
+                    if (fullSpan && peaks != null) {
+                        timelineView.setWaveform(peaks);
+                    }
                     updateAbToggleLabel();
                     scheduleDraftSave();
                     show(String.format(Locale.ROOT, "变声完成：%.1f 秒，%d Hz。可点击「对比:效果B」与原声 A 实时切换试听。",
