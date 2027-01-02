@@ -16,6 +16,8 @@ public final class TotpSpec {
     public static final TotpAlgorithm DEFAULT_ALGORITHM = TotpAlgorithm.SHA1;
     public static final int DEFAULT_DIGITS = 6;
     public static final int DEFAULT_PERIOD_SECONDS = 30;
+    public static final int MIN_PERIOD_SECONDS = 1;
+    public static final int MAX_PERIOD_SECONDS = 300;
 
     private final String issuer;
     private final String accountName;
@@ -43,8 +45,9 @@ public final class TotpSpec {
         if (digits != 6 && digits != 8) {
             throw new IllegalArgumentException("Unsupported TOTP digit count: " + digits + " (supported: 6, 8)");
         }
-        if (periodSeconds <= 0) {
-            throw new IllegalArgumentException("TOTP period must be positive");
+        if (periodSeconds < MIN_PERIOD_SECONDS || periodSeconds > MAX_PERIOD_SECONDS) {
+            throw new IllegalArgumentException(
+                    "TOTP period must be between " + MIN_PERIOD_SECONDS + " and " + MAX_PERIOD_SECONDS + " seconds");
         }
         this.issuer = issuer == null ? "" : issuer.trim();
         this.accountName = accountName.trim();

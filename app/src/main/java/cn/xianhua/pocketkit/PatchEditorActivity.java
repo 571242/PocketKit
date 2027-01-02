@@ -41,12 +41,16 @@ public final class PatchEditorActivity extends Activity {
     private static final long MAX_PIXELS = 8_000_000L;
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private LinearLayout root, panel;
     private PatchEditorView editor;
-    private TextView hint, featherLabel;
-    private Button choose, save, select, extract, stamp, undo, shape;
+    private TextView headerTitle, hint, featherLabel, nudgeLabel;
+    private Button backBtn, choose, save, select, extract, stamp, undo, shape;
     private final Button[] arrows = new Button[4];
     private Spinner blend;
+    private ArrayAdapter<String> blendAdapter;
     private SeekBar feather;
+    private ToolUi.Palette palette;
+    private int lastNightMode;
     private int ink, muted, accent, surface, base, outline;
     private boolean busy, dirty, oval;
     private Uri source;
@@ -59,20 +63,63 @@ public final class PatchEditorActivity extends Activity {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
-        boolean dark = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
-                == Configuration.UI_MODE_NIGHT_YES;
-        ink = Color.parseColor(dark ? "#E7EEFC" : "#172D4D");
-        muted = Color.parseColor(dark ? "#A8B8D1" : "#61718A");
-        accent = Color.parseColor(dark ? "#9BBCFF" : "#2264DC");
-        surface = Color.parseColor(dark ? "#1B293E" : "#FFFFFF");
-        base = Color.parseColor(dark ? "#101B2B" : "#F3F6FB");
-        outline = Color.parseColor(dark ? "#40516C" : "#D7E0ED");
+        Configuration config = getResources().getConfiguration();
+        lastNightMode = config.uiMode & Configuration.UI_MODE_NIGHT_MASK;
+        applyPaletteTokens(ToolUi.Palette.from(config));
         buildUi();
         updateControls();
     }
 
+    private void applyPaletteTokens(ToolUi.Palette next) {
+        palette = next;
+        ink = next.ink;
+        muted = next.muted;
+        accent = next.accent;
+        surface = next.surface;
+        base = next.base;
+        outline = next.outline;
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        if (newConfig == null) return;
+        int nightMode = newConfig.uiMode & Configuration.UI_MODE_NIGHT_MASK;
+        if (nightMode == lastNightMode) return;
+        lastNightMode = nightMode;
+        applyPaletteTokens(ToolUi.Palette.from(newConfig));
+        applyThemeToViews();
+        if (Build.VERSION.SDK_INT >= 30) {
+            WindowInsetsHelper.applySystemBarAppearance(getWindow().getInsetsController(), !palette.dark);
+        }
+    }
+
+    private void applyThemeToViews() {
+        if (root != null) root.setBackgroundColor(base);
+        if (panel != null) panel.setBackgroundColor(surface);
+        if (headerTitle != null) headerTitle.setTextColor(ink);
+        if (hint != null) hint.setTextColor(muted);
+        if (featherLabel != null) featherLabel.setTextColor(ink);
+        if (nudgeLabel != null) nudgeLabel.setTextColor(muted);
+        if (backBtn != null) styleControl(backBtn, false);
+        if (choose != null) styleControl(choose, false);
+        if (save != null) styleControl(save, true);
+        if (select != null) styleControl(select, false);
+        if (extract != null) styleControl(extract, true);
+        if (stamp != null) styleControl(stamp, true);
+        if (undo != null) styleControl(undo, false);
+        if (shape != null) styleControl(shape, false);
+        for (Button arrow : arrows) {
+            if (arrow != null) styleControl(arrow, false);
+        }
+        if (blend != null) {
+            blend.setBackground(ToolUi.ripple(this, surface, dp(10), outline, dp(1)));
+            if (blendAdapter != null) blendAdapter.notifyDataSetChanged();
+        }
+    }
+
     private void buildUi() {
-        LinearLayout root = new LinearLayout(this);
+        root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(base);
         root.setOnApplyWindowInsetsListener((v, insets) -> {
@@ -84,14 +131,14 @@ public final class PatchEditorActivity extends Activity {
 
         LinearLayout header = row();
         header.setPadding(dp(6), 0, dp(6), 0);
-        Button back = control("返回", false);
-        back.setOnClickListener(v -> onBackPressed());
-        header.addView(back, new LinearLayout.LayoutParams(dp(62), dp(48)));
-        TextView title = new TextView(this);
-        ToolUi.text(title, ink, 19);
-        title.setTypeface(null, android.graphics.Typeface.BOLD);
-        title.setText("图片修字");
-        header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        backBtn = control("返回", false);
+        backBtn.setOnClickListener(v -> onBackPressed());
+        header.addView(backBtn, new LinearLayout.LayoutParams(dp(62), dp(48)));
+        headerTitle = new TextView(this);
+        ToolUi.text(headerTitle, ink, 19);
+        headerTitle.setTypeface(null, android.graphics.Typeface.BOLD);
+        headerTitle.setText("图片修字");
+        header.addView(headerTitle, new LinearLayout.LayoutParams(0, -2, 1));
         choose = control("选图", false);
         choose.setOnClickListener(v -> chooseImage());
         header.addView(choose, new LinearLayout.LayoutParams(dp(62), dp(48)));
@@ -111,7 +158,7 @@ public final class PatchEditorActivity extends Activity {
         editor.setOnStateChanged(this::updateControls);
         root.addView(editor, new LinearLayout.LayoutParams(-1, 0, 1));
 
-        LinearLayout panel = new LinearLayout(this);
+        panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
         panel.setPadding(dp(8), dp(5), dp(8), dp(5));
         panel.setBackgroundColor(surface);
@@ -139,15 +186,15 @@ public final class PatchEditorActivity extends Activity {
         settings.addView(shape, new LinearLayout.LayoutParams(dp(94), dp(48)));
         blend = new Spinner(this);
         String[] modes = {"正常覆盖", "留黑字 · 正片叠底", "留白字 · 滤色"};
-        ArrayAdapter<String> adapter = new ArrayAdapter<String>(this, android.R.layout.simple_spinner_item, modes) {
+        blendAdapter = new ArrayAdapter<String>(this, android.R.layout.simple_spinner_item, modes) {
             @Override public View getView(int position, View convert, android.view.ViewGroup parent) {
                 TextView text = (TextView) super.getView(position, convert, parent);
                 ToolUi.text(text, ink, 14);
                 return text;
             }
         };
-        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-        blend.setAdapter(adapter);
+        blendAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        blend.setAdapter(blendAdapter);
         blend.setContentDescription("切片混合方式");
         blend.setPadding(dp(10), 0, dp(8), 0);
         blend.setBackground(ToolUi.ripple(this, surface, dp(10), outline, dp(1)));
@@ -184,7 +231,7 @@ public final class PatchEditorActivity extends Activity {
         panel.addView(featherRow);
 
         LinearLayout nudge = row();
-        TextView nudgeLabel = new TextView(this);
+        nudgeLabel = new TextView(this);
         ToolUi.text(nudgeLabel, muted, 13);
         nudgeLabel.setText("微调 1 像素");
         nudge.addView(nudgeLabel, new LinearLayout.LayoutParams(0, -2, 1));
@@ -203,7 +250,7 @@ public final class PatchEditorActivity extends Activity {
         panel.addView(nudge);
         setContentView(root);
         if (Build.VERSION.SDK_INT >= 30) {
-            WindowInsetsHelper.applySystemBarAppearance(getWindow().getInsetsController(), !darkMode());
+            WindowInsetsHelper.applySystemBarAppearance(getWindow().getInsetsController(), !palette.dark);
         }
         root.requestApplyInsets();
     }
@@ -230,10 +277,14 @@ public final class PatchEditorActivity extends Activity {
         button.setMinimumHeight(0);
         button.setPadding(dp(2), 0, dp(2), 0);
         button.setStateListAnimator(null);
-        ToolUi.text(button, primary ? (darkMode() ? base : Color.WHITE) : ink, 13);
+        styleControl(button, primary);
+        return button;
+    }
+
+    private void styleControl(Button button, boolean primary) {
+        ToolUi.text(button, primary ? palette.onAccent : ink, 13);
         button.setBackground(ToolUi.ripple(this, primary ? accent : surface, dp(10),
                 primary ? Color.TRANSPARENT : outline, primary ? 0 : dp(1)));
-        return button;
     }
 
     private Button addWeighted(LinearLayout row, String label, boolean primary, Runnable action) {
