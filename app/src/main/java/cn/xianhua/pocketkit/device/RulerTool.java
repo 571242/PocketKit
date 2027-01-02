@@ -495,53 +495,215 @@ public final class RulerTool {
     }
 
     /**
+     * 为水平仪 HUD 或传感器提示选择顶部 Y 坐标：优先停靠在顶部安全区下方，
+     * 若会遮挡活动游标线且底部仍有空间，则自动移至底部保留区上方。
+     */
+    static float pickOverlayTop(float safeTopInset, float usableHeight, float overlayH,
+                                float topMargin, float bottomReserve, float cursorPad,
+                                boolean caliperMode, float y1, float y2) {
+        float safeTop = Float.isFinite(safeTopInset) ? Math.max(0f, safeTopInset) : 0f;
+        float safeH = Float.isFinite(overlayH) ? Math.max(0f, overlayH) : 0f;
+        float safeTopMargin = Float.isFinite(topMargin) ? Math.max(0f, topMargin) : 0f;
+        float safeBottomReserve = Float.isFinite(bottomReserve) ? Math.max(0f, bottomReserve) : 0f;
+        float safePad = Float.isFinite(cursorPad) ? Math.max(0f, cursorPad) : 0f;
+        float top = safeTop + safeTopMargin;
+        if (overlapsCursorBand(top, top + safeH, safePad, caliperMode, y1, y2)
+                && Float.isFinite(usableHeight) && usableHeight > 0f) {
+            float altTop = usableHeight - safeH - safeBottomReserve;
+            if (altTop > top) {
+                top = altTop;
+            }
+        }
+        return top;
+    }
+
+    private static boolean overlapsCursorBand(float top, float bottom, float pad,
+                                              boolean caliperMode, float y1, float y2) {
+        float lo = top - pad;
+        float hi = bottom + pad;
+        if (caliperMode) {
+            return (y1 >= lo && y1 <= hi) || (y2 >= lo && y2 <= hi);
+        }
+        return y1 >= lo && y1 <= hi;
+    }
+
+    /** 判断两个水平区间是否存在重叠（宽屏左右分离时不触发纵向避让）。 */
+    static boolean horizontalSpansOverlap(float leftA, float rightA, float leftB, float rightB) {
+        if (!Float.isFinite(leftA) || !Float.isFinite(rightA)
+                || !Float.isFinite(leftB) || !Float.isFinite(rightB)) {
+            return false;
+        }
+        return rightA > leftB && leftA < rightB;
+    }
+
+    /**
      * 为读数卡片挑选尽量不遮挡活动游标线的中心 Y 坐标。
      * 单线模式下避开 y1；双线卡尺模式下同时避开 y1 与 y2。
      */
     static float pickCardCenterY(float usableHeight, float cardH, float margin,
                                  boolean caliperMode, float y1, float y2) {
+        return pickCardCenterY(usableHeight, cardH, margin, 0f, Float.NaN, Float.NaN,
+                caliperMode, y1, y2);
+    }
+
+    /**
+     * 为读数卡片挑选中心 Y 坐标：避开顶部安全区（状态栏/挖孔）、活动游标线以及与卡片
+     * 水平相交的浮层纵向区间 {@code [avoidTop, avoidBottom]}。
+     */
+    static float pickCardCenterY(float usableHeight, float cardH, float margin,
+                                 float topInset, float avoidTop, float avoidBottom,
+                                 boolean caliperMode, float y1, float y2) {
         if (!Float.isFinite(usableHeight) || usableHeight <= 0f) return 0f;
-        float safeCardH = Math.max(0f, cardH);
-        float safeMargin = Math.max(0f, margin);
+        float safeCardH = Float.isFinite(cardH) ? Math.max(0f, cardH) : 0f;
+        float safeMargin = Float.isFinite(margin) ? Math.max(0f, margin) : 0f;
+        float safeTopInset = Float.isFinite(topInset) ? Math.max(0f, topInset) : 0f;
         float half = safeCardH / 2f;
-        float minCenter = half + safeMargin;
+        float minCenter = safeTopInset + half + safeMargin;
         float maxCenter = usableHeight - half - safeMargin;
         if (minCenter >= maxCenter) {
+            if (safeTopInset > 0f && safeTopInset < usableHeight) {
+                return (safeTopInset + usableHeight) * 0.5f;
+            }
             return usableHeight * 0.5f;
         }
+
         float clearance = half + safeMargin;
-        if (!caliperMode) {
-            float cy = clampBetween(usableHeight * 0.48f, minCenter, maxCenter);
-            if (Math.abs(cy - y1) >= clearance) {
-                return cy;
+        boolean hasAvoid = Float.isFinite(avoidTop) && Float.isFinite(avoidBottom)
+                && avoidBottom > avoidTop;
+        if (!hasAvoid) {
+            if (!caliperMode) {
+                float cy = clampBetween(usableHeight * 0.48f, minCenter, maxCenter);
+                if (Math.abs(cy - y1) >= clearance) {
+                    return cy;
+                }
+                float upper = clampBetween(usableHeight * 0.22f, minCenter, maxCenter);
+                float lower = clampBetween(usableHeight * 0.74f, minCenter, maxCenter);
+                return Math.abs(upper - y1) >= Math.abs(lower - y1) ? upper : lower;
             }
-            float upper = clampBetween(usableHeight * 0.22f, minCenter, maxCenter);
-            float lower = clampBetween(usableHeight * 0.74f, minCenter, maxCenter);
-            return Math.abs(upper - y1) >= Math.abs(lower - y1) ? upper : lower;
+
+            float topLine = Math.min(y1, y2);
+            float bottomLine = Math.max(y1, y2);
+            float[] candidates = {
+                    clampBetween((topLine + bottomLine) * 0.5f, minCenter, maxCenter),
+                    clampBetween(topLine - clearance, minCenter, maxCenter),
+                    clampBetween(bottomLine + clearance, minCenter, maxCenter),
+                    minCenter,
+                    maxCenter
+            };
+            float best = candidates[0];
+            float bestScore = -1f;
+            for (float c : candidates) {
+                float dist = Math.min(Math.abs(c - topLine), Math.abs(c - bottomLine));
+                if (dist >= clearance) {
+                    return c;
+                }
+                if (dist > bestScore) {
+                    bestScore = dist;
+                    best = c;
+                }
+            }
+            return best;
         }
 
-        float topLine = Math.min(y1, y2);
-        float bottomLine = Math.max(y1, y2);
-        float[] candidates = {
-                clampBetween((topLine + bottomLine) * 0.5f, minCenter, maxCenter),
-                clampBetween(topLine - clearance, minCenter, maxCenter),
-                clampBetween(bottomLine + clearance, minCenter, maxCenter),
-                minCenter,
-                maxCenter
-        };
+        float topLine = caliperMode ? Math.min(y1, y2) : y1;
+        float bottomLine = caliperMode ? Math.max(y1, y2) : y1;
+        float[] candidates;
+        if (!caliperMode) {
+            float upper = clampBetween(usableHeight * 0.22f, minCenter, maxCenter);
+            float lower = clampBetween(usableHeight * 0.74f, minCenter, maxCenter);
+            float firstAlt = Math.abs(upper - y1) >= Math.abs(lower - y1) ? upper : lower;
+            float secondAlt = (firstAlt == upper) ? lower : upper;
+            candidates = new float[] {
+                    clampBetween(usableHeight * 0.48f, minCenter, maxCenter),
+                    firstAlt,
+                    secondAlt,
+                    clampBetween(avoidBottom + clearance, minCenter, maxCenter),
+                    clampBetween(avoidTop - clearance, minCenter, maxCenter),
+                    clampBetween(y1 - clearance, minCenter, maxCenter),
+                    clampBetween(y1 + clearance, minCenter, maxCenter),
+                    minCenter,
+                    maxCenter,
+                    clampBetween(avoidBottom + half, minCenter, maxCenter),
+                    clampBetween(avoidTop - half, minCenter, maxCenter)
+            };
+        } else {
+            candidates = new float[] {
+                    clampBetween((topLine + bottomLine) * 0.5f, minCenter, maxCenter),
+                    clampBetween(topLine - clearance, minCenter, maxCenter),
+                    clampBetween(bottomLine + clearance, minCenter, maxCenter),
+                    clampBetween(avoidBottom + clearance, minCenter, maxCenter),
+                    clampBetween(avoidTop - clearance, minCenter, maxCenter),
+                    minCenter,
+                    maxCenter,
+                    clampBetween(avoidBottom + half, minCenter, maxCenter),
+                    clampBetween(avoidTop - half, minCenter, maxCenter)
+            };
+        }
+
         float best = candidates[0];
-        float bestScore = -1f;
+        int bestTier = -1;
+        float bestPrimary = Float.NEGATIVE_INFINITY;
+        float bestSecondary = Float.NEGATIVE_INFINITY;
         for (float c : candidates) {
-            float dist = Math.min(Math.abs(c - topLine), Math.abs(c - bottomLine));
-            if (dist >= clearance) {
+            float cursorDist = caliperMode
+                    ? Math.min(Math.abs(c - topLine), Math.abs(c - bottomLine))
+                    : Math.abs(c - y1);
+            boolean clearsCursor = cursorDist >= clearance;
+            float avoidSep = bandSeparation(c, half, avoidTop, avoidBottom);
+            boolean clearsAvoidMargin = avoidSep >= safeMargin;
+            boolean zeroAvoidOverlap = avoidSep >= 0f;
+
+            if (clearsCursor && clearsAvoidMargin) {
                 return c;
             }
-            if (dist > bestScore) {
-                bestScore = dist;
+
+            int tier;
+            float primary;
+            float secondary;
+            if (clearsCursor && zeroAvoidOverlap) {
+                tier = 4;
+                primary = avoidSep;
+                secondary = cursorDist;
+            } else if (clearsAvoidMargin) {
+                tier = 3;
+                primary = cursorDist;
+                secondary = avoidSep;
+            } else if (zeroAvoidOverlap) {
+                tier = 2;
+                primary = cursorDist;
+                secondary = avoidSep;
+            } else if (clearsCursor) {
+                tier = 1;
+                primary = avoidSep;
+                secondary = cursorDist;
+            } else {
+                tier = 0;
+                primary = avoidSep;
+                secondary = cursorDist;
+            }
+
+            if (tier > bestTier
+                    || (tier == bestTier && primary > bestPrimary)
+                    || (tier == bestTier && primary == bestPrimary && secondary > bestSecondary)) {
+                bestTier = tier;
+                bestPrimary = primary;
+                bestSecondary = secondary;
                 best = c;
             }
         }
         return best;
+    }
+
+    private static float bandSeparation(float center, float half, float bandTop, float bandBottom) {
+        float cardTop = center - half;
+        float cardBottom = center + half;
+        if (cardBottom <= bandTop) {
+            return bandTop - cardBottom;
+        }
+        if (cardTop >= bandBottom) {
+            return cardTop - bandBottom;
+        }
+        return -(Math.min(cardBottom, bandBottom) - Math.max(cardTop, bandTop));
     }
 
     private static float clampBetween(float value, float min, float max) {
@@ -789,6 +951,7 @@ public final class RulerTool {
         private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Path triPath = new Path();
         private final RectF cardRect = new RectF();
+        private final RectF overlayRect = new RectF();
         private final RectF handleRect = new RectF();
         private final LinearLayout bar;
         private final Button scaleBtn;
@@ -1250,15 +1413,18 @@ public final class RulerTool {
                 drawCursorLine(canvas, w, cursorY, singleDragging, false, null);
             }
 
-            // 3. 读数卡片（自动避让活动游标线）
-            drawMeasureCard(canvas, w, usable, measuredMm);
-
-            // 4. 实时水平仪 HUD 或无传感器说明（位于刻度对侧，不遮挡刻度与游标线）
+            // 3. 实时水平仪 HUD 或无传感器说明（先定位并绘制，记录边界供读数卡片避让）
+            boolean hasOverlay = false;
             if (levelEnabled) {
-                drawLevelHud(canvas, w, usable);
+                drawLevelHud(canvas, w, usable, overlayRect);
+                hasOverlay = true;
             } else if (sensorNotice != null) {
-                drawSensorNotice(canvas, w, usable, sensorNotice);
+                drawSensorNotice(canvas, w, usable, sensorNotice, overlayRect);
+                hasOverlay = true;
             }
+
+            // 4. 读数卡片（最后绘制，避让顶部安全区、活动游标线与浮层，窄高下也保持可读）
+            drawMeasureCard(canvas, w, usable, measuredMm, hasOverlay ? overlayRect : null);
         }
 
         private void drawMetricScale(Canvas canvas, float w, float usable, boolean onRight, boolean dualMode) {
@@ -1322,17 +1488,7 @@ public final class RulerTool {
             }
         }
 
-        private boolean overlapsActiveCursor(float top, float bottom, float pad) {
-            float lo = top - pad;
-            float hi = bottom + pad;
-            if (caliperMode) {
-                return (caliperY1 >= lo && caliperY1 <= hi)
-                        || (caliperY2 >= lo && caliperY2 <= hi);
-            }
-            return cursorY >= lo && cursorY <= hi;
-        }
-
-        private void drawLevelHud(Canvas canvas, float w, float usable) {
+        private void drawLevelHud(Canvas canvas, float w, float usable, RectF outBounds) {
             float displayDeg = zeroActive
                     ? SensorMath.relativeAngle(filteredTiltDeg, zeroOffsetDeg)
                     : filteredTiltDeg;
@@ -1347,27 +1503,24 @@ public final class RulerTool {
             float hudLeft = (scaleMode == ScaleMode.DUAL)
                     ? (w - hudW) * 0.5f
                     : (rightEdge ? margin : (w - hudW - margin));
-            float hudTop = safeTopInset + dpPx(12f);
+            float hudTop = pickOverlayTop(
+                    safeTopInset, usable, hudH,
+                    dpPx(12f), dpPx(38f), dpPx(16f),
+                    caliperMode,
+                    caliperMode ? caliperY1 : cursorY,
+                    caliperY2);
 
-            // 避免 HUD 挡住活动游标线
-            if (overlapsActiveCursor(hudTop, hudTop + hudH, dpPx(16f))) {
-                float altTop = usable - hudH - dpPx(38f);
-                if (altTop > safeTopInset + dpPx(12f)) {
-                    hudTop = altTop;
-                }
-            }
-
-            RectF rect = new RectF(hudLeft, hudTop, hudLeft + hudW, hudTop + hudH);
+            outBounds.set(hudLeft, hudTop, hudLeft + hudW, hudTop + hudH);
             float cornerR = dpPx(12f);
             paint.setStyle(Paint.Style.FILL);
             paint.setColor(0xE6162427);
-            canvas.drawRoundRect(rect, cornerR, cornerR, paint);
+            canvas.drawRoundRect(outBounds, cornerR, cornerR, paint);
 
             int lockColor = 0xFF4CD964;
             paint.setStyle(Paint.Style.STROKE);
             paint.setStrokeWidth(dpPx(locked ? 1.8f : 1f));
             paint.setColor(locked ? lockColor : accentColor);
-            canvas.drawRoundRect(rect, cornerR, cornerR, paint);
+            canvas.drawRoundRect(outBounds, cornerR, cornerR, paint);
 
             // 顶部标题与锁定状态
             float cx = hudLeft + hudW / 2f;
@@ -1439,7 +1592,7 @@ public final class RulerTool {
             }
         }
 
-        private void drawSensorNotice(Canvas canvas, float w, float usable, String note) {
+        private void drawSensorNotice(Canvas canvas, float w, float usable, String note, RectF outBounds) {
             float margin = dpPx(12f);
             float rulerKeepout = Math.min(w * 0.28f, dpPx(100f));
             textPaint.setTextAlign(Paint.Align.CENTER);
@@ -1451,19 +1604,21 @@ public final class RulerTool {
             float left = (scaleMode == ScaleMode.DUAL)
                     ? (w - boxW) * 0.5f
                     : (rightEdge ? margin : (w - boxW - margin));
-            float top = safeTopInset + dpPx(12f);
-            if (overlapsActiveCursor(top, top + boxH, dpPx(12f))) {
-                top = Math.max(safeTopInset + dpPx(12f), usable - boxH - dpPx(38f));
-            }
-            RectF rect = new RectF(left, top, left + boxW, top + boxH);
+            float top = pickOverlayTop(
+                    safeTopInset, usable, boxH,
+                    dpPx(12f), dpPx(38f), dpPx(12f),
+                    caliperMode,
+                    caliperMode ? caliperY1 : cursorY,
+                    caliperY2);
+            outBounds.set(left, top, left + boxW, top + boxH);
             float cornerR = dpPx(8f);
             paint.setStyle(Paint.Style.FILL);
             paint.setColor(0xCC1B2B2E);
-            canvas.drawRoundRect(rect, cornerR, cornerR, paint);
+            canvas.drawRoundRect(outBounds, cornerR, cornerR, paint);
             paint.setStyle(Paint.Style.STROKE);
             paint.setStrokeWidth(dpPx(0.8f));
             paint.setColor(0xFF5B6E72);
-            canvas.drawRoundRect(rect, cornerR, cornerR, paint);
+            canvas.drawRoundRect(outBounds, cornerR, cornerR, paint);
 
             textPaint.setColor(0xFFC3D6D4);
             canvas.drawText(note, left + boxW / 2f, top + boxH * 0.65f, textPaint);
@@ -1605,7 +1760,8 @@ public final class RulerTool {
             canvas.drawPath(triPath, paint);
         }
 
-        private void drawMeasureCard(Canvas canvas, float w, float usable, float mm) {
+        private void drawMeasureCard(Canvas canvas, float w, float usable, float mm,
+                                     RectF overlayBounds) {
             float sideReserve = scaleMode == ScaleMode.DUAL ? dpPx(112f) : dpPx(32f);
             float cardW = Math.min(dpPx(216f), Math.max(dpPx(148f), w - sideReserve));
             float cardH = dpPx(88f);
@@ -1613,11 +1769,20 @@ public final class RulerTool {
             float cornerR = dpPx(12f);
 
             float cx = w * 0.5f;
+            float cardLeft = cx - cardW * 0.5f;
+            float cardRight = cx + cardW * 0.5f;
+            float avoidTop = Float.NaN;
+            float avoidBottom = Float.NaN;
+            if (overlayBounds != null
+                    && horizontalSpansOverlap(cardLeft, cardRight, overlayBounds.left, overlayBounds.right)) {
+                avoidTop = overlayBounds.top;
+                avoidBottom = overlayBounds.bottom;
+            }
             float cy = caliperMode
-                    ? pickCardCenterY(usable, cardH, cardMargin, true, caliperY1, caliperY2)
-                    : pickCardCenterY(usable, cardH, cardMargin, false, cursorY, cursorY);
+                    ? pickCardCenterY(usable, cardH, cardMargin, safeTopInset, avoidTop, avoidBottom, true, caliperY1, caliperY2)
+                    : pickCardCenterY(usable, cardH, cardMargin, safeTopInset, avoidTop, avoidBottom, false, cursorY, cursorY);
 
-            cardRect.set(cx - cardW * 0.5f, cy - cardH * 0.5f, cx + cardW * 0.5f, cy + cardH * 0.5f);
+            cardRect.set(cardLeft, cy - cardH * 0.5f, cardRight, cy + cardH * 0.5f);
             paint.setColor(0xEE1B2B2E);
             paint.setStyle(Paint.Style.FILL);
             canvas.drawRoundRect(cardRect, cornerR, cornerR, paint);
