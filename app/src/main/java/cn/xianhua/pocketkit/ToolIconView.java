@@ -55,11 +55,7 @@ public final class ToolIconView extends View {
                 case "061": return "scoreboard";
                 case "064": case "057": case "062": case "065": return "日常效率";
                 case "087": return "bell";
-                case "095": return "news";
-                case "097": return "parcel";
                 case "105": return "mail";
-                case "106": return "calendar";
-                case "111": return "chat";
                 case "113": return "anime";
                 case "B02": return "price_tag";
                 case "B05": return "wallet";
