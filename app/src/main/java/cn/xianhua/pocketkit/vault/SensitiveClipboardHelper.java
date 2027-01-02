@@ -60,6 +60,7 @@ public final class SensitiveClipboardHelper {
     private Cancellable pendingClear;
     private byte[] activeSalt;
     private byte[] activeDigest;
+    private volatile boolean deferredClearPending;
 
     SensitiveClipboardHelper(ClipboardBackend backend, Scheduler scheduler, int sdkInt) {
         this.backend = Objects.requireNonNull(backend, "backend");
@@ -92,6 +93,21 @@ public final class SensitiveClipboardHelper {
         }
         helper.copy(label, secret, clearDelayMs);
         return true;
+    }
+
+    /**
+     * Flushes any deferred clipboard clear that could not be verified while PocketKit was
+     * in the background. Safe to call from {@code Activity.onWindowFocusChanged(true)}.
+     */
+    public static void flushPendingClearIfDue(Context context) {
+        if (context == null) {
+            return;
+        }
+        SensitiveClipboardHelper current = defaultInstance;
+        if (current == null || !current.deferredClearPending) {
+            return;
+        }
+        current.flushPendingClearIfDue();
     }
 
     private static SensitiveClipboardHelper getDefault(Context appContext) {
@@ -139,21 +155,64 @@ public final class SensitiveClipboardHelper {
         cancelPendingLocked();
     }
 
+    public synchronized void flushPendingClearIfDue() {
+        if (!deferredClearPending) {
+            return;
+        }
+        byte[] expectedSalt = this.activeSalt;
+        byte[] expectedDigest = this.activeDigest;
+        if (expectedSalt == null || expectedDigest == null) {
+            deferredClearPending = false;
+            wipeActiveDigestLocked();
+            return;
+        }
+        attemptClearOrDeferLocked(expectedSalt, expectedDigest, false);
+    }
+
+    synchronized boolean hasDeferredClear() {
+        return deferredClearPending;
+    }
+
     private synchronized void clearIfStillMatching(byte[] expectedSalt, byte[] expectedDigest) {
         // Ignore stale callback if a newer copy superseded this one.
         if (this.activeSalt != expectedSalt || this.activeDigest != expectedDigest) {
             return;
         }
+        pendingClear = null;
+        attemptClearOrDeferLocked(expectedSalt, expectedDigest, true);
+    }
+
+    private void attemptClearOrDeferLocked(byte[] expectedSalt, byte[] expectedDigest, boolean allowDefer) {
+        CharSequence currentText;
         try {
-            CharSequence currentText = backend.getPrimaryClipText();
-            if (currentText != null && currentText.length() > 0) {
+            currentText = backend.getPrimaryClipText();
+        } catch (RuntimeException ex) {
+            currentText = null;
+        }
+
+        if (currentText == null) {
+            if (allowDefer) {
+                deferredClearPending = true;
+            } else {
+                deferredClearPending = false;
+                wipeActiveDigestLocked();
+            }
+            return;
+        }
+
+        try {
+            if (currentText.length() > 0) {
                 byte[] currentDigest = saltedSha256(expectedSalt, currentText);
                 try {
                     if (MessageDigest.isEqual(expectedDigest, currentDigest)) {
-                        if (sdkInt >= 28) {
-                            backend.clearPrimaryClip();
-                        } else {
-                            backend.overwriteWithEmptyClip();
+                        try {
+                            if (sdkInt >= 28) {
+                                backend.clearPrimaryClip();
+                            } else {
+                                backend.overwriteWithEmptyClip();
+                            }
+                        } catch (RuntimeException ignored) {
+                            // Best-effort clear; ignore OEM clipboard security failures.
                         }
                     }
                 } finally {
@@ -161,8 +220,8 @@ public final class SensitiveClipboardHelper {
                 }
             }
         } finally {
+            deferredClearPending = false;
             wipeActiveDigestLocked();
-            pendingClear = null;
         }
     }
 
@@ -171,6 +230,7 @@ public final class SensitiveClipboardHelper {
             pendingClear.cancel();
             pendingClear = null;
         }
+        deferredClearPending = false;
         wipeActiveDigestLocked();
     }
 
@@ -219,29 +279,41 @@ public final class SensitiveClipboardHelper {
 
         @Override
         public CharSequence getPrimaryClipText() {
-            if (!clipboardManager.hasPrimaryClip()) {
+            try {
+                if (!clipboardManager.hasPrimaryClip()) {
+                    return null;
+                }
+                ClipData clip = clipboardManager.getPrimaryClip();
+                if (clip == null || clip.getItemCount() == 0) {
+                    return null;
+                }
+                ClipData.Item item = clip.getItemAt(0);
+                return item == null ? null : item.getText();
+            } catch (RuntimeException ex) {
                 return null;
             }
-            ClipData clip = clipboardManager.getPrimaryClip();
-            if (clip == null || clip.getItemCount() == 0) {
-                return null;
-            }
-            ClipData.Item item = clip.getItemAt(0);
-            return item == null ? null : item.getText();
         }
 
         @Override
         public void clearPrimaryClip() {
-            if (sdkInt >= 28) {
-                Api28Clip.clear(clipboardManager);
-            } else {
-                overwriteWithEmptyClip();
+            try {
+                if (sdkInt >= 28) {
+                    Api28Clip.clear(clipboardManager);
+                } else {
+                    overwriteWithEmptyClip();
+                }
+            } catch (RuntimeException ignored) {
+                // Best-effort clear; ignore OEM clipboard security failures.
             }
         }
 
         @Override
         public void overwriteWithEmptyClip() {
-            clipboardManager.setPrimaryClip(ClipData.newPlainText("", ""));
+            try {
+                clipboardManager.setPrimaryClip(ClipData.newPlainText("", ""));
+            } catch (RuntimeException ignored) {
+                // Best-effort overwrite; ignore OEM clipboard security failures.
+            }
         }
     }
 
