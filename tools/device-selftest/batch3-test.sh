@@ -29,7 +29,7 @@ if [ -d "$GRADLE_CLASSES" ] && [ -f "$GRADLE_CLASSES/cn/xianhua/pocketkit/device
   CP_RUN="$(join_cp "$OUT" "$GRADLE_CLASSES" "$ANDROID_JAR" "$JSONJAR" "$ICU")"
 else
   CP="$(join_cp "$ANDROID_JAR" "$JSONJAR" "$ICU")"
-  FILES=("$SRC/ToolUi.java" "$SRC/BaseToolActivity.java" "$SRC/DeviceToolsActivity.java"
+  FILES=("$SRC/ToolUi.java" "$SRC/BaseToolActivity.java" "$SRC/UiLifecycle.java" "$SRC/DeviceToolsActivity.java"
          "$SRC/core/SizeFmt.java" "$SRC/core/ToolException.java" "$SRC/core/PinyinTool.java" "$SRC/core/MiniJson.java")
   while IFS= read -r f; do FILES+=("$f"); done < <(find "$SRC/device" -name '*.java' | sort)
   "$JAVAC" -nowarn -J-Duser.language=en -encoding UTF-8 -cp "$CP" -d "$(win_path "$OUT")" \

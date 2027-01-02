@@ -383,9 +383,9 @@ public final class ReaderActivity extends BaseToolActivity {
             try (InputStream input = getAssets().open(ReaderPage.TEMPLATE_ASSET)) {
                 byte[] bytes = ReaderIo.readAll(input, 256 * 1024);
                 String text = new String(bytes, java.nio.charset.StandardCharsets.UTF_8);
-                runOnUiThread(() -> { template = text; if (document != null) render(true); });
+                UiLifecycle.runIfAlive(ReaderActivity.this, () -> { template = text; if (document != null) render(true); });
             } catch (IOException broken) {
-                runOnUiThread(() -> report(new IllegalStateException("阅读页面模板读取失败：" + broken.getMessage())));
+                UiLifecycle.runIfAlive(ReaderActivity.this, () -> report(new IllegalStateException("阅读页面模板读取失败：" + broken.getMessage())));
             }
         });
     }

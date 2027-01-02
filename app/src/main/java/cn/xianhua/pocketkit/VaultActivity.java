@@ -5,6 +5,7 @@ import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.res.Configuration;
@@ -23,7 +24,6 @@ import android.text.InputType;
 import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.View;
-import android.view.Window;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.CheckBox;
@@ -61,6 +61,7 @@ import javax.crypto.Cipher;
 import cn.xianhua.pocketkit.vault.CredentialFieldSuggester;
 import cn.xianhua.pocketkit.vault.PasswordGenerator;
 import cn.xianhua.pocketkit.vault.Pkv1Header;
+import cn.xianhua.pocketkit.vault.SecureDialogTracker;
 import cn.xianhua.pocketkit.vault.SecureNoteLineEditor;
 import cn.xianhua.pocketkit.vault.SensitiveClipboardHelper;
 import cn.xianhua.pocketkit.vault.TotpConfig;
@@ -120,7 +121,6 @@ public final class VaultActivity extends Activity {
     private static final String KEY_GH_REPO = "gh_repo";
     private static final String KEY_GH_BRANCH = "gh_branch";
     private static final String KEY_GH_PATH = "gh_path";
-    private static final String KEY_GRACE_PERIOD_MS = "grace_period_ms";
 
     private static final long[] GRACE_OPTIONS_MS = {
             VaultSessionManager.GRACE_IMMEDIATE_MS,
@@ -136,6 +136,7 @@ public final class VaultActivity extends Activity {
     };
 
     private final ExecutorService workers = Executors.newSingleThreadExecutor();
+    private final SecureDialogTracker dialogTracker = new SecureDialogTracker();
     private Handler mainHandler;
     private Runnable activeDetailTotpTicker;
     private AlertDialog activeDetailDialog;
@@ -226,12 +227,6 @@ public final class VaultActivity extends Activity {
                 vaultStore, gitHubSyncClient, gitHubCredentialStore);
         webDavConfigStore = new VaultSyncConfigStore(this);
 
-        SharedPreferences prefs = getSharedPreferences(SYNC_META_PREFS, MODE_PRIVATE);
-        if (prefs.contains(KEY_GRACE_PERIOD_MS)) {
-            sessionManager.setGracePeriodMs(
-                    prefs.getLong(KEY_GRACE_PERIOD_MS, VaultSessionManager.DEFAULT_GRACE_PERIOD_MS));
-        }
-
         dark = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
                 == Configuration.UI_MODE_NIGHT_YES;
         ink = Color.parseColor(dark ? "#E7EEFC" : "#172D4D");
@@ -290,9 +285,8 @@ public final class VaultActivity extends Activity {
 
     @Override
     protected void onStart() {
-        super.onStart();
         sessionManager.addListener(sessionListener);
-        sessionManager.onForegroundActivityStarted(this);
+        super.onStart();
         syncUiWithSession();
     }
 
@@ -307,9 +301,8 @@ public final class VaultActivity extends Activity {
     @Override
     protected void onStop() {
         cancelActiveBiometric();
-        sessionManager.removeListener(sessionListener);
-        sessionManager.onForegroundActivityStopped(this, isChangingConfigurations());
         super.onStop();
+        sessionManager.removeListener(sessionListener);
     }
 
     @Override
@@ -325,6 +318,8 @@ public final class VaultActivity extends Activity {
         }
         activeDetailDialog = null;
         cancelActiveBiometric();
+        dialogTracker.dismissAll();
+        sessionManager.endExternalFlow(this);
         sessionManager.removeListener(sessionListener);
         pendingStagedDocument = null;
         currentDocument = null;
@@ -335,6 +330,14 @@ public final class VaultActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_EXPORT_BACKUP
+                || requestCode == REQ_IMPORT_BACKUP
+                || requestCode == REQ_PICK_DOCUMENT) {
+            sessionManager.endExternalFlow(this);
+            if (sessionManager.checkTimeoutOnForeground()) {
+                handleLockedUi("已自动锁定保险库并清零内存密钥");
+            }
+        }
         if (resultCode != RESULT_OK || data == null || data.getData() == null) {
             return;
         }
@@ -774,6 +777,7 @@ public final class VaultActivity extends Activity {
         }
         activeDetailDialog = null;
         cancelActiveBiometric();
+        dialogTracker.dismissAll();
         pendingStagedDocument = null;
         currentDocument = null;
         searchQuery = "";
@@ -1092,13 +1096,12 @@ public final class VaultActivity extends Activity {
         AlertDialog dialog = builder.create();
         detailRef[0] = dialog;
         activeDetailDialog = dialog;
-        dialog.setOnDismissListener(d -> {
+        showSecureDialog(dialog, d -> {
             stopActiveDetailTotpTicker();
             if (activeDetailDialog == dialog) {
                 activeDetailDialog = null;
             }
         });
-        showSecureDialog(dialog);
         if (detailTickerRef[0] != null && mainHandler != null) {
             activeDetailTotpTicker = detailTickerRef[0];
             mainHandler.postDelayed(activeDetailTotpTicker, 1_000L);
@@ -1359,9 +1362,11 @@ public final class VaultActivity extends Activity {
                 .setType("*/*")
                 .putExtra(Intent.EXTRA_MIME_TYPES, VaultDocumentImporter.pickerMimeTypes())
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        sessionManager.beginExternalFlow(this);
         try {
             startActivityForResult(intent, REQ_PICK_DOCUMENT);
         } catch (RuntimeException ex) {
+            sessionManager.endExternalFlow(this);
             showBanner("无法打开系统文件选择器", true);
         }
     }
@@ -2163,8 +2168,7 @@ public final class VaultActivity extends Activity {
                 .setPositiveButton("保存", null)
                 .setNegativeButton("取消", null)
                 .create();
-        dialog.setOnDismissListener(d -> clearFields(secretInput));
-        showSecureDialog(dialog);
+        showSecureDialog(dialog, d -> clearFields(secretInput));
 
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
             String issuer = textInputOf(issuerInput);
@@ -2511,9 +2515,7 @@ public final class VaultActivity extends Activity {
                 .setTitle("后台自动锁定宽限期")
                 .setSingleChoiceItems(GRACE_LABELS, currentIdx, (d, which) -> {
                     long chosen = GRACE_OPTIONS_MS[which];
-                    sessionManager.setGracePeriodMs(chosen);
-                    getSharedPreferences(SYNC_META_PREFS, MODE_PRIVATE)
-                            .edit().putLong(KEY_GRACE_PERIOD_MS, chosen).apply();
+                    sessionManager.setGracePeriodMs(this, chosen);
                     summaryButton.setText("后台自动锁定：" + formatGracePeriod(chosen));
                     d.dismiss();
                 })
@@ -2591,18 +2593,28 @@ public final class VaultActivity extends Activity {
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType("application/octet-stream");
         intent.putExtra(Intent.EXTRA_TITLE, "pocketkit-vault-" + stamp + ".pkv1");
-        startActivityForResult(intent, REQ_EXPORT_BACKUP);
+        sessionManager.beginExternalFlow(this);
+        UiLifecycle.startActivityForResultSafe(this, intent, REQ_EXPORT_BACKUP,
+                () -> sessionManager.endExternalFlow(this),
+                ex -> showBanner(ex.getMessage(), true));
     }
 
     private void launchImportBackupPicker() {
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType("*/*");
-        startActivityForResult(intent, REQ_IMPORT_BACKUP);
+        sessionManager.beginExternalFlow(this);
+        UiLifecycle.startActivityForResultSafe(this, intent, REQ_IMPORT_BACKUP,
+                () -> sessionManager.endExternalFlow(this),
+                ex -> showBanner(ex.getMessage(), true));
     }
 
     private void performBackupExport(Uri destinationUri) {
-        if (!sessionManager.isUnlocked() || busy) return;
+        if (!sessionManager.isUnlocked()) {
+            showBanner("保险库已锁定，请重新解锁后再导出", true);
+            return;
+        }
+        if (busy) return;
         setBusy(true, "正在导出 PKV1 加密备份…");
         workers.execute(() -> {
             try (OutputStream out = getContentResolver().openOutputStream(destinationUri)) {
@@ -2920,8 +2932,7 @@ public final class VaultActivity extends Activity {
                 selected.set(null);
                 latch.countDown();
             });
-            dialog.setOnDismissListener(d -> latch.countDown());
-            showSecureDialog(dialog);
+            showSecureDialog(dialog, d -> latch.countDown());
         });
         try {
             latch.await();
@@ -3773,15 +3784,11 @@ public final class VaultActivity extends Activity {
     }
 
     private void showSecureDialog(AlertDialog dialog) {
-        Window preWindow = dialog.getWindow();
-        if (preWindow != null) {
-            preWindow.addFlags(WindowManager.LayoutParams.FLAG_SECURE);
-        }
-        dialog.show();
-        Window postWindow = dialog.getWindow();
-        if (postWindow != null) {
-            postWindow.addFlags(WindowManager.LayoutParams.FLAG_SECURE);
-        }
+        dialogTracker.show(dialog);
+    }
+
+    private void showSecureDialog(AlertDialog dialog, DialogInterface.OnDismissListener onDismiss) {
+        dialogTracker.show(dialog, onDismiss);
     }
 
     private int dp(float n) {

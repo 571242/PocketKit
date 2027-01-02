@@ -1,5 +1,7 @@
 package cn.xianhua.pocketkit.device;
 
+
+import cn.xianhua.pocketkit.UiLifecycle;
 import android.app.AlertDialog;
 import android.content.Intent;
 import android.graphics.Color;
@@ -241,7 +243,7 @@ public final class StorageCleanTool {
             status.setText("正在扫描手机存储…");
             ui.background(() -> {
                 StorageScanner.Result result = StorageScanner.scan(ui.activity(), entry -> matches(id, entry), token::isCancelled);
-                ui.activity().runOnUiThread(() -> {
+                UiLifecycle.runIfAlive(ui.activity(), () -> {
                     if (!session.isCurrent(token) || result.cancelled) return;
                     if (result.error != null) { ui.fail(new IllegalStateException(result.error)); return; }
                     preview.populateDirect(result, token, defaultCheck);
@@ -339,7 +341,7 @@ public final class StorageCleanTool {
             } finally {
                 SafGrantRegistry.releaseLease(leaseId, appContext);
             }
-            ui.activity().runOnUiThread(() -> {
+            UiLifecycle.runIfAlive(ui.activity(), () -> {
                 if (!session.isCurrent(token)) return;
                 if (result.error != null) { ui.fail(new IllegalStateException(result.error)); return; }
                 preview.populateSaf(result, tree, token, defaultCheck);
@@ -458,7 +460,7 @@ public final class StorageCleanTool {
                         final int done = deleted;
                         final int failed = attempted - deleted;
                         final long freedTotal = freed;
-                        ui.activity().runOnUiThread(() -> {
+                        UiLifecycle.runIfAlive(ui.activity(), () -> {
                             if (!session.isCurrent(token)) return;
                             session.cancel();
                             status.setText("清理完成：已删除 " + done + " 项");

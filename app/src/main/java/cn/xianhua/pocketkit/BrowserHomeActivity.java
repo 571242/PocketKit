@@ -110,7 +110,7 @@ public final class BrowserHomeActivity extends BaseToolActivity {
                                 Exception error = null;
                                 try { vault.delete(id); } catch (Exception ex) { error = ex; }
                                 final Exception result = error;
-                                runOnUiThread(() -> { busy = false; if (result != null) message.setText("删除失败：" + result.getMessage()); else refresh(); });
+                                UiLifecycle.runIfAlive(BrowserHomeActivity.this, () -> { busy = false; if (result != null) message.setText("删除失败：" + result.getMessage()); else refresh(); });
                             });
                         }).setNegativeButton("取消", null).show();
                 return true;
@@ -138,7 +138,7 @@ public final class BrowserHomeActivity extends BaseToolActivity {
                     if (isDestroyed() || isFinishing()) return;
                     launch(token);
                 });
-            } catch (Exception ex) { runOnUiThread(() -> { busy = false; message.setText("打开失败：" + ex.getMessage() + "\n原冻结副本保留。可点重新检查后重试。"); button("重新检查", this::refresh); }); }
+            } catch (Exception ex) { UiLifecycle.runIfAlive(BrowserHomeActivity.this, () -> { busy = false; message.setText("打开失败：" + ex.getMessage() + "\n原冻结副本保留。可点重新检查后重试。"); button("重新检查", this::refresh); }); }
         });
     }
     private void launch(String token) {
@@ -151,8 +151,8 @@ public final class BrowserHomeActivity extends BaseToolActivity {
             try (BrowserVault.Lease lease = vault.tryLease()) {
                 if (lease == null) throw new IllegalStateException("网页仍在运行，未清除");
                 vault.discardPending();
-                runOnUiThread(() -> { busy = false; refresh(); });
-            } catch (Exception ex) { runOnUiThread(() -> { busy = false; message.setText(ex.getMessage()); }); }
+                UiLifecycle.runIfAlive(BrowserHomeActivity.this, () -> { busy = false; refresh(); });
+            } catch (Exception ex) { UiLifecycle.runIfAlive(BrowserHomeActivity.this, () -> { busy = false; message.setText(ex.getMessage()); }); }
         });
     }
 }

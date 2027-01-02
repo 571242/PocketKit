@@ -1,5 +1,7 @@
 package cn.xianhua.pocketkit.device;
 
+
+import cn.xianhua.pocketkit.UiLifecycle;
 import android.content.ContentResolver;
 import android.content.Intent;
 import android.database.Cursor;
@@ -255,7 +257,7 @@ public final class FtpShareTool {
                 releaseKeepScreenOn(ui);
                 credentials[0] = null;
                 credentials[1] = null;
-                ui.activity().runOnUiThread(() -> {
+                UiLifecycle.runIfAlive(ui.activity(), () -> {
                     credentialLabel.setText("凭证：已清除（离开页面即停止）");
                     stateLabel.setText("当前状态：已停止");
                 });
@@ -333,7 +335,7 @@ public final class FtpShareTool {
             final int done = imported;
             final String errorText = errors.toString();
             final int total = uris.size();
-            ui.activity().runOnUiThread(() -> {
+            UiLifecycle.runIfAlive(ui.activity(), () -> {
                 listShare(ui, shareDir, label);
                 ui.show(String.format(Locale.US,
                         "导入完成：成功 %d 个，失败 %d 个。\n原文件未被移动或修改；同名文件已自动改名，没有覆盖。%s",
@@ -374,11 +376,11 @@ public final class FtpShareTool {
                         total += read;
                     }
                     final long copied = total;
-                    ui.activity().runOnUiThread(() -> ui.show(String.format(Locale.US,
+                    UiLifecycle.runIfAlive(ui.activity(), () -> ui.show(String.format(Locale.US,
                             "已导出 %s（%s）。\n分享目录里的原文件仍然保留，未删除。",
                             file.getName(), cn.xianhua.pocketkit.core.SizeFmt.bytes(copied))));
                 } catch (Exception ex) {
-                    ui.activity().runOnUiThread(() -> ui.fail(
+                    UiLifecycle.runIfAlive(ui.activity(), () -> ui.fail(
                             new IllegalStateException("导出失败：" + ex.getMessage())));
                 }
             });

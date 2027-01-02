@@ -313,7 +313,7 @@ public final class LinkExtractActivity extends BaseToolActivity {
                     }
                 }
                 File complete = output;
-                runOnUiThread(() -> chooseFile(complete, name, mime));
+                UiLifecycle.runIfAlive(LinkExtractActivity.this, () -> chooseFile(complete, name, mime));
                 ready = true;
             } finally {
                 if (file != output || !ready) file.delete();
@@ -351,8 +351,8 @@ public final class LinkExtractActivity extends BaseToolActivity {
         workers.execute(() -> {
             try {
                 MediaIo.publish(this, uri, file);
-                runOnUiThread(() -> idle("已保存。"));
-            } catch (Exception ex) { runOnUiThread(() -> idle("写入失败，请换个位置再试。")); }
+                UiLifecycle.runIfAlive(LinkExtractActivity.this, () -> idle("已保存。"));
+            } catch (Exception ex) { UiLifecycle.runIfAlive(LinkExtractActivity.this, () -> idle("写入失败，请换个位置再试。")); }
             finally { file.delete(); }
         });
     }
@@ -373,7 +373,7 @@ public final class LinkExtractActivity extends BaseToolActivity {
                 String messageText = e.getMessage();
                 if (messageText == null || messageText.contains("://") || messageText.length() > 130) messageText = "请检查网络或重试";
                 String failure = "未完成：" + messageText;
-                runOnUiThread(() -> idle(failure));
+                UiLifecycle.runIfAlive(LinkExtractActivity.this, () -> idle(failure));
             }
         });
     }

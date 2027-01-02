@@ -17,7 +17,9 @@ import android.provider.Settings;
 import android.view.Gravity;
 import android.view.TextureView;
 import android.view.View;
+import android.widget.AdapterView;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
@@ -28,7 +30,9 @@ import android.widget.TextView;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -49,6 +53,8 @@ import cn.xianhua.pocketkit.local.TtsHelper;
 import cn.xianhua.pocketkit.media.Cancel;
 import cn.xianhua.pocketkit.media.MediaIo;
 import cn.xianhua.pocketkit.media.VideoTool;
+import cn.xianhua.pocketkit.media.video.SubtitleParser;
+import cn.xianhua.pocketkit.media.video.VideoEditSpec;
 import cn.xianhua.pocketkit.voice.AudioWorkbenchEngine;
 import cn.xianhua.pocketkit.voice.DspNodes;
 import cn.xianhua.pocketkit.voice.DspVoiceProcessor;
@@ -78,7 +84,13 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
     private static final int REQ_CREATE_SAF = 8104;
     private static final int REQ_PERM_MIC = 8105;
     private static final int REQ_PERM_NOTIFY = 8106;
+    private static final int REQ_PICK_APPEND_AUDIO = 8107;
+    private static final int REQ_PICK_SUBTITLE = 8108;
+    private static final int REQ_PICK_MERGE_VIDEOS = 8109;
     private static final int RECORD_CHUNK_SAMPLES = 2048;
+
+    private static final int[] VIDEO_ROTATION_CHOICES = {0, 90, 180, 270};
+    private static final float[] VIDEO_SPEED_CHOICES = {1.0f, 0.5f, 0.75f, 1.25f, 1.5f, 2.0f};
 
     private static final String[] SUPPORTED_IDS = {"048", "V01", "V02", "080", "A08", "V03", "V04"};
 
@@ -109,12 +121,17 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
     private volatile Cancel activeCancel = new Cancel();
     private volatile AudioRecord audioRecord;
     private volatile PcmTrackStore processedStore;
+    private volatile boolean processedStoreTrimmed;
     private TtsHelper ttsHelper;
     private AvPreviewController previewController;
 
     private AvDraftStore.AvDraft draft = new AvDraftStore.AvDraft();
     private Uri activeSourceUri;
     private boolean activeSourceIsVideo;
+    private volatile int[] activeVideoDims;
+    private volatile List<SubtitleParser.Cue> subtitleCues = Collections.emptyList();
+    private final List<Uri> mergeVideoUris = new ArrayList<>();
+    private boolean restoringDraftUi;
 
     private File lastExportedScratch;
     private String lastExportName = "PocketKit-output.wav";
@@ -137,8 +154,24 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
     private final Map<String, LinearLayout> drawerPanels = new LinkedHashMap<>();
 
     // Drawer controls
+    private TextView audioTrackStatusLabel;
+    private TextView audioGainLabel;
+    private SeekBar audioGainSeek;
+    private TextView audioFadeInLabel;
+    private SeekBar audioFadeInSeek;
+    private TextView audioFadeOutLabel;
+    private SeekBar audioFadeOutSeek;
+    private Spinner audioFadeCurveSpinner;
+    private TextView videoSplitStatusLabel;
     private Spinner videoResSpinner;
     private Spinner videoBitrateSpinner;
+    private Spinner videoCropSpinner;
+    private Spinner videoRotateSpinner;
+    private CheckBox videoFlipHBox;
+    private CheckBox videoFlipVBox;
+    private Spinner videoSpeedSpinner;
+    private TextView videoSubtitleLabel;
+    private TextView videoMergeLabel;
     private EditText ttsInput;
     private Spinner voicePresetSpinner;
     private SeekBar pitchSeek;
@@ -250,7 +283,17 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
         });
         abToggleBtn = makeMiniButton("对比:效果B", false, this::toggleAbPreview);
         Button splitBtn = makeMiniButton("分割", false, () -> {
-            if (timelineView != null) timelineView.addSplitAtPlayhead();
+            if (timelineView == null) return;
+            int before = timelineView.getSplitPointsMs().size();
+            timelineView.addSplitAtPlayhead();
+            int after = timelineView.getSplitPointsMs().size();
+            if (after > before) {
+                show("已添加分割点，当前共 " + (after + 1) + " 段（可在音频或视频抽屉分段/拼接导出）。");
+            } else if (timelineView.getDurationMs() <= AvTimelineMath.MIN_TRIM_GAP_MS) {
+                show("请先导入或录制媒体后再添加分割点。");
+            } else {
+                show("当前播放头距离端点或已有分割点过近，请移动播放头后再分割。");
+            }
         });
         Button resetBtn = makeMiniButton("重置", false, () -> {
             if (timelineView != null) timelineView.resetTrim();
@@ -283,6 +326,7 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
             @Override public void onSplitsChanged(List<Long> splitPointsMs) {
                 draft.splitPointsMs.clear();
                 draft.splitPointsMs.addAll(splitPointsMs);
+                updateSplitAndTrackStatus();
                 scheduleDraftSave();
             }
         });
@@ -340,20 +384,108 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
     }
 
     private void buildAudioPanel() {
-        note("音频工具：按时间轴区间裁剪、峰值响度归一化（-1 dBFS）、或从视频无损提取音轨。");
+        note("音频工具：支持按时间轴区间与分割点裁剪/分段导出、追加多段合并、播放头非破坏分割、音量增益与淡入淡出、响度归一化及无损提取音轨。");
+        audioTrackStatusLabel = note("轨道状态：尚未加载音频");
         button("按时间轴裁剪音频", this::runAudioTrim);
         button("响度归一化（-1 dBFS）", this::runAudioNormalize);
         button("从视频提取音轨（无损）", this::runExtractAudio);
+
+        LinearLayout edlRow = new LinearLayout(this);
+        Button appendBtn = makeMiniButton("追加合并音频", false, this::pickAppendAudioMedia);
+        Button splitTrackBtn = makeMiniButton("播放头分割", false, this::splitAudioTrackAtPlayhead);
+        Button undoBtn = makeMiniButton("撤销编辑", false, this::undoAudioEdl);
+        addRowButtons(edlRow, appendBtn, splitTrackBtn, undoBtn);
+        LinearLayout.LayoutParams edlLp = new LinearLayout.LayoutParams(-1, -2);
+        edlLp.topMargin = dp(8);
+        body.addView(edlRow, edlLp);
+
+        audioGainLabel = note("音量增益：0 dB");
+        audioGainSeek = new SeekBar(this);
+        audioGainSeek.setMax(48);
+        audioGainSeek.setProgress(24);
+        audioGainSeek.setContentDescription("音量增益，负二十四到正二十四分贝");
+        audioGainSeek.setOnSeekBarChangeListener(new SimpleSeekBarListener() {
+            @Override public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
+                int db = progress - 24;
+                audioGainLabel.setText("音量增益：" + (db > 0 ? "+" : "") + db + " dB");
+            }
+        });
+        body.addView(audioGainSeek);
+
+        audioFadeInLabel = note("淡入：0.0 秒");
+        audioFadeInSeek = new SeekBar(this);
+        audioFadeInSeek.setMax(50);
+        audioFadeInSeek.setProgress(0);
+        audioFadeInSeek.setContentDescription("淡入时长，零到五秒");
+        audioFadeInSeek.setOnSeekBarChangeListener(new SimpleSeekBarListener() {
+            @Override public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
+                audioFadeInLabel.setText(String.format(Locale.ROOT, "淡入：%.1f 秒", progress / 10f));
+            }
+        });
+        body.addView(audioFadeInSeek);
+
+        audioFadeOutLabel = note("淡出：0.0 秒");
+        audioFadeOutSeek = new SeekBar(this);
+        audioFadeOutSeek.setMax(50);
+        audioFadeOutSeek.setProgress(0);
+        audioFadeOutSeek.setContentDescription("淡出时长，零到五秒");
+        audioFadeOutSeek.setOnSeekBarChangeListener(new SimpleSeekBarListener() {
+            @Override public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
+                audioFadeOutLabel.setText(String.format(Locale.ROOT, "淡出：%.1f 秒", progress / 10f));
+            }
+        });
+        body.addView(audioFadeOutSeek);
+
+        audioFadeCurveSpinner = select("淡入淡出曲线",
+                DspNodes.FadeCurve.EQUAL_POWER.label(),
+                DspNodes.FadeCurve.LINEAR.label());
+        button("应用音量与淡入淡出（更新 B 轨）", this::runAudioGainAndFade);
     }
 
     private void buildVideoPanel() {
-        note("视频工具：无损裁剪（关键帧对齐）、H.264 压缩重编码、静音去音轨、或替换背景音轨。");
+        note("视频工具：无损裁剪、多段分割拼接、H.264 压缩、裁切/旋转/翻转、倍速、SRT/VTT 字幕烧录、多视频合并、静音与替换音轨。");
+        videoSplitStatusLabel = note("分段状态：单段（未设置分割点）");
         button("无损裁剪视频", this::runVideoTrim);
         videoResSpinner = select("压缩分辨率", "保持原始", "1080p", "720p", "480p");
         videoBitrateSpinner = select("视频码率", "自动（按分辨率）", "1 Mbps（最小）", "2 Mbps", "4 Mbps", "8 Mbps");
         button("压缩视频（H.264）", this::runVideoCompress);
         button("视频静音（移除音轨）", this::runVideoMute);
         button("替换视频音轨（选音频或用当前变声）", this::pickReplaceAudioOrUseProcessed);
+
+        note("—— 画面变换 / 倍速 / 字幕烧录 ——");
+        videoCropSpinner = select("画面裁切", "不裁切", "16:9 横屏", "9:16 竖屏", "1:1 正方形", "4:3");
+        videoRotateSpinner = select("顺时针旋转", "0°（保持）", "90°", "180°", "270°");
+
+        LinearLayout flipRow = new LinearLayout(this);
+        videoFlipHBox = new CheckBox(this);
+        videoFlipHBox.setText("水平翻转");
+        videoFlipHBox.setMinHeight(dp(48));
+        ToolUi.text(videoFlipHBox, ink, 14);
+        videoFlipVBox = new CheckBox(this);
+        videoFlipVBox.setText("垂直翻转");
+        videoFlipVBox.setMinHeight(dp(48));
+        ToolUi.text(videoFlipVBox, ink, 14);
+        flipRow.addView(videoFlipHBox, new LinearLayout.LayoutParams(0, -2, 1));
+        flipRow.addView(videoFlipVBox, new LinearLayout.LayoutParams(0, -2, 1));
+        body.addView(flipRow);
+
+        videoSpeedSpinner = select("播放倍速（音画同步）", "1.0x 原速", "0.5x 慢放", "0.75x", "1.25x", "1.5x", "2.0x 倍速");
+        videoSubtitleLabel = note("字幕：未加载（支持 SRT / VTT）");
+        LinearLayout subRow = new LinearLayout(this);
+        Button pickSubBtn = makeMiniButton("选择 SRT/VTT 字幕", false, this::pickSubtitleFile);
+        Button clearSubBtn = makeMiniButton("清除字幕", false, this::clearSubtitleSelection);
+        addRowButtons(subRow, pickSubBtn, clearSubBtn);
+        body.addView(subRow);
+
+        button("应用画面编辑/倍速/字幕并导出（MP4）", this::runVideoAdvancedEdit);
+
+        note("—— 多视频合并（按选择顺序拼接）——");
+        videoMergeLabel = note("待合并视频：0 个");
+        LinearLayout mergeRow = new LinearLayout(this);
+        Button pickMergeBtn = makeMiniButton("选择多个视频", false, this::pickMergeVideos);
+        Button runMergeBtn = makeMiniButton("合并视频（MP4）", true, this::runVideoMerge);
+        addRowButtons(mergeRow, pickMergeBtn, runMergeBtn);
+        body.addView(mergeRow);
     }
 
     private void buildVoicePanel() {
@@ -418,6 +550,14 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
                 "WAV（16-bit PCM 无损音频）",
                 "M4A（AAC 128 kbps 音频）",
                 "MP4（视频容器重封装）");
+        convertFormatSpinner.setOnItemSelectedListener(new SimpleItemSelectedListener() {
+            @Override public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
+                if (!restoringDraftUi) {
+                    draft.convertFormat = AvDraftStore.convertFormatForIndex(pos);
+                    scheduleDraftSave();
+                }
+            }
+        });
         button("开始转换并准备导出", this::runConvert);
     }
 
@@ -428,6 +568,14 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
                 "响度归一化（音频 → WAV）",
                 "视频压缩 720p（视频 → MP4）",
                 "应用当前 DSP 变声（音频 → WAV）");
+        batchActionSpinner.setOnItemSelectedListener(new SimpleItemSelectedListener() {
+            @Override public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
+                if (!restoringDraftUi) {
+                    draft.batchAction = AvDraftStore.batchActionForIndex(pos);
+                    scheduleDraftSave();
+                }
+            }
+        });
         batchQueueLabel = note("当前队列：0 个文件");
         button("选择多个媒体文件", this::pickBatchMedia);
         button("执行批量导出到媒体库", this::runBatchExport);
@@ -520,18 +668,30 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
 
     private void applyLoadedDraft(AvDraftStore.AvDraft loaded) {
         this.draft = loaded;
-        selectDrawerTab(loaded.activeTab);
-        if (ttsInput != null) ttsInput.setText(loaded.ttsText);
-        if (voicePresetSpinner != null) {
-            voicePresetSpinner.setSelection(Math.max(0, Math.min(VoiceProcessor.Preset.values().length - 1, loaded.voicePreset)));
+        restoringDraftUi = true;
+        try {
+            selectDrawerTab(loaded.activeTab);
+            if (ttsInput != null) ttsInput.setText(loaded.ttsText);
+            if (voicePresetSpinner != null) {
+                voicePresetSpinner.setSelection(Math.max(0, Math.min(VoiceProcessor.Preset.values().length - 1, loaded.voicePreset)));
+            }
+            if (pitchSeek != null) pitchSeek.setProgress(Math.max(0, Math.min(16, Math.round(loaded.pitchSemitones) + 8)));
+            if (speedSeek != null) speedSeek.setProgress(Math.max(0, Math.min(50, Math.round((loaded.speed - 0.75f) * 100f))));
+            if (videoResSpinner != null) videoResSpinner.setSelection(Math.max(0, Math.min(3, loaded.videoResolutionIndex)));
+            if (videoBitrateSpinner != null) videoBitrateSpinner.setSelection(Math.max(0, Math.min(4, loaded.videoBitrateIndex)));
+            if (convertFormatSpinner != null) {
+                convertFormatSpinner.setSelection(AvDraftStore.convertFormatIndex(loaded.convertFormat));
+            }
+            if (batchActionSpinner != null) {
+                batchActionSpinner.setSelection(AvDraftStore.batchActionIndex(loaded.batchAction));
+            }
+            if (previewController != null) previewController.setUseProcessed(loaded.abProcessed);
+        } finally {
+            restoringDraftUi = false;
         }
-        if (pitchSeek != null) pitchSeek.setProgress(Math.max(0, Math.min(16, Math.round(loaded.pitchSemitones) + 8)));
-        if (speedSeek != null) speedSeek.setProgress(Math.max(0, Math.min(50, Math.round((loaded.speed - 0.75f) * 100f))));
-        if (videoResSpinner != null) videoResSpinner.setSelection(Math.max(0, Math.min(3, loaded.videoResolutionIndex)));
-        if (videoBitrateSpinner != null) videoBitrateSpinner.setSelection(Math.max(0, Math.min(4, loaded.videoBitrateIndex)));
-        if (previewController != null) previewController.setUseProcessed(loaded.abProcessed);
         updateAbToggleLabel();
         updateBatchQueueLabel();
+        updateSplitAndTrackStatus();
 
         if (!loaded.sourceScratchPath.isEmpty() && new File(loaded.sourceScratchPath).isFile()) {
             File scratchFile = new File(loaded.sourceScratchPath);
@@ -550,6 +710,12 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
         if (voicePresetSpinner != null) draft.voicePreset = voicePresetSpinner.getSelectedItemPosition();
         if (videoResSpinner != null) draft.videoResolutionIndex = videoResSpinner.getSelectedItemPosition();
         if (videoBitrateSpinner != null) draft.videoBitrateIndex = videoBitrateSpinner.getSelectedItemPosition();
+        if (convertFormatSpinner != null) {
+            draft.convertFormat = AvDraftStore.convertFormatForIndex(convertFormatSpinner.getSelectedItemPosition());
+        }
+        if (batchActionSpinner != null) {
+            draft.batchAction = AvDraftStore.batchActionForIndex(batchActionSpinner.getSelectedItemPosition());
+        }
         final AvDraftStore.AvDraft snapshot = AvDraftStore.AvDraft.fromJson(draft.toJson());
         final File filesDir = getFilesDir();
         try {
@@ -559,16 +725,17 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
         } catch (RejectedExecutionException ignored) { }
     }
 
-    private synchronized void setProcessedStore(PcmTrackStore next) {
+    private synchronized void setProcessedStore(PcmTrackStore next, boolean trimmed) {
         PcmTrackStore old = processedStore;
         processedStore = next;
+        processedStoreTrimmed = next != null && trimmed;
         if (old != null && old != next) {
             old.close();
         }
     }
 
     private void clearProcessedStore() {
-        setProcessedStore(null);
+        setProcessedStore(null, false);
     }
 
     private PcmFrameSource currentActiveAudioSource() {
@@ -588,10 +755,30 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
         intent.setType("*/*");
         intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"video/*", "audio/*"});
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
-        startActivityForResult(intent, REQ_PICK_MEDIA);
+        UiLifecycle.startActivityForResultSafe(this, intent, REQ_PICK_MEDIA, null, this::fail);
+    }
+
+    private void releaseSourceUriPermissionIfReplaced(String previousUriString, String nextUriString) {
+        if (previousUriString == null) return;
+        String prev = previousUriString.trim();
+        if (prev.isEmpty()) return;
+        String next = nextUriString == null ? "" : nextUriString.trim();
+        if (prev.equals(next)) return;
+        Uri previous = Uri.parse(prev);
+        if (!"content".equals(previous.getScheme())) return;
+        try {
+            getContentResolver().releasePersistableUriPermission(previous,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        } catch (SecurityException | IllegalArgumentException ignored) {
+            // Prior grant may already be transient, revoked, or released.
+        }
     }
 
     private void loadMediaIntoWorkbench(Uri uri, String displayName, boolean isVideo, boolean restoringDraft) {
+        loadMediaIntoWorkbench(uri, displayName, isVideo, restoringDraft, null);
+    }
+
+    private void loadMediaIntoWorkbench(Uri uri, String displayName, boolean isVideo, boolean restoringDraft, String grantWarning) {
         activeSourceUri = uri;
         activeSourceIsVideo = isVideo;
         lastSavedMediaStoreUri = null;
@@ -601,7 +788,9 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
         draft.sourceDisplayName = name;
         draft.mediaType = isVideo ? "video" : "audio";
         if (!"file".equals(uri.getScheme())) {
-            draft.sourceUri = uri.toString();
+            String nextUri = uri.toString();
+            releaseSourceUriPermissionIfReplaced(draft.sourceUri, nextUri);
+            draft.sourceUri = nextUri;
         }
 
         if (isVideo) {
@@ -616,6 +805,8 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
                 boolean kept = false;
                 try {
                     long durMs = AvMediaEngine.probeDurationMs(this, uri);
+                    int[] dims = isVideo ? AvMediaEngine.probeDisplayDimensions(this, uri) : null;
+                    activeVideoDims = dims;
                     List<Bitmap> thumbs = isVideo ? AvMediaEngine.extractThumbnails(this, uri, 8, loadCancel) : null;
                     float[] wave = new float[0];
                     try {
@@ -656,8 +847,13 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
                         timelineView.setWaveform(finalWave);
                         timelineView.setThumbnails(thumbs);
                         updateAbToggleLabel();
+                        updateSplitAndTrackStatus();
                         scheduleDraftSave();
-                        show("已加载：" + name + (finalDur > 0L ? "（时长 " + VideoTool.formatDuration(finalDur) + "）" : ""));
+                        String loadedMsg = "已加载：" + name + (finalDur > 0L ? "（时长 " + VideoTool.formatDuration(finalDur) + "）" : "");
+                        if (grantWarning != null && !grantWarning.isEmpty()) {
+                            loadedMsg = loadedMsg + "\n" + grantWarning;
+                        }
+                        show(loadedMsg);
                     });
                 } finally {
                     if (!kept && decoded != null) decoded.close();
@@ -688,48 +884,363 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
         }
     }
 
+    private void updateSplitAndTrackStatus() {
+        List<AvTimelineMath.Segment> segs = activeTimelineSegments();
+        int segCount = segs.size();
+        if (videoSplitStatusLabel != null) {
+            if (segCount > 1) {
+                videoSplitStatusLabel.setText("分段状态：已分割为 " + segCount + " 段（裁剪/压缩/高级编辑将自动应用分段）");
+            } else {
+                videoSplitStatusLabel.setText("分段状态：单段（未设置分割点）");
+            }
+        }
+        if (audioTrackStatusLabel != null) {
+            int clips = workbenchEngine.clipCount();
+            if (clips <= 0) {
+                audioTrackStatusLabel.setText("轨道状态：尚未加载音频");
+            } else {
+                long totalMs = Math.round(workbenchEngine.totalDurationSeconds() * 1000.0);
+                String segPart = segCount > 1 ? " · 时间轴 " + segCount + " 段" : "";
+                String undoPart = workbenchEngine.canUndo() ? " · 可撤销" : "";
+                audioTrackStatusLabel.setText("轨道状态：" + clips + " 个 EDL 片段（"
+                        + VideoTool.formatDuration(totalMs) + "）" + segPart + undoPart);
+            }
+        }
+    }
+
+    private List<AvTimelineMath.Segment> activeTimelineSegments() {
+        if (timelineView == null) return Collections.emptyList();
+        return AvTimelineMath.resolveActiveSegments(
+                timelineView.getTrimStartMs(),
+                timelineView.getTrimEndMs(),
+                timelineView.getDurationMs(),
+                timelineView.getSplitPointsMs());
+    }
+
+    private void takePersistableReadPermission(Uri uri) {
+        if (uri == null || "file".equals(uri.getScheme())) return;
+        try {
+            getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        } catch (RuntimeException ignored) { }
+    }
+
     // ------------------------------------------------------------ Audio drawer actions
 
     private void runAudioTrim() {
         long start = timelineView.getTrimStartMs();
         long end = timelineView.getTrimEndMs();
-        PcmFrameSource activeSource = currentActiveAudioSource();
+        List<AvTimelineMath.Segment> segments = activeTimelineSegments();
+        PcmFrameSource activeSource = (processedStoreTrimmed && !workbenchEngine.isEmpty())
+                ? workbenchEngine.asFrameSource()
+                : currentActiveAudioSource();
         if (activeSource != null && activeSource.totalFrames() > 0L) {
-            runJob("裁剪音频", cancel -> {
-                PcmFrameSource sliced = AvMediaEngine.sliceFrameSource(activeSource, start, end);
-                if (sliced.totalFrames() <= 0L) throw new IOException("所选裁剪区间为空");
-                PcmTrackStore outStore = AvMediaEngine.copyToTrackStore(sliced, getCacheDir(), cancel::isCancelled);
-                boolean kept = false;
-                try {
-                    File outFile = MediaIo.scratch(this, ".wav");
-                    AvMediaEngine.writePcmToWav(outFile, outStore, cancel::isCancelled);
-                    setPreparedExport(outFile, "PocketKit-audio-trim.wav", "audio/wav", false);
-                    float[] peaks = outStore.waveformPeaks().sampleForWidth(96);
-                    setProcessedStore(outStore);
-                    kept = true;
-                    PcmFrameSource orig = workbenchEngine.isEmpty() ? outStore : workbenchEngine.asFrameSource();
-                    runOnUiThread(() -> {
-                        previewController.loadAudio(orig, outStore);
-                        previewController.setUseProcessed(true);
-                        timelineView.setWaveform(peaks);
-                        updateAbToggleLabel();
-                        show("音频裁剪完成（" + VideoTool.formatDuration(start) + " – " + VideoTool.formatDuration(end)
-                                + "，大小 " + SizeFmt.bytes(outFile.length()) + "）。可点击下方「保存到媒体库」导出。");
-                    });
-                } finally {
-                    if (!kept) outStore.close();
-                }
-            });
+            if (segments.size() > 1) {
+                new android.app.AlertDialog.Builder(this)
+                        .setTitle("检测到 " + segments.size() + " 个时间轴分段")
+                        .setItems(new String[]{
+                                "分别导出全部 " + segments.size() + " 段到媒体库（WAV）",
+                                "移除某一段并拼接导出（WAV）",
+                                "按起止区间整体裁剪（忽略分割点）"
+                        }, (d, which) -> {
+                            if (which == 0) {
+                                runAudioExportSegmentsSeparately(activeSource, segments);
+                            } else if (which == 1) {
+                                showAudioExcludeSegmentDialog(activeSource, segments);
+                            } else {
+                                runAudioTrimSingleSpan(activeSource, start, end);
+                            }
+                        })
+                        .setNegativeButton("取消", null)
+                        .show();
+                return;
+            }
+            runAudioTrimSingleSpan(activeSource, start, end);
             return;
         }
         if (activeSourceUri == null) { show("请先导入音视频或录制音频。"); return; }
+        if (segments.size() > 1) {
+            runJob("按分段提取音频", cancel -> {
+                int exported = 0;
+                File lastFile = null;
+                String lastExt = ".m4a";
+                String lastMime = "audio/mp4";
+                long total = timelineView.getDurationMs();
+                for (int i = 0; i < segments.size(); i++) {
+                    cancel.check();
+                    AvTimelineMath.Segment seg = segments.get(i);
+                    File segFile = MediaIo.scratch(this, ".m4a");
+                    String mime = AvMediaEngine.extractAudio(this, activeSourceUri, seg.startMs, seg.endMs, total, segFile, cancel);
+                    String ext = VideoTool.extensionFor(mime);
+                    String outMime = VideoTool.mimeFor(mime);
+                    AvMediaExporter.exportToMediaStore(this, segFile, "PocketKit-audio-seg" + (i + 1) + ext, outMime, false);
+                    if (lastFile != null && lastFile.exists()) lastFile.delete();
+                    lastFile = segFile;
+                    lastExt = ext;
+                    lastMime = outMime;
+                    exported++;
+                }
+                if (lastFile != null) {
+                    setPreparedExport(lastFile, "PocketKit-audio-seg" + exported + lastExt, lastMime, false);
+                }
+                final int count = exported;
+                UiLifecycle.runIfAlive(AvWorkbenchActivity.this, () -> show("已按分割点分别导出 " + count + " 段音频到系统媒体库（Music/PocketKit）。"));
+            });
+            return;
+        }
         runJob("裁剪音频", cancel -> {
             File outFile = MediaIo.scratch(this, ".m4a");
             String mime = AvMediaEngine.extractAudio(this, activeSourceUri, start, end,
                     timelineView.getDurationMs(), outFile, cancel);
             String ext = VideoTool.extensionFor(mime);
             setPreparedExport(outFile, "PocketKit-audio-trim" + ext, VideoTool.mimeFor(mime), false);
-            runOnUiThread(() -> show("音频无损裁剪完成（" + SizeFmt.bytes(outFile.length()) + "）。请点击「保存到媒体库」导出。"));
+            UiLifecycle.runIfAlive(AvWorkbenchActivity.this, () -> show("音频无损裁剪完成（" + SizeFmt.bytes(outFile.length()) + "）。请点击「保存到媒体库」导出。"));
+        });
+    }
+
+    private void runAudioTrimSingleSpan(PcmFrameSource activeSource, long start, long end) {
+        runJob("裁剪音频", cancel -> {
+            PcmFrameSource sliced = AvMediaEngine.sliceFrameSource(activeSource, start, end);
+            if (sliced.totalFrames() <= 0L) throw new IOException("所选裁剪区间为空");
+            PcmTrackStore outStore = AvMediaEngine.copyToTrackStore(sliced, getCacheDir(), cancel::isCancelled);
+            boolean kept = false;
+            try {
+                File outFile = MediaIo.scratch(this, ".wav");
+                AvMediaEngine.writePcmToWav(outFile, outStore, cancel::isCancelled);
+                setPreparedExport(outFile, "PocketKit-audio-trim.wav", "audio/wav", false);
+                float[] peaks = outStore.waveformPeaks().sampleForWidth(96);
+                setProcessedStore(outStore, true);
+                kept = true;
+                PcmFrameSource orig = workbenchEngine.isEmpty() ? outStore : workbenchEngine.asFrameSource();
+                UiLifecycle.runIfAlive(AvWorkbenchActivity.this, () -> {
+                    previewController.loadAudio(orig, outStore, true);
+                    previewController.setUseProcessed(true);
+                    draft.abProcessed = true;
+                    timelineView.setWaveform(peaks);
+                    updateAbToggleLabel();
+                    scheduleDraftSave();
+                    show("音频裁剪完成（" + VideoTool.formatDuration(start) + " – " + VideoTool.formatDuration(end)
+                            + "，大小 " + SizeFmt.bytes(outFile.length()) + "）。可点击下方「保存到媒体库」导出。");
+                });
+            } finally {
+                if (!kept) outStore.close();
+            }
+        });
+    }
+
+    private void runAudioExportSegmentsSeparately(PcmFrameSource activeSource, List<AvTimelineMath.Segment> segments) {
+        runJob("分段导出音频", cancel -> {
+            int exported = 0;
+            File lastWav = null;
+            for (int i = 0; i < segments.size(); i++) {
+                cancel.check();
+                AvTimelineMath.Segment seg = segments.get(i);
+                PcmFrameSource sliced = AvMediaEngine.sliceFrameSource(activeSource, seg.startMs, seg.endMs);
+                if (sliced.totalFrames() <= 0L) continue;
+                File segWav = MediaIo.scratch(this, ".wav");
+                AvMediaEngine.writePcmToWav(segWav, sliced, cancel::isCancelled);
+                AvMediaExporter.exportToMediaStore(this, segWav, "PocketKit-audio-seg" + (i + 1) + ".wav", "audio/wav", false);
+                if (lastWav != null && lastWav.exists()) lastWav.delete();
+                lastWav = segWav;
+                exported++;
+            }
+            if (exported == 0) throw new IOException("所有分段区间均为空，无法导出");
+            if (lastWav != null) {
+                setPreparedExport(lastWav, "PocketKit-audio-seg" + exported + ".wav", "audio/wav", false);
+            }
+            final int count = exported;
+            UiLifecycle.runIfAlive(AvWorkbenchActivity.this, () -> show("已按分割点导出 " + count + " 个独立音频段到系统媒体库（Music/PocketKit）。"));
+        });
+    }
+
+    private void showAudioExcludeSegmentDialog(PcmFrameSource activeSource, List<AvTimelineMath.Segment> segments) {
+        String[] labels = new String[segments.size()];
+        for (int i = 0; i < segments.size(); i++) {
+            AvTimelineMath.Segment seg = segments.get(i);
+            labels[i] = "移除第 " + (i + 1) + " 段（" + VideoTool.formatDuration(seg.startMs)
+                    + " – " + VideoTool.formatDuration(seg.endMs) + "）";
+        }
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("选择要移除的音频段")
+                .setItems(labels, (d, excludeIdx) -> {
+                    List<AvTimelineMath.Segment> keptSegs = AvTimelineMath.excludeSegment(segments, excludeIdx);
+                    runJob("拼接保留音频段", cancel -> {
+                        List<PcmFrameSource> slices = new ArrayList<>();
+                        for (AvTimelineMath.Segment seg : keptSegs) {
+                            slices.add(AvMediaEngine.sliceFrameSource(activeSource, seg.startMs, seg.endMs));
+                        }
+                        PcmTrackStore outStore = AvMediaEngine.concatFrameSources(slices, getCacheDir(), cancel::isCancelled);
+                        boolean kept = false;
+                        try {
+                            File outFile = MediaIo.scratch(this, ".wav");
+                            AvMediaEngine.writePcmToWav(outFile, outStore, cancel::isCancelled);
+                            setPreparedExport(outFile, "PocketKit-audio-stitched.wav", "audio/wav", false);
+                            float[] peaks = outStore.waveformPeaks().sampleForWidth(96);
+                            setProcessedStore(outStore, true);
+                            kept = true;
+                            PcmFrameSource orig = workbenchEngine.isEmpty() ? outStore : workbenchEngine.asFrameSource();
+                            UiLifecycle.runIfAlive(AvWorkbenchActivity.this, () -> {
+                                previewController.loadAudio(orig, outStore, true);
+                                previewController.setUseProcessed(true);
+                                draft.abProcessed = true;
+                                timelineView.setWaveform(peaks);
+                                updateAbToggleLabel();
+                                scheduleDraftSave();
+                                show("已移除第 " + (excludeIdx + 1) + " 段并拼接剩余 " + keptSegs.size() + " 段音频（"
+                                        + SizeFmt.bytes(outFile.length()) + "）。可保存到媒体库或 SAF。");
+                            });
+                        } finally {
+                            if (!kept) outStore.close();
+                        }
+                    });
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void pickAppendAudioMedia() {
+        if (jobRunning.get()) { show("请先等待或取消当前任务。"); return; }
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("audio/*");
+        intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+        UiLifecycle.startActivityForResultSafe(this, intent, REQ_PICK_APPEND_AUDIO, null, this::fail);
+    }
+
+    private void appendAudioUris(List<Uri> uris) {
+        if (uris == null || uris.isEmpty()) return;
+        runJob("追加合并音频", cancel -> {
+            int added = 0;
+            for (Uri u : uris) {
+                cancel.check();
+                PcmTrackStore decoded = AvMediaEngine.decodeAudioToStore(this, u, getCacheDir(), cancel::isCancelled);
+                boolean kept = false;
+                try {
+                    String name = MediaIo.displayName(this, u);
+                    workbenchEngine.addClip(decoded, name);
+                    kept = true;
+                    added++;
+                } finally {
+                    if (!kept) decoded.close();
+                }
+            }
+            refreshAudioEdlAfterEdit("已追加 " + added + " 个音频片段，当前共 " + workbenchEngine.clipCount() + " 段。");
+        });
+    }
+
+    private void splitAudioTrackAtPlayhead() {
+        if (workbenchEngine.isEmpty()) { show("请先导入、录音或合成音频后再分割。"); return; }
+        long playheadMs = timelineView.getPlayheadMs();
+        long frame = AvTimelineMath.msToFrame(playheadMs, workbenchEngine.outputSampleRate(), workbenchEngine.totalOutputFrames());
+        boolean ok = workbenchEngine.splitAtTimelineFrame(frame);
+        if (!ok) {
+            show("当前播放头位于端点处，无法在此处分割 EDL 片段，请先拖动播放头到片段内部。");
+            return;
+        }
+        timelineView.addSplitAtPlayhead();
+        updateSplitAndTrackStatus();
+        show("已在 " + VideoTool.formatDuration(playheadMs) + " 处非破坏分割音轨（当前 " + workbenchEngine.clipCount() + " 个 EDL 片段，可撤销）。");
+    }
+
+    private void undoAudioEdl() {
+        if (!workbenchEngine.canUndo()) {
+            show("当前没有可撤销的音频编辑步骤。");
+            return;
+        }
+        if (!workbenchEngine.undo()) {
+            show("撤销未生效。");
+            return;
+        }
+        runJob("撤销音频编辑", cancel -> refreshAudioEdlAfterEdit("已撤销上一步音频编辑（当前 " + workbenchEngine.clipCount() + " 个片段）。"));
+    }
+
+    private void refreshAudioEdlAfterEdit(String message) throws Exception {
+        clearProcessedStore();
+        PcmFrameSource edlSource = workbenchEngine.asFrameSource();
+        long durMs = Math.round(workbenchEngine.totalDurationSeconds() * 1000.0);
+        float[] wave = new float[0];
+        File previewWav = null;
+        if (edlSource.totalFrames() > 0L) {
+            try (PcmTrackStore tmpStore = AvMediaEngine.copyToTrackStore(edlSource, getCacheDir(), () -> activeCancel.isCancelled())) {
+                wave = tmpStore.waveformPeaks().sampleForWidth(96);
+                previewWav = MediaIo.scratch(this, ".wav");
+                AvMediaEngine.writePcmToWav(previewWav, tmpStore, () -> activeCancel.isCancelled());
+            }
+        }
+        if (previewWav != null) {
+            setPreparedExport(previewWav, "PocketKit-audio-merged.wav", "audio/wav", false);
+        }
+        final float[] finalWave = wave;
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed()) return;
+            draft.durationMs = durMs;
+            draft.trimStartMs = 0L;
+            draft.trimEndMs = durMs;
+            timelineView.setDuration(durMs);
+            timelineView.setWaveform(finalWave);
+            if (!activeSourceIsVideo && edlSource.totalFrames() > 0L) {
+                previewController.loadAudio(edlSource, null);
+                previewController.setTrimRange(0L, durMs);
+            }
+            updateAbToggleLabel();
+            updateSplitAndTrackStatus();
+            scheduleDraftSave();
+            show(message);
+        });
+    }
+
+    private void runAudioGainAndFade() {
+        PcmFrameSource activeSource = currentActiveAudioSource();
+        if (activeSource == null || activeSource.totalFrames() <= 0L) {
+            show("请先导入音频、或先录音/配音。");
+            return;
+        }
+        float gainDb = audioGainSeek == null ? 0f : (audioGainSeek.getProgress() - 24);
+        float fadeInSec = audioFadeInSeek == null ? 0f : (audioFadeInSeek.getProgress() / 10f);
+        float fadeOutSec = audioFadeOutSeek == null ? 0f : (audioFadeOutSeek.getProgress() / 10f);
+        DspNodes.FadeCurve curve = (audioFadeCurveSpinner != null && audioFadeCurveSpinner.getSelectedItemPosition() == 1)
+                ? DspNodes.FadeCurve.LINEAR
+                : DspNodes.FadeCurve.EQUAL_POWER;
+        DspNodes.MasterSettings master = new DspNodes.MasterSettings(gainDb, fadeInSec, fadeOutSec, curve, false);
+        VoiceProcessor.Params neutral = new VoiceProcessor.Params(VoiceProcessor.Preset.ORIGINAL, 0f, 1.0f);
+        final boolean usingProcessed = processedStore != null && previewController.isUseProcessed();
+        final boolean nextTrimmed = usingProcessed && processedStoreTrimmed;
+        runJob("应用音量与淡入淡出", cancel -> {
+            PcmTrackStore outStore;
+            if (usingProcessed) {
+                outStore = PcmTrackStore.create(getCacheDir(), activeSource.sampleRate(), activeSource.channels());
+                try {
+                    voiceProcessor.processStream(activeSource, outStore, neutral, master, null, cancel::isCancelled);
+                } catch (Exception | Error ex) {
+                    outStore.close();
+                    throw ex;
+                }
+            } else {
+                outStore = workbenchEngine.render(voiceProcessor, neutral, master, getCacheDir(), null, cancel::isCancelled);
+            }
+            boolean kept = false;
+            try {
+                File outFile = MediaIo.scratch(this, ".wav");
+                AvMediaEngine.writePcmToWav(outFile, outStore, cancel::isCancelled);
+                setPreparedExport(outFile, "PocketKit-audio-fx.wav", "audio/wav", false);
+                float[] peaks = outStore.waveformPeaks().sampleForWidth(96);
+                setProcessedStore(outStore, nextTrimmed);
+                kept = true;
+                PcmFrameSource orig = workbenchEngine.isEmpty() ? outStore : workbenchEngine.asFrameSource();
+                UiLifecycle.runIfAlive(AvWorkbenchActivity.this, () -> {
+                    previewController.loadAudio(orig, outStore, nextTrimmed);
+                    previewController.setUseProcessed(true);
+                    draft.abProcessed = true;
+                    timelineView.setWaveform(peaks);
+                    updateAbToggleLabel();
+                    scheduleDraftSave();
+                    show(String.format(Locale.ROOT,
+                            "已应用增益 %+.0f dB、淡入 %.1f 秒、淡出 %.1f 秒（%s曲线，%s）。可用 A/B 对比并导出。",
+                            gainDb, fadeInSec, fadeOutSec, curve.label(), SizeFmt.bytes(outFile.length())));
+                });
+            } finally {
+                if (!kept) outStore.close();
+            }
         });
     }
 
@@ -739,12 +1250,14 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
             show("请先导入音频、或先录音/配音。");
             return;
         }
+        final boolean normalizingProcessed = processedStore != null && previewController.isUseProcessed();
+        final boolean nextTrimmed = normalizingProcessed && processedStoreTrimmed;
         runJob("响度归一化", cancel -> {
             VoiceProcessor.Params neutral = new VoiceProcessor.Params(VoiceProcessor.Preset.ORIGINAL, 0f, 1.0f);
             DspNodes.MasterSettings normMaster = new DspNodes.MasterSettings(
                     0f, 0f, 0f, DspNodes.FadeCurve.EQUAL_POWER, true);
             PcmTrackStore outStore;
-            if (processedStore != null && previewController.isUseProcessed()) {
+            if (normalizingProcessed) {
                 outStore = PcmTrackStore.create(getCacheDir(), activeSource.sampleRate(), activeSource.channels());
                 try {
                     voiceProcessor.processStream(activeSource, outStore, neutral, normMaster, null, cancel::isCancelled);
@@ -761,13 +1274,19 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
                 File outFile = MediaIo.scratch(this, ".wav");
                 AvMediaEngine.writePcmToWav(outFile, outStore, cancel::isCancelled);
                 setPreparedExport(outFile, "PocketKit-normalized.wav", "audio/wav", false);
-                float[] peaks = outStore.waveformPeaks().sampleForWidth(96);
-                setProcessedStore(outStore);
+                float[] peaks = nextTrimmed ? null : outStore.waveformPeaks().sampleForWidth(96);
+                setProcessedStore(outStore, nextTrimmed);
                 kept = true;
-                runOnUiThread(() -> {
-                    previewController.setProcessedAudio(outStore);
-                    timelineView.setWaveform(peaks);
+                PcmFrameSource origSource = workbenchEngine.isEmpty() ? outStore : workbenchEngine.asFrameSource();
+                UiLifecycle.runIfAlive(AvWorkbenchActivity.this, () -> {
+                    previewController.loadAudio(origSource, outStore, nextTrimmed);
+                    previewController.setUseProcessed(true);
+                    draft.abProcessed = true;
+                    if (!nextTrimmed && peaks != null) {
+                        timelineView.setWaveform(peaks);
+                    }
                     updateAbToggleLabel();
+                    scheduleDraftSave();
                     show("响度已归一化至 -1 dBFS（" + SizeFmt.bytes(outFile.length()) + "）。可用 A/B 按钮对比原声并导出。");
                 });
             } finally {
@@ -786,7 +1305,7 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
             String trackMime = AvMediaEngine.extractAudio(this, activeSourceUri, start, end, total, outFile, cancel);
             String ext = VideoTool.extensionFor(trackMime);
             setPreparedExport(outFile, "PocketKit-extracted" + ext, VideoTool.mimeFor(trackMime), false);
-            runOnUiThread(() -> show("音轨无损提取完成（" + trackMime + "，" + SizeFmt.bytes(outFile.length())
+            UiLifecycle.runIfAlive(AvWorkbenchActivity.this, () -> show("音轨无损提取完成（" + trackMime + "，" + SizeFmt.bytes(outFile.length())
                     + "）。点击「保存到媒体库」导出。"));
         });
     }
@@ -797,12 +1316,99 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
         if (activeSourceUri == null || !activeSourceIsVideo) { show("请先导入视频文件。"); return; }
         long start = timelineView.getTrimStartMs();
         long end = timelineView.getTrimEndMs();
+        List<AvTimelineMath.Segment> segments = activeTimelineSegments();
+        if (segments.size() > 1) {
+            new android.app.AlertDialog.Builder(this)
+                    .setTitle("检测到 " + segments.size() + " 个时间轴分段")
+                    .setItems(new String[]{
+                            "分别导出全部 " + segments.size() + " 段到媒体库（MP4）",
+                            "移除某一段并拼接导出（MP4）",
+                            "拼接全部 " + segments.size() + " 段为单个 MP4",
+                            "仅按起止区间无损裁剪（忽略分割点）"
+                    }, (d, which) -> {
+                        if (which == 0) {
+                            runVideoExportSegmentsSeparately(segments);
+                        } else if (which == 1) {
+                            showVideoExcludeSegmentDialog(segments);
+                        } else if (which == 2) {
+                            runVideoStitchSegments(segments, "拼接视频分段");
+                        } else {
+                            runVideoTrimSingleSpan(start, end);
+                        }
+                    })
+                    .setNegativeButton("取消", null)
+                    .show();
+            return;
+        }
+        runVideoTrimSingleSpan(start, end);
+    }
+
+    private void runVideoTrimSingleSpan(long start, long end) {
         runJob("无损裁剪视频", cancel -> {
             File outFile = MediaIo.scratch(this, ".mp4");
             AvMediaEngine.trimVideo(this, activeSourceUri, start, end, true, outFile, cancel);
             setPreparedExport(outFile, "PocketKit-trimmed.mp4", "video/mp4", true);
-            runOnUiThread(() -> show("视频无损裁剪完成：" + VideoTool.formatDuration(start) + " – "
+            UiLifecycle.runIfAlive(AvWorkbenchActivity.this, () -> show("视频无损裁剪完成：" + VideoTool.formatDuration(start) + " – "
                     + VideoTool.formatDuration(end) + "（" + SizeFmt.bytes(outFile.length()) + "）。"));
+        });
+    }
+
+    private void runVideoExportSegmentsSeparately(List<AvTimelineMath.Segment> segments) {
+        runJob("分段导出视频", cancel -> {
+            int exported = 0;
+            File lastFile = null;
+            for (int i = 0; i < segments.size(); i++) {
+                cancel.check();
+                AvTimelineMath.Segment seg = segments.get(i);
+                File segFile = MediaIo.scratch(this, ".mp4");
+                AvMediaEngine.trimVideo(this, activeSourceUri, seg.startMs, seg.endMs, true, segFile, cancel);
+                AvMediaExporter.exportToMediaStore(this, segFile, "PocketKit-video-seg" + (i + 1) + ".mp4", "video/mp4", true);
+                if (lastFile != null && lastFile.exists()) lastFile.delete();
+                lastFile = segFile;
+                exported++;
+            }
+            if (lastFile != null) {
+                setPreparedExport(lastFile, "PocketKit-video-seg" + exported + ".mp4", "video/mp4", true);
+            }
+            final int count = exported;
+            UiLifecycle.runIfAlive(AvWorkbenchActivity.this, () -> show("已按分割点导出 " + count + " 个独立视频段到系统媒体库（Movies/PocketKit）。"));
+        });
+    }
+
+    private void showVideoExcludeSegmentDialog(List<AvTimelineMath.Segment> segments) {
+        String[] labels = new String[segments.size()];
+        for (int i = 0; i < segments.size(); i++) {
+            AvTimelineMath.Segment seg = segments.get(i);
+            labels[i] = "移除第 " + (i + 1) + " 段（" + VideoTool.formatDuration(seg.startMs)
+                    + " – " + VideoTool.formatDuration(seg.endMs) + "）";
+        }
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("选择要移除的视频段")
+                .setItems(labels, (d, excludeIdx) -> {
+                    List<AvTimelineMath.Segment> kept = AvTimelineMath.excludeSegment(segments, excludeIdx);
+                    runVideoStitchSegments(kept, "移除第 " + (excludeIdx + 1) + " 段并拼接视频");
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void runVideoStitchSegments(List<AvTimelineMath.Segment> segments, String label) {
+        int resIdx = videoResSpinner == null ? 0 : videoResSpinner.getSelectedItemPosition();
+        int brIdx = videoBitrateSpinner == null ? 0 : videoBitrateSpinner.getSelectedItemPosition();
+        runJob(label, cancel -> {
+            VideoEditSpec.Builder builder = new VideoEditSpec.Builder();
+            for (AvTimelineMath.Segment seg : segments) {
+                builder.addSegment(activeSourceUri, seg.startMs, seg.endMs);
+            }
+            VideoEditSpec spec = builder
+                    .resolutionIndex(resIdx)
+                    .bitrateIndex(brIdx)
+                    .forceReencode(segments.size() > 1)
+                    .build();
+            File outFile = MediaIo.scratch(this, ".mp4");
+            String report = AvMediaEngine.processVideoSpec(this, spec, outFile, cancel);
+            setPreparedExport(outFile, "PocketKit-stitched.mp4", "video/mp4", true);
+            UiLifecycle.runIfAlive(AvWorkbenchActivity.this, () -> show(label + "完成：" + report + "（" + SizeFmt.bytes(outFile.length()) + "）。"));
         });
     }
 
@@ -810,13 +1416,145 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
         if (activeSourceUri == null || !activeSourceIsVideo) { show("请先导入视频文件。"); return; }
         int resIdx = videoResSpinner.getSelectedItemPosition();
         int brIdx = videoBitrateSpinner.getSelectedItemPosition();
+        List<AvTimelineMath.Segment> segments = activeTimelineSegments();
         long start = timelineView.getTrimStartMs();
         long end = timelineView.getTrimEndMs();
         runJob("压缩视频", cancel -> {
             File outFile = MediaIo.scratch(this, ".mp4");
-            String report = AvMediaEngine.compressVideo(this, activeSourceUri, resIdx, brIdx, start, end, outFile, cancel);
+            String report = segments.size() > 1
+                    ? AvMediaEngine.compressVideoSegments(this, activeSourceUri, segments, resIdx, brIdx, outFile, cancel)
+                    : AvMediaEngine.compressVideo(this, activeSourceUri, resIdx, brIdx, start, end, outFile, cancel);
             setPreparedExport(outFile, "PocketKit-compressed.mp4", "video/mp4", true);
-            runOnUiThread(() -> show("视频压缩完成：" + report + "，文件大小 " + SizeFmt.bytes(outFile.length()) + "。"));
+            UiLifecycle.runIfAlive(AvWorkbenchActivity.this, () -> show("视频压缩完成：" + report + "，文件大小 " + SizeFmt.bytes(outFile.length()) + "。"));
+        });
+    }
+
+    private void pickSubtitleFile() {
+        if (jobRunning.get()) { show("请先等待或取消当前任务。"); return; }
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        UiLifecycle.startActivityForResultSafe(this, intent, REQ_PICK_SUBTITLE, null, this::fail);
+    }
+
+    private void clearSubtitleSelection() {
+        subtitleCues = Collections.emptyList();
+        if (videoSubtitleLabel != null) {
+            videoSubtitleLabel.setText("字幕：未加载（支持 SRT / VTT）");
+        }
+        show("已清除已选字幕。");
+    }
+
+    private void loadSubtitleFromUri(Uri uri) {
+        runJob("解析字幕文件", cancel -> {
+            List<SubtitleParser.Cue> parsed;
+            try (InputStream in = MediaIo.openInput(this, uri)) {
+                parsed = SubtitleParser.parse(in);
+            }
+            if (parsed.isEmpty()) {
+                throw new IOException("未能从该文件中解析出有效 SRT / WebVTT 字幕条目。");
+            }
+            String name = MediaIo.displayName(this, uri);
+            subtitleCues = parsed;
+            UiLifecycle.runIfAlive(AvWorkbenchActivity.this, () -> {
+                if (videoSubtitleLabel != null) {
+                    videoSubtitleLabel.setText("已加载字幕：" + name + "（共 " + parsed.size() + " 条）");
+                }
+                show("字幕加载成功：" + name + "（" + parsed.size() + " 条）。");
+            });
+        });
+    }
+
+    private void runVideoAdvancedEdit() {
+        if (activeSourceUri == null || !activeSourceIsVideo) { show("请先导入视频文件。"); return; }
+        int cropIdx = videoCropSpinner == null ? 0 : videoCropSpinner.getSelectedItemPosition();
+        int rotIdx = videoRotateSpinner == null ? 0 : videoRotateSpinner.getSelectedItemPosition();
+        int userRot = (rotIdx >= 0 && rotIdx < VIDEO_ROTATION_CHOICES.length) ? VIDEO_ROTATION_CHOICES[rotIdx] : 0;
+        boolean flipH = videoFlipHBox != null && videoFlipHBox.isChecked();
+        boolean flipV = videoFlipVBox != null && videoFlipVBox.isChecked();
+        int speedIdx = videoSpeedSpinner == null ? 0 : videoSpeedSpinner.getSelectedItemPosition();
+        float speed = (speedIdx >= 0 && speedIdx < VIDEO_SPEED_CHOICES.length) ? VIDEO_SPEED_CHOICES[speedIdx] : 1.0f;
+        int resIdx = videoResSpinner == null ? 0 : videoResSpinner.getSelectedItemPosition();
+        int brIdx = videoBitrateSpinner == null ? 0 : videoBitrateSpinner.getSelectedItemPosition();
+        List<SubtitleParser.Cue> subs = subtitleCues;
+        List<AvTimelineMath.Segment> segments = activeTimelineSegments();
+        long start = timelineView.getTrimStartMs();
+        long end = timelineView.getTrimEndMs();
+
+        runJob("视频画面与字幕处理", cancel -> {
+            int[] dims = activeVideoDims;
+            if (dims == null && cropIdx > 0) {
+                dims = AvMediaEngine.probeDisplayDimensions(this, activeSourceUri);
+                activeVideoDims = dims;
+            }
+            VideoEditSpec.CropRect crop = AvMediaEngine.resolveCropPreset(dims, userRot, cropIdx);
+            VideoEditSpec.Builder builder = new VideoEditSpec.Builder();
+            if (!segments.isEmpty()) {
+                for (AvTimelineMath.Segment seg : segments) {
+                    builder.addSegment(activeSourceUri, seg.startMs, seg.endMs);
+                }
+            } else {
+                long safeEnd = end > start ? end : Long.MAX_VALUE / 2000L;
+                builder.addSegment(activeSourceUri, Math.max(0L, start), safeEnd);
+            }
+            VideoEditSpec spec = builder
+                    .crop(crop)
+                    .rotationDegrees(userRot)
+                    .flipHorizontal(flipH)
+                    .flipVertical(flipV)
+                    .speed(speed)
+                    .resolutionIndex(resIdx)
+                    .bitrateIndex(brIdx)
+                    .subtitles(subs)
+                    .build();
+            File outFile = MediaIo.scratch(this, ".mp4");
+            String report = AvMediaEngine.processVideoSpec(this, spec, outFile, cancel);
+            setPreparedExport(outFile, "PocketKit-edited.mp4", "video/mp4", true);
+            UiLifecycle.runIfAlive(AvWorkbenchActivity.this, () -> show("视频高级编辑完成：" + report + "，文件大小 " + SizeFmt.bytes(outFile.length()) + "。可保存到媒体库。"));
+        });
+    }
+
+    private void pickMergeVideos() {
+        if (jobRunning.get()) { show("请先等待或取消当前任务。"); return; }
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("video/*");
+        intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+        UiLifecycle.startActivityForResultSafe(this, intent, REQ_PICK_MERGE_VIDEOS, null, this::fail);
+    }
+
+    private void runVideoMerge() {
+        if (mergeVideoUris.size() < 2) {
+            show("请先至少选择 2 个视频文件后再合并。");
+            return;
+        }
+        final List<Uri> snapshot = new ArrayList<>(mergeVideoUris);
+        int speedIdx = videoSpeedSpinner == null ? 0 : videoSpeedSpinner.getSelectedItemPosition();
+        float speed = (speedIdx >= 0 && speedIdx < VIDEO_SPEED_CHOICES.length) ? VIDEO_SPEED_CHOICES[speedIdx] : 1.0f;
+        int resIdx = videoResSpinner == null ? 0 : videoResSpinner.getSelectedItemPosition();
+        int brIdx = videoBitrateSpinner == null ? 0 : videoBitrateSpinner.getSelectedItemPosition();
+        List<SubtitleParser.Cue> subs = subtitleCues;
+        runJob("合并多个视频", cancel -> {
+            VideoEditSpec.Builder builder = new VideoEditSpec.Builder();
+            for (Uri u : snapshot) {
+                cancel.check();
+                long dur = AvMediaEngine.probeDurationMs(this, u);
+                builder.addSegment(u, 0L, dur > 0L ? dur : Long.MAX_VALUE / 2000L);
+            }
+            VideoEditSpec spec = builder
+                    .speed(speed)
+                    .resolutionIndex(resIdx)
+                    .bitrateIndex(brIdx)
+                    .subtitles(subs)
+                    .forceReencode(true)
+                    .build();
+            File outFile = MediaIo.scratch(this, ".mp4");
+            String report = AvMediaEngine.processVideoSpec(this, spec, outFile, cancel);
+            setPreparedExport(outFile, "PocketKit-merged.mp4", "video/mp4", true);
+            UiLifecycle.runIfAlive(AvWorkbenchActivity.this, () -> show("多视频合并完成（共 " + snapshot.size() + " 个）：" + report
+                    + "，文件大小 " + SizeFmt.bytes(outFile.length()) + "。可保存到媒体库。"));
         });
     }
 
@@ -828,7 +1566,7 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
             File outFile = MediaIo.scratch(this, ".mp4");
             AvMediaEngine.trimVideo(this, activeSourceUri, start, end, false, outFile, cancel);
             setPreparedExport(outFile, "PocketKit-muted.mp4", "video/mp4", true);
-            runOnUiThread(() -> show("已移除视频音轨（" + SizeFmt.bytes(outFile.length()) + "）。可保存到媒体库。"));
+            UiLifecycle.runIfAlive(AvWorkbenchActivity.this, () -> show("已移除视频音轨（" + SizeFmt.bytes(outFile.length()) + "）。可保存到媒体库。"));
         });
     }
 
@@ -855,7 +1593,7 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType("audio/*");
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        startActivityForResult(intent, REQ_PICK_REPLACE_AUDIO);
+        UiLifecycle.startActivityForResultSafe(this, intent, REQ_PICK_REPLACE_AUDIO, null, this::fail);
     }
 
     private void runReplaceVideoAudioWithSource(PcmFrameSource audioSource) {
@@ -868,7 +1606,7 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
                 AvMediaEngine.encodePcmToM4a(tmpM4a, audioSource, cancel::isCancelled);
                 AvMediaEngine.replaceVideoAudio(this, activeSourceUri, Uri.fromFile(tmpM4a), start, end, outMp4, cancel);
                 setPreparedExport(outMp4, "PocketKit-replaced-audio.mp4", "video/mp4", true);
-                runOnUiThread(() -> show("视频音轨替换完成（" + SizeFmt.bytes(outMp4.length()) + "）。"));
+                UiLifecycle.runIfAlive(AvWorkbenchActivity.this, () -> show("视频音轨替换完成（" + SizeFmt.bytes(outMp4.length()) + "）。"));
             } finally {
                 tmpM4a.delete();
             }
@@ -882,7 +1620,7 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
             File outMp4 = MediaIo.scratch(this, ".mp4");
             AvMediaEngine.replaceVideoAudio(this, activeSourceUri, audioUri, start, end, outMp4, cancel);
             setPreparedExport(outMp4, "PocketKit-replaced-audio.mp4", "video/mp4", true);
-            runOnUiThread(() -> show("视频音轨替换完成（" + SizeFmt.bytes(outMp4.length()) + "）。"));
+            UiLifecycle.runIfAlive(AvWorkbenchActivity.this, () -> show("视频音轨替换完成（" + SizeFmt.bytes(outMp4.length()) + "）。"));
         });
     }
 
@@ -902,7 +1640,7 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
                     try {
                         workers.execute(() -> {
                             if (!teardownCoordinator.tryEnterWorker()) {
-                                runOnUiThread(AvWorkbenchActivity.this::finishJobUi);
+                                UiLifecycle.runIfAlive(AvWorkbenchActivity.this, AvWorkbenchActivity.this::finishJobUi);
                                 return;
                             }
                             PcmTrackStore decoded = null;
@@ -924,6 +1662,7 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
                                     activeSourceIsVideo = false;
                                     videoFrame.setVisibility(View.GONE);
                                     sourceBadge.setText("配音素材：TTS（" + VideoTool.formatDuration(durMs) + "）");
+                                    releaseSourceUriPermissionIfReplaced(draft.sourceUri, "");
                                     draft.sourceScratchPath = audioFile.getAbsolutePath();
                                     draft.sourceUri = "";
                                     draft.sourceDisplayName = "TTS 配音";
@@ -937,25 +1676,26 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
                                     previewController.loadAudio(edlSource, null);
                                     previewController.setTrimRange(0L, durMs);
                                     updateAbToggleLabel();
+                                    updateSplitAndTrackStatus();
                                     setPreparedExport(audioFile, "PocketKit-tts.wav", "audio/wav", false);
                                     scheduleDraftSave();
                                     show("TTS 合成完成（" + VideoTool.formatDuration(durMs) + "）。可试听、应用变声或直接导出。");
                                 });
                             } catch (Exception ex) {
-                                runOnUiThread(() -> { finishJobUi(); fail(ex); });
+                                UiLifecycle.runIfAlive(AvWorkbenchActivity.this, () -> { finishJobUi(); fail(ex); });
                             } finally {
                                 if (!kept && decoded != null) decoded.close();
                                 teardownCoordinator.exitWorker();
                             }
                         });
                     } catch (RejectedExecutionException rejected) {
-                        runOnUiThread(AvWorkbenchActivity.this::finishJobUi);
+                        UiLifecycle.runIfAlive(AvWorkbenchActivity.this, AvWorkbenchActivity.this::finishJobUi);
                     }
                 }
 
                 @Override public void onError(Exception failure) {
                     scratchWav.delete();
-                    runOnUiThread(() -> { finishJobUi(); fail(failure); });
+                    UiLifecycle.runIfAlive(AvWorkbenchActivity.this, () -> { finishJobUi(); fail(failure); });
                 }
             });
         } catch (Exception ex) {
@@ -1031,7 +1771,7 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
     private void recordLoop() {
         if (!teardownCoordinator.tryEnterWorker()) {
             recording.set(false);
-            runOnUiThread(() -> {
+            UiLifecycle.runIfAlive(AvWorkbenchActivity.this, () -> {
                 if (recordBtn != null) recordBtn.setText("开始录音");
                 finishJobUi();
             });
@@ -1087,6 +1827,7 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
                     activeSourceIsVideo = false;
                     videoFrame.setVisibility(View.GONE);
                     sourceBadge.setText("麦克风录音（" + VideoTool.formatDuration(durMs) + "）");
+                    releaseSourceUriPermissionIfReplaced(draft.sourceUri, "");
                     draft.sourceScratchPath = scratchWav.getAbsolutePath();
                     draft.sourceUri = "";
                     draft.sourceDisplayName = "麦克风录音";
@@ -1100,6 +1841,7 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
                     previewController.loadAudio(edlSource, null);
                     previewController.setTrimRange(0L, durMs);
                     updateAbToggleLabel();
+                    updateSplitAndTrackStatus();
                     setPreparedExport(scratchWav, "PocketKit-record.wav", "audio/wav", false);
                     scheduleDraftSave();
                     show("录音完成：" + String.format(Locale.ROOT, "%.1f 秒", durSec) + "，可试听、变声或导出。");
@@ -1107,13 +1849,13 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
             }
         } catch (Exception ex) {
             if (!activeCancel.isCancelled() && !teardownCoordinator.isDestroyRequested()) {
-                runOnUiThread(() -> fail(ex));
+                UiLifecycle.runIfAlive(AvWorkbenchActivity.this, () -> fail(ex));
             }
         } finally {
             if (!kept && store != null) store.close();
             recording.set(false);
             releaseRecorder();
-            runOnUiThread(() -> {
+            UiLifecycle.runIfAlive(AvWorkbenchActivity.this, () -> {
                 if (recordBtn != null) recordBtn.setText("开始录音");
                 finishJobUi();
             });
@@ -1160,17 +1902,20 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
                 File outFile = MediaIo.scratch(this, ".wav");
                 AvMediaEngine.writePcmToWav(outFile, outStore, cancel::isCancelled);
                 setPreparedExport(outFile, "PocketKit-voice.wav", "audio/wav", false);
-                float[] peaks = outStore.waveformPeaks().sampleForWidth(96);
+                float[] peaks = fullSpan ? outStore.waveformPeaks().sampleForWidth(96) : null;
                 double sec = outStore.durationSeconds();
                 int outRate = outStore.sampleRate();
-                setProcessedStore(outStore);
+                boolean trimmed = !fullSpan;
+                setProcessedStore(outStore, trimmed);
                 kept = true;
                 PcmFrameSource origSource = workbenchEngine.asFrameSource();
-                runOnUiThread(() -> {
-                    previewController.loadAudio(origSource, outStore);
+                UiLifecycle.runIfAlive(AvWorkbenchActivity.this, () -> {
+                    previewController.loadAudio(origSource, outStore, trimmed);
                     previewController.setUseProcessed(true);
                     draft.abProcessed = true;
-                    timelineView.setWaveform(peaks);
+                    if (fullSpan && peaks != null) {
+                        timelineView.setWaveform(peaks);
+                    }
                     updateAbToggleLabel();
                     scheduleDraftSave();
                     show(String.format(Locale.ROOT, "变声完成：%.1f 秒，%d Hz。可点击「对比:效果B」与原声 A 实时切换试听。",
@@ -1217,7 +1962,7 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
                 AvMediaEngine.trimVideo(this, activeSourceUri, timelineView.getTrimStartMs(),
                         timelineView.getTrimEndMs(), true, out, cancel);
                 setPreparedExport(out, "PocketKit-converted.mp4", "video/mp4", true);
-                runOnUiThread(() -> show("MP4 转换完成（" + SizeFmt.bytes(out.length()) + "）。可保存到媒体库。"));
+                UiLifecycle.runIfAlive(AvWorkbenchActivity.this, () -> show("MP4 转换完成（" + SizeFmt.bytes(out.length()) + "）。可保存到媒体库。"));
             });
             return;
         }
@@ -1233,7 +1978,7 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
                 AvMediaEngine.writePcmToWav(out, src, cancel::isCancelled);
                 setPreparedExport(out, "PocketKit-converted.wav", "audio/wav", false);
             }
-            runOnUiThread(() -> show("格式转换完成：" + lastExportName + "（" + SizeFmt.bytes(out.length()) + "）。"));
+            UiLifecycle.runIfAlive(AvWorkbenchActivity.this, () -> show("格式转换完成：" + lastExportName + "（" + SizeFmt.bytes(out.length()) + "）。"));
         });
     }
 
@@ -1244,8 +1989,8 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
         intent.setType("*/*");
         intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"video/*", "audio/*"});
         intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
-        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        startActivityForResult(intent, REQ_PICK_BATCH);
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+        UiLifecycle.startActivityForResultSafe(this, intent, REQ_PICK_BATCH, null, this::fail);
     }
 
     private void updateBatchQueueLabel() {
@@ -1265,10 +2010,17 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
             StringBuilder log = new StringBuilder();
             for (int i = 0; i < uris.size(); i++) {
                 cancel.check();
-                Uri uri = Uri.parse(uris.get(i));
-                String base = MediaIo.displayName(this, uri).replaceAll("\\.[^.]+$", "");
+                String rawUri = uris.get(i);
+                String base = "第 " + (i + 1) + " 项";
                 File tmp = null;
                 try {
+                    Uri uri = Uri.parse(rawUri);
+                    base = MediaIo.displayName(this, uri).replaceAll("\\.[^.]+$", "");
+                    try (InputStream probe = getContentResolver().openInputStream(uri)) {
+                        if (probe == null) {
+                            throw new IOException("文件不可读或已被移除");
+                        }
+                    }
                     if (action == 0) {
                         tmp = MediaIo.scratch(this, ".m4a");
                         String mime = AvMediaEngine.extractAudio(this, uri, 0L, 0L, 0L, tmp, cancel);
@@ -1301,6 +2053,11 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
                         }
                     }
                     ok++;
+                } catch (Cancel.Stop | VoiceProcessor.CancelledException stopped) {
+                    throw stopped;
+                } catch (SecurityException denied) {
+                    fail++;
+                    log.append("\n失败：").append(base).append(" - 读取权限已失效或文件不可读，请重新选择");
                 } catch (Exception ex) {
                     fail++;
                     log.append("\n失败：").append(base).append(" - ").append(ex.getMessage());
@@ -1311,7 +2068,7 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
             final int okCount = ok;
             final int failCount = fail;
             final String details = log.toString();
-            runOnUiThread(() -> show("批量处理结束：成功 " + okCount + " 个，失败 " + failCount + " 个（已写入媒体库）。" + details));
+            UiLifecycle.runIfAlive(AvWorkbenchActivity.this, () -> show("批量处理结束：成功 " + okCount + " 个，失败 " + failCount + " 个（已写入媒体库）。" + details));
         });
     }
 
@@ -1337,7 +2094,7 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
                         Uri uri = AvMediaExporter.exportToMediaStore(this, tmp, "PocketKit-audio.wav", "audio/wav", false);
                         lastSavedMediaStoreUri = uri;
                         lastExportMime = "audio/wav";
-                        runOnUiThread(() -> show("已保存到系统媒体库（Music/PocketKit）：PocketKit-audio.wav"));
+                        UiLifecycle.runIfAlive(AvWorkbenchActivity.this, () -> show("已保存到系统媒体库（Music/PocketKit）：PocketKit-audio.wav"));
                     } finally {
                         tmp.delete();
                     }
@@ -1353,7 +2110,7 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
         runJob("保存到媒体库", cancel -> {
             Uri saved = AvMediaExporter.exportToMediaStore(this, ready, name, mime, isVideo);
             lastSavedMediaStoreUri = saved;
-            runOnUiThread(() -> show("已保存到系统媒体库（" + (isVideo ? "Movies/PocketKit" : "Music/PocketKit")
+            UiLifecycle.runIfAlive(AvWorkbenchActivity.this, () -> show("已保存到系统媒体库（" + (isVideo ? "Movies/PocketKit" : "Music/PocketKit")
                     + "）：" + name));
         });
     }
@@ -1368,7 +2125,7 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
         intent.setType(lastExportMime);
         intent.putExtra(Intent.EXTRA_TITLE, lastExportName);
         intent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
-        startActivityForResult(intent, REQ_CREATE_SAF);
+        UiLifecycle.startActivityForResultSafe(this, intent, REQ_CREATE_SAF, null, this::fail);
     }
 
     private void shareLastExport() {
@@ -1381,7 +2138,7 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
                 Uri saved = AvMediaExporter.exportToMediaStore(
                         this, lastExportedScratch, lastExportName, lastExportMime, lastExportIsVideo);
                 lastSavedMediaStoreUri = saved;
-                runOnUiThread(() -> AvMediaExporter.shareUri(this, saved, lastExportMime, "分享影音作品"));
+                UiLifecycle.runIfAlive(AvWorkbenchActivity.this, () -> AvMediaExporter.shareUri(this, saved, lastExportMime, "分享影音作品"));
             });
             return;
         }
@@ -1406,21 +2163,21 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
         try {
             workers.execute(() -> {
                 if (!teardownCoordinator.tryEnterWorker()) {
-                    runOnUiThread(this::finishJobUi);
+                    UiLifecycle.runIfAlive(AvWorkbenchActivity.this, this::finishJobUi);
                     return;
                 }
                 try {
                     work.run(cancel);
                 } catch (Cancel.Stop | VoiceProcessor.CancelledException stopped) {
                     if (!teardownCoordinator.isDestroyRequested()) {
-                        runOnUiThread(() -> show("已取消：" + label));
+                        UiLifecycle.runIfAlive(AvWorkbenchActivity.this, () -> show("已取消：" + label));
                     }
                 } catch (Exception | LinkageError ex) {
                     if (!teardownCoordinator.isDestroyRequested()) {
-                        runOnUiThread(() -> fail(ex));
+                        UiLifecycle.runIfAlive(AvWorkbenchActivity.this, () -> fail(ex));
                     }
                 } finally {
-                    runOnUiThread(this::finishJobUi);
+                    UiLifecycle.runIfAlive(AvWorkbenchActivity.this, this::finishJobUi);
                     teardownCoordinator.exitWorker();
                 }
             });
@@ -1508,13 +2265,28 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
         if (resultCode != RESULT_OK || data == null) return;
         if (requestCode == REQ_PICK_MEDIA && data.getData() != null) {
             Uri uri = data.getData();
+            String nextUri = uri.toString();
+            releaseSourceUriPermissionIfReplaced(draft.sourceUri, nextUri);
+            if (!nextUri.equals(draft.sourceUri)) {
+                draft.sourceUri = "";
+            }
+            String grantHint = null;
             try {
                 getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            } catch (SecurityException ex) {
+                int persistedCount = 0;
+                try {
+                    persistedCount = getContentResolver().getPersistedUriPermissions().size();
+                } catch (RuntimeException ignoredCount) {
+                    // Fall back to default message if persisted grants cannot be queried.
+                }
+                grantHint = SafQuotaHint.securityExceptionMessage(persistedCount, Build.VERSION.SDK_INT);
+                show(grantHint);
             } catch (RuntimeException ignored) { }
             String mime = getContentResolver().getType(uri);
             boolean isVideo = (mime != null && mime.startsWith("video/")) || AvMediaEngine.hasVideoTrack(this, uri);
             draft.sourceScratchPath = "";
-            loadMediaIntoWorkbench(uri, MediaIo.displayName(this, uri), isVideo, false);
+            loadMediaIntoWorkbench(uri, MediaIo.displayName(this, uri), isVideo, false, grantHint);
         } else if (requestCode == REQ_PICK_REPLACE_AUDIO && data.getData() != null) {
             runReplaceVideoAudioWithUri(data.getData());
         } else if (requestCode == REQ_PICK_BATCH) {
@@ -1523,21 +2295,63 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
             if (clip != null) {
                 for (int i = 0; i < clip.getItemCount(); i++) {
                     Uri u = clip.getItemAt(i).getUri();
-                    if (u != null) draft.batchUris.add(u.toString());
+                    if (u != null) {
+                        takePersistableReadPermission(u);
+                        draft.batchUris.add(u.toString());
+                    }
                 }
             } else if (data.getData() != null) {
-                draft.batchUris.add(data.getData().toString());
+                Uri u = data.getData();
+                takePersistableReadPermission(u);
+                draft.batchUris.add(u.toString());
             }
             updateBatchQueueLabel();
             scheduleDraftSave();
-            show("已加入批量队列：" + draft.batchUris.size() + " 个文件。");
+            show("已加入批量队列：" + draft.batchUris.size() + " 个文件（已申请持久化读取权限）。");
+        } else if (requestCode == REQ_PICK_APPEND_AUDIO) {
+            List<Uri> picked = new ArrayList<>();
+            ClipData clip = data.getClipData();
+            if (clip != null) {
+                for (int i = 0; i < clip.getItemCount(); i++) {
+                    Uri u = clip.getItemAt(i).getUri();
+                    if (u != null) {
+                        takePersistableReadPermission(u);
+                        picked.add(u);
+                    }
+                }
+            } else if (data.getData() != null) {
+                takePersistableReadPermission(data.getData());
+                picked.add(data.getData());
+            }
+            appendAudioUris(picked);
+        } else if (requestCode == REQ_PICK_SUBTITLE && data.getData() != null) {
+            loadSubtitleFromUri(data.getData());
+        } else if (requestCode == REQ_PICK_MERGE_VIDEOS) {
+            mergeVideoUris.clear();
+            ClipData clip = data.getClipData();
+            if (clip != null) {
+                for (int i = 0; i < clip.getItemCount(); i++) {
+                    Uri u = clip.getItemAt(i).getUri();
+                    if (u != null) {
+                        takePersistableReadPermission(u);
+                        mergeVideoUris.add(u);
+                    }
+                }
+            } else if (data.getData() != null) {
+                takePersistableReadPermission(data.getData());
+                mergeVideoUris.add(data.getData());
+            }
+            if (videoMergeLabel != null) {
+                videoMergeLabel.setText("待合并视频：" + mergeVideoUris.size() + " 个");
+            }
+            show("已选择 " + mergeVideoUris.size() + " 个待合并视频。");
         } else if (requestCode == REQ_CREATE_SAF && data.getData() != null) {
             Uri dest = data.getData();
             File src = lastExportedScratch;
             if (src != null && src.isFile()) {
                 runJob("另存为 (SAF)", cancel -> {
                     AvMediaExporter.exportToSaf(this, dest, src);
-                    runOnUiThread(() -> show("已通过 SAF 另存：" + lastExportName));
+                    UiLifecycle.runIfAlive(AvWorkbenchActivity.this, () -> show("已通过 SAF 另存：" + lastExportName));
                 });
             }
         }
@@ -1580,5 +2394,9 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
     private abstract static class SimpleSeekBarListener implements SeekBar.OnSeekBarChangeListener {
         @Override public void onStartTrackingTouch(SeekBar seekBar) { }
         @Override public void onStopTrackingTouch(SeekBar seekBar) { }
+    }
+
+    private abstract static class SimpleItemSelectedListener implements AdapterView.OnItemSelectedListener {
+        @Override public void onNothingSelected(AdapterView<?> parent) { }
     }
 }

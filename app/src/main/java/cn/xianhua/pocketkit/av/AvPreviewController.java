@@ -31,6 +31,8 @@ public final class AvPreviewController implements TextureView.SurfaceTextureList
         void onPreviewError(String message);
     }
 
+    private static final long OPEN_END_MS = Long.MAX_VALUE / 2000L;
+
     private final Context context;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final StreamingAudioPlayer streamingPlayer = new StreamingAudioPlayer();
@@ -43,19 +45,20 @@ public final class AvPreviewController implements TextureView.SurfaceTextureList
     private MediaPlayer mediaPlayer;
     private Uri videoUri;
     private boolean videoPrepared;
-    private long trimStartMs = 0L;
-    private long trimEndMs = Long.MAX_VALUE;
+    private volatile long trimStartMs = 0L;
+    private volatile long trimEndMs = Long.MAX_VALUE;
     private long pendingAudioPositionMs = 0L;
 
     private volatile PcmFrameSource originalAudio;
     private volatile PcmFrameSource processedAudio;
+    private volatile boolean processedTrimmed;
 
     private final StreamingAudioPlayer.Listener audioListener = new StreamingAudioPlayer.Listener() {
         @Override
         public void onPosition(long currentFrame, long totalFrames, int sampleRate, boolean playing, boolean paused) {
             if (released.get()) return;
-            long relMs = sampleRate > 0 ? Math.round(currentFrame * 1000.0 / sampleRate) : 0L;
-            long absMs = trimStartMs + relMs;
+            long absMs = frameToTimelineMs(
+                    currentFrame, totalFrames, sampleRate, trimStartMs, trimEndMs, isUsingTrimmedProcessed());
             pendingAudioPositionMs = absMs;
             notifyPosition(absMs);
             notifyPlaying(playing && !paused);
@@ -132,15 +135,21 @@ public final class AvPreviewController implements TextureView.SurfaceTextureList
         this.videoUri = uri;
         this.originalAudio = null;
         this.processedAudio = null;
+        this.processedTrimmed = false;
         prepareVideoPlayer();
     }
 
     public void loadAudio(PcmFrameSource original, PcmFrameSource processed) {
+        loadAudio(original, processed, false);
+    }
+
+    public void loadAudio(PcmFrameSource original, PcmFrameSource processed, boolean processedTrimmed) {
         stopVideo();
         streamingPlayer.stop();
         this.videoUri = null;
         this.originalAudio = original;
         this.processedAudio = processed;
+        this.processedTrimmed = processed != null && processedTrimmed;
         if (processed == null) {
             useProcessed.set(false);
         }
@@ -153,8 +162,20 @@ public final class AvPreviewController implements TextureView.SurfaceTextureList
     }
 
     public void setProcessedAudio(PcmFrameSource processed) {
+        setProcessedAudio(processed, false);
+    }
+
+    public void setProcessedAudio(PcmFrameSource processed, boolean processedTrimmed) {
         this.processedAudio = processed;
+        this.processedTrimmed = processed != null && processedTrimmed;
         if (processed != null) {
+            if (videoUri != null || mediaPlayer != null) {
+                stopVideo();
+                this.videoUri = null;
+            }
+            if (!streamingPlayer.isActive()) {
+                this.pendingAudioPositionMs = trimStartMs;
+            }
             useProcessed.set(true);
             PcmFrameSource windowed = activeWindowedAudioSource();
             if (windowed != null && windowed.totalFrames() > 0L && streamingPlayer.isActive()) {
@@ -236,12 +257,13 @@ public final class AvPreviewController implements TextureView.SurfaceTextureList
         }
         PcmFrameSource windowed = activeWindowedAudioSource();
         if (windowed != null && windowed.sampleRate() > 0) {
-            long boundedMs = AvTimelineMath.clamp(clamped, trimStartMs,
-                    trimEndMs == Long.MAX_VALUE ? Long.MAX_VALUE : trimEndMs);
+            long safeStart = Math.max(0L, trimStartMs);
+            long safeEnd = (trimEndMs > safeStart && trimEndMs < OPEN_END_MS) ? trimEndMs : Long.MAX_VALUE;
+            long boundedMs = AvTimelineMath.clamp(clamped, safeStart, safeEnd);
             pendingAudioPositionMs = boundedMs;
-            long relMs = Math.max(0L, boundedMs - trimStartMs);
-            long targetFrame = AvTimelineMath.clamp(
-                    Math.round(relMs * (windowed.sampleRate() / 1000.0)), 0L, windowed.totalFrames());
+            long targetFrame = timelineMsToFrame(
+                    boundedMs, trimStartMs, trimEndMs,
+                    windowed.totalFrames(), windowed.sampleRate(), isUsingTrimmedProcessed());
             if (streamingPlayer.isActive()) {
                 streamingPlayer.seekToFrame(targetFrame);
             }
@@ -331,15 +353,88 @@ public final class AvPreviewController implements TextureView.SurfaceTextureList
         }
     }
 
+    /**
+     * Pure-Java helper selecting the active audio source for preview playback.
+     * Already-trimmed {@code processed} tracks are returned directly without re-slicing.
+     */
+    public static PcmFrameSource selectWindowedAudioSource(
+            PcmFrameSource original,
+            PcmFrameSource processed,
+            boolean useProcessed,
+            boolean processedTrimmed,
+            long trimStartMs,
+            long trimEndMs) {
+        boolean usingProcessed = useProcessed && processed != null;
+        PcmFrameSource base = usingProcessed ? processed : (original != null ? original : processed);
+        if (base == null) return null;
+        if (base == processed && processedTrimmed) {
+            return base;
+        }
+        return AvMediaEngine.sliceFrameSource(base, trimStartMs, trimEndMs);
+    }
+
+    /**
+     * Pure-Java helper mapping an absolute timeline position in milliseconds to a frame offset
+     * within the active windowed audio source. When {@code proportional} is true and the trim
+     * window is bounded, maps proportionally across {@code [trimStartMs, trimEndMs]} so speed-adjusted
+     * trimmed clips stay aligned with A/B switching.
+     */
+    public static long timelineMsToFrame(
+            long positionMs,
+            long trimStartMs,
+            long trimEndMs,
+            long totalFrames,
+            int sampleRate,
+            boolean proportional) {
+        if (totalFrames <= 0L || sampleRate <= 0) return 0L;
+        long safeStart = Math.max(0L, trimStartMs);
+        boolean boundedEnd = trimEndMs > safeStart && trimEndMs < OPEN_END_MS;
+        long boundedMs = AvTimelineMath.clamp(positionMs, safeStart, boundedEnd ? trimEndMs : Long.MAX_VALUE);
+        long relMs = Math.max(0L, boundedMs - safeStart);
+        if (proportional && boundedEnd) {
+            long spanMs = trimEndMs - safeStart;
+            double ratio = Math.max(0.0, Math.min(1.0, relMs / (double) spanMs));
+            return AvTimelineMath.clamp(Math.round(ratio * totalFrames), 0L, totalFrames);
+        }
+        return AvTimelineMath.clamp(Math.round(relMs * (sampleRate / 1000.0)), 0L, totalFrames);
+    }
+
+    /**
+     * Pure-Java helper mapping a playback frame offset back to an absolute timeline position in
+     * milliseconds. Uses proportional mapping across {@code [trimStartMs, trimEndMs]} when
+     * {@code proportional} is true and the trim window is bounded.
+     */
+    public static long frameToTimelineMs(
+            long currentFrame,
+            long totalFrames,
+            int sampleRate,
+            long trimStartMs,
+            long trimEndMs,
+            boolean proportional) {
+        long safeStart = Math.max(0L, trimStartMs);
+        boolean boundedEnd = trimEndMs > safeStart && trimEndMs < OPEN_END_MS;
+        if (proportional && boundedEnd && totalFrames > 0L) {
+            double ratio = Math.max(0.0, Math.min(1.0, currentFrame / (double) totalFrames));
+            long spanMs = trimEndMs - safeStart;
+            return safeStart + Math.round(ratio * spanMs);
+        }
+        long relMs = sampleRate > 0 ? Math.round(Math.max(0L, currentFrame) * 1000.0 / sampleRate) : 0L;
+        return safeStart + relMs;
+    }
+
     private PcmFrameSource currentAudioSource() {
         if (useProcessed.get() && processedAudio != null) return processedAudio;
         return originalAudio != null ? originalAudio : processedAudio;
     }
 
+    private boolean isUsingTrimmedProcessed() {
+        PcmFrameSource active = currentAudioSource();
+        return processedTrimmed && processedAudio != null && active == processedAudio;
+    }
+
     private PcmFrameSource activeWindowedAudioSource() {
-        PcmFrameSource base = currentAudioSource();
-        if (base == null) return null;
-        return AvMediaEngine.sliceFrameSource(base, trimStartMs, trimEndMs);
+        return selectWindowedAudioSource(
+                originalAudio, processedAudio, useProcessed.get(), processedTrimmed, trimStartMs, trimEndMs);
     }
 
     private void playAudio() {
@@ -350,9 +445,9 @@ public final class AvPreviewController implements TextureView.SurfaceTextureList
         }
         PcmFrameSource windowed = activeWindowedAudioSource();
         if (windowed == null || windowed.totalFrames() <= 0L) return;
-        long relMs = Math.max(0L, pendingAudioPositionMs - trimStartMs);
-        long startFrame = AvTimelineMath.clamp(
-                Math.round(relMs * (windowed.sampleRate() / 1000.0)), 0L, windowed.totalFrames());
+        long startFrame = timelineMsToFrame(
+                pendingAudioPositionMs, trimStartMs, trimEndMs,
+                windowed.totalFrames(), windowed.sampleRate(), isUsingTrimmedProcessed());
         if (startFrame >= windowed.totalFrames()) {
             startFrame = 0L;
         }

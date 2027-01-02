@@ -1,5 +1,7 @@
 package cn.xianhua.pocketkit.mtkit;
 
+
+import cn.xianhua.pocketkit.UiLifecycle;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.Dialog;
@@ -95,7 +97,7 @@ public final class ApkInspector {
                 final String xml = AxmlDecompiler.isBinaryXml(raw)
                         ? AxmlDecompiler.decompile(raw)
                         : new String(raw, StandardCharsets.UTF_8);
-                host.runOnUiThread(() -> {
+                UiLifecycle.runIfAlive(host, () -> {
                     if (loading.isShowing()) loading.dismiss();
                     if (!MtTheme.alive(host)) return;
                     byte[] utf8Bytes = xml.getBytes(StandardCharsets.UTF_8);
@@ -107,7 +109,7 @@ public final class ApkInspector {
                     MtCodeEditor.open(host, viewSource, null, exportHandler);
                 });
             } catch (Throwable ex) {
-                host.runOnUiThread(() -> {
+                UiLifecycle.runIfAlive(host, () -> {
                     if (loading.isShowing()) loading.dismiss();
                     MtTheme.showError(host, "二进制 XML 反编译失败", ex);
                 });
@@ -129,7 +131,7 @@ public final class ApkInspector {
         worker.execute(() -> {
             try {
                 ApkMetaParser.ApkMeta meta = loader.load();
-                host.runOnUiThread(() -> {
+                UiLifecycle.runIfAlive(host, () -> {
                     if (loading.isShowing()) loading.dismiss();
                     if (!MtTheme.alive(host)) {
                         cleanupTempIfNeeded(meta, false);
@@ -138,7 +140,7 @@ public final class ApkInspector {
                     showInspectorDialog(host, theme, meta, actions);
                 });
             } catch (Throwable ex) {
-                host.runOnUiThread(() -> {
+                UiLifecycle.runIfAlive(host, () -> {
                     if (loading.isShowing()) loading.dismiss();
                     MtTheme.showError(host, "APK 透视解析未完成", ex);
                 });

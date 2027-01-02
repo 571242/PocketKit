@@ -284,7 +284,7 @@ public final class MediaTimelineView extends View {
             String topLabel = "播放 " + VideoTool.formatDuration(playheadMs) + " / " + VideoTool.formatDuration(durationMs);
             canvas.drawText(topLabel, trackLeft, 14f * density, textPaint);
             String bottomLabel = "区间 " + VideoTool.formatDuration(trimStartMs) + " – " + VideoTool.formatDuration(trimEndMs)
-                    + (splitPoints.isEmpty() ? "" : " · 分割 " + splitPoints.size() + " 处");
+                    + (splitPoints.isEmpty() ? "" : " · 分割 " + splitPoints.size() + " 处（" + (splitPoints.size() + 1) + " 段）");
             canvas.drawText(bottomLabel, trackLeft, h - 4f * density, textPaint);
         }
     }

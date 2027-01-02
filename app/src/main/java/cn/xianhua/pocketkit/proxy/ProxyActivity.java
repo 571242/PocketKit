@@ -2392,7 +2392,16 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
             }
             Intent vpnPrepareIntent = VpnService.prepare(this);
             if (vpnPrepareIntent != null) {
-                startActivityForResult(vpnPrepareIntent, REQ_VPN_PERMISSION);
+                cn.xianhua.pocketkit.UiLifecycle.startActivityForResultSafe(
+                        this,
+                        vpnPrepareIntent,
+                        REQ_VPN_PERMISSION,
+                        null,
+                        ex -> {
+                            ProxyState.get().setError(ex.getMessage());
+                            ProxyState.get().refreshStatus();
+                            Toast.makeText(this, ex.getMessage(), Toast.LENGTH_LONG).show();
+                        });
             } else {
                 PocketVpnService.start(this);
             }

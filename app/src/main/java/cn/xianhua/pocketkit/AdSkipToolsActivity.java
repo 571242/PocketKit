@@ -66,10 +66,15 @@ public final class AdSkipToolsActivity extends BaseToolActivity {
                     .setPrimaryClip(android.content.ClipData.newPlainText("开屏跳过诊断", AdSkipController.diagnostics(this)));
             show("诊断已复制");
         });
-        button("导出诊断", () -> startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT)
-                .addCategory(Intent.CATEGORY_OPENABLE)
-                .setType("text/plain")
-                .putExtra(Intent.EXTRA_TITLE, "PocketKit-adskip-diagnostic.txt"), 7401));
+        button("导出诊断", () -> UiLifecycle.startActivityForResultSafe(
+                this,
+                new Intent(Intent.ACTION_CREATE_DOCUMENT)
+                        .addCategory(Intent.CATEGORY_OPENABLE)
+                        .setType("text/plain")
+                        .putExtra(Intent.EXTRA_TITLE, "PocketKit-adskip-diagnostic.txt"),
+                7401,
+                null,
+                this::fail));
         refresh();
     }
 

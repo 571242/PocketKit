@@ -3,6 +3,7 @@ package cn.xianhua.pocketkit.vault;
 import android.app.Activity;
 import android.app.Application;
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -11,6 +12,7 @@ import android.os.SystemClock;
 import java.io.File;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -40,6 +42,10 @@ public final class VaultSessionManager {
     public static final long GRACE_30_SECONDS_MS = 30_000L;
     public static final long GRACE_60_SECONDS_MS = 60_000L;
     public static final long DEFAULT_GRACE_PERIOD_MS = GRACE_30_SECONDS_MS;
+    public static final long EXTERNAL_FLOW_MAX_DURATION_MS = 60_000L;
+
+    public static final String PREFS_NAME = "vault_sync_meta";
+    public static final String KEY_GRACE_PERIOD_MS = "grace_period_ms";
 
     /** Reason why the shared vault session transitioned to locked state. */
     public enum LockReason {
@@ -79,8 +85,12 @@ public final class VaultSessionManager {
 
     private VaultSession activeSession;
     private long gracePeriodMs = DEFAULT_GRACE_PERIOD_MS;
+    private boolean persistedGracePeriodLoaded;
     private long backgroundedAtElapsedMs = -1L;
+    private long activeTimeoutDurationMs = -1L;
     private Cancellable pendingTimeoutTask;
+    private WeakReference<Object> externalFlowToken;
+    private long externalFlowMaxDurationMs;
 
     private VaultSessionManager(VaultStore store, DelayScheduler delayScheduler, Clock clock) {
         this.store = Objects.requireNonNull(store, "store");
@@ -105,6 +115,7 @@ public final class VaultSessionManager {
         Objects.requireNonNull(context, "context");
         VaultStore canonicalStore = VaultStore.forContext(context, fileName);
         VaultSessionManager manager = getOrCreateCanonical(canonicalStore);
+        manager.loadPersistedGracePeriodIfNeeded(context);
         registerApplicationLifecycleIfAvailable(context);
         return manager;
     }
@@ -200,6 +211,96 @@ public final class VaultSessionManager {
         this.gracePeriodMs = Math.max(0L, gracePeriodMs);
     }
 
+    /**
+     * Updates the background grace period in memory and persists it to {@link #PREFS_NAME}
+     * {@link SharedPreferences} so all vault-backed screens stay synchronized across restarts.
+     */
+    public void setGracePeriodMs(Context context, long gracePeriodMs) {
+        long normalized = Math.max(0L, gracePeriodMs);
+        synchronized (this) {
+            this.gracePeriodMs = normalized;
+            this.persistedGracePeriodLoaded = true;
+        }
+        if (context == null) {
+            return;
+        }
+        try {
+            Context appContext = context.getApplicationContext();
+            Context prefContext = appContext != null ? appContext : context;
+            SharedPreferences prefs = prefContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            if (prefs != null) {
+                prefs.edit().putLong(KEY_GRACE_PERIOD_MS, normalized).apply();
+            }
+        } catch (RuntimeException ignored) {
+            // Keep in-memory setting even if SharedPreferences is unavailable in host-JVM stubs.
+        }
+    }
+
+    private void loadPersistedGracePeriodIfNeeded(Context context) {
+        synchronized (this) {
+            if (persistedGracePeriodLoaded) {
+                return;
+            }
+            persistedGracePeriodLoaded = true;
+        }
+        if (context == null) {
+            return;
+        }
+        try {
+            Context appContext = context.getApplicationContext();
+            Context prefContext = appContext != null ? appContext : context;
+            SharedPreferences prefs = prefContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            if (prefs != null && prefs.contains(KEY_GRACE_PERIOD_MS)) {
+                long saved = prefs.getLong(KEY_GRACE_PERIOD_MS, DEFAULT_GRACE_PERIOD_MS);
+                synchronized (this) {
+                    this.gracePeriodMs = Math.max(0L, saved);
+                }
+            }
+        } catch (RuntimeException ignored) {
+            // Guard against stubbed Context in host-JVM tests or unavailable SharedPreferences.
+        }
+    }
+
+    /**
+     * Arms a single-use, bounded external-flow lease using the default safety cap
+     * ({@link #EXTERNAL_FLOW_MAX_DURATION_MS}).
+     */
+    public void beginExternalFlow(Object activityToken) {
+        beginExternalFlow(activityToken, EXTERNAL_FLOW_MAX_DURATION_MS);
+    }
+
+    /**
+     * Arms a single-use, time-bounded external-flow lease for {@code activityToken} before
+     * launching an intentional system picker or runtime permission prompt.
+     *
+     * <p>When {@code activityToken} stops and empties {@code startedActivities}, the manager
+     * falls back to a bounded timeout capped at {@link #EXTERNAL_FLOW_MAX_DURATION_MS} instead of
+     * locking immediately with {@link LockReason#BACKGROUND_IMMEDIATE}.
+     */
+    public synchronized void beginExternalFlow(Object activityToken, long maxDurationMs) {
+        if (activityToken == null || maxDurationMs <= 0L) {
+            return;
+        }
+        long bounded = Math.min(maxDurationMs, EXTERNAL_FLOW_MAX_DURATION_MS);
+        this.externalFlowToken = new WeakReference<>(activityToken);
+        this.externalFlowMaxDurationMs = bounded;
+    }
+
+    /**
+     * Clears an active external-flow lease if it belongs to {@code activityToken} (or
+     * unconditionally when {@code activityToken == null}).
+     */
+    public synchronized void endExternalFlow(Object activityToken) {
+        if (externalFlowToken == null) {
+            externalFlowMaxDurationMs = 0L;
+            return;
+        }
+        Object current = externalFlowToken.get();
+        if (activityToken == null || current == null || current == activityToken) {
+            clearExternalFlowLocked();
+        }
+    }
+
     public synchronized long getBackgroundedAtElapsedMs() {
         return backgroundedAtElapsedMs;
     }
@@ -227,6 +328,8 @@ public final class VaultSessionManager {
             activeSession = created;
             cancelPendingTimeoutLocked();
             backgroundedAtElapsedMs = -1L;
+            activeTimeoutDurationMs = -1L;
+            clearExternalFlowLocked();
             doc = created.getDocument();
             listenersToNotify = new ArrayList<>(listeners);
         }
@@ -255,6 +358,8 @@ public final class VaultSessionManager {
                 }
                 cancelPendingTimeoutLocked();
                 backgroundedAtElapsedMs = -1L;
+                activeTimeoutDurationMs = -1L;
+                clearExternalFlowLocked();
                 return activeSession;
             }
             session = VaultSession.unlock(store, masterPassword);
@@ -262,6 +367,8 @@ public final class VaultSessionManager {
             activeSession = session;
             cancelPendingTimeoutLocked();
             backgroundedAtElapsedMs = -1L;
+            activeTimeoutDurationMs = -1L;
+            clearExternalFlowLocked();
             doc = session.getDocument();
             listenersToNotify = new ArrayList<>(listeners);
         }
@@ -281,6 +388,8 @@ public final class VaultSessionManager {
             if (activeSession != null && !activeSession.isLocked()) {
                 cancelPendingTimeoutLocked();
                 backgroundedAtElapsedMs = -1L;
+                activeTimeoutDurationMs = -1L;
+                clearExternalFlowLocked();
                 return activeSession;
             }
             session = VaultSession.unlockWithMasterKey(store, masterKey);
@@ -288,6 +397,8 @@ public final class VaultSessionManager {
             activeSession = session;
             cancelPendingTimeoutLocked();
             backgroundedAtElapsedMs = -1L;
+            activeTimeoutDurationMs = -1L;
+            clearExternalFlowLocked();
             doc = session.getDocument();
             listenersToNotify = new ArrayList<>(listeners);
         }
@@ -431,6 +542,8 @@ public final class VaultSessionManager {
         synchronized (this) {
             cancelPendingTimeoutLocked();
             backgroundedAtElapsedMs = -1L;
+            activeTimeoutDurationMs = -1L;
+            clearExternalFlowLocked();
             sessionToLock = activeSession;
             if (sessionToLock != null) {
                 activeSession = null;
@@ -454,6 +567,7 @@ public final class VaultSessionManager {
         if (activityToken != null) {
             synchronized (this) {
                 startedActivities.add(activityToken);
+                clearExternalFlowLocked();
                 cancelPendingTimeoutLocked();
             }
         }
@@ -465,25 +579,41 @@ public final class VaultSessionManager {
      * undergoing a configuration change keeps the shared session intact; only when the last
      * foreground activity stops does the background grace period begin.
      *
-     * @return {@code true} if the session was locked immediately (grace period is 0).
+     * @return {@code true} if the session was locked immediately (grace period is 0 and no
+     *     matching external-flow lease is active).
      */
     public boolean onForegroundActivityStopped(Object activityToken, boolean changingConfigurations) {
         boolean transitionedToBackground = false;
+        long leaseDurationMs = 0L;
         synchronized (this) {
-            if (changingConfigurations) {
-                return false;
-            }
             if (activityToken != null) {
                 boolean wasPresent = startedActivities.remove(activityToken);
-                if (wasPresent && startedActivities.isEmpty()) {
+                if (!changingConfigurations && wasPresent && startedActivities.isEmpty()) {
                     transitionedToBackground = true;
+                    Object leasedToken = externalFlowToken != null ? externalFlowToken.get() : null;
+                    if (leasedToken == activityToken && externalFlowMaxDurationMs > 0L) {
+                        leaseDurationMs = externalFlowMaxDurationMs;
+                    }
+                    clearExternalFlowLocked();
                 }
             }
         }
         if (transitionedToBackground) {
-            return onAppBackgrounded();
+            return onAppBackgroundedWithLease(leaseDurationMs);
         }
         return false;
+    }
+
+    /**
+     * Safety fallback invoked when an Activity is destroyed without a prior matching stop.
+     * Removes the destroyed token from {@code startedActivities} without triggering background lock.
+     */
+    void onForegroundActivityDestroyed(Object activityToken) {
+        if (activityToken != null) {
+            synchronized (this) {
+                startedActivities.remove(activityToken);
+            }
+        }
     }
 
     /**
@@ -492,17 +622,29 @@ public final class VaultSessionManager {
      * @return {@code true} if the session was locked immediately.
      */
     public boolean onAppBackgrounded() {
+        synchronized (this) {
+            clearExternalFlowLocked();
+        }
+        return onAppBackgroundedWithLease(0L);
+    }
+
+    private boolean onAppBackgroundedWithLease(long leaseDurationMs) {
         boolean shouldLockImmediately = false;
         synchronized (this) {
             if (activeSession == null || activeSession.isLocked()) {
                 backgroundedAtElapsedMs = -1L;
+                activeTimeoutDurationMs = -1L;
                 cancelPendingTimeoutLocked();
                 return false;
             }
-            if (gracePeriodMs <= 0L) {
+            long effectiveTimeoutMs = leaseDurationMs > 0L
+                    ? Math.max(gracePeriodMs, leaseDurationMs)
+                    : gracePeriodMs;
+            if (effectiveTimeoutMs <= 0L) {
                 shouldLockImmediately = true;
             } else {
                 backgroundedAtElapsedMs = clock.elapsedRealtimeMs();
+                activeTimeoutDurationMs = effectiveTimeoutMs;
                 cancelPendingTimeoutLocked();
                 final long armedAt = backgroundedAtElapsedMs;
                 pendingTimeoutTask = delayScheduler.schedule(() -> {
@@ -518,7 +660,7 @@ public final class VaultSessionManager {
                     if (stillDue) {
                         lock(LockReason.BACKGROUND_TIMEOUT);
                     }
-                }, gracePeriodMs);
+                }, effectiveTimeoutMs);
             }
         }
         if (shouldLockImmediately) {
@@ -540,16 +682,22 @@ public final class VaultSessionManager {
             cancelPendingTimeoutLocked();
             if (activeSession == null || activeSession.isLocked()) {
                 backgroundedAtElapsedMs = -1L;
+                activeTimeoutDurationMs = -1L;
                 return false;
             }
             if (backgroundedAtElapsedMs < 0L) {
+                activeTimeoutDurationMs = -1L;
                 return false;
             }
+            long effectiveTimeoutMs = activeTimeoutDurationMs >= 0L
+                    ? activeTimeoutDurationMs
+                    : gracePeriodMs;
             long elapsed = clock.elapsedRealtimeMs() - backgroundedAtElapsedMs;
-            if (elapsed < 0L || elapsed >= gracePeriodMs) {
+            if (elapsed < 0L || elapsed >= effectiveTimeoutMs) {
                 timedOut = true;
             } else {
                 backgroundedAtElapsedMs = -1L;
+                activeTimeoutDurationMs = -1L;
             }
         }
         if (timedOut) {
@@ -577,6 +725,8 @@ public final class VaultSessionManager {
                     activeSession = null;
                     cancelPendingTimeoutLocked();
                     backgroundedAtElapsedMs = -1L;
+                    activeTimeoutDurationMs = -1L;
+                    clearExternalFlowLocked();
                     listenersToNotify = new ArrayList<>(listeners);
                 }
             }
@@ -591,6 +741,11 @@ public final class VaultSessionManager {
             pendingTimeoutTask.cancel();
             pendingTimeoutTask = null;
         }
+    }
+
+    private void clearExternalFlowLocked() {
+        externalFlowToken = null;
+        externalFlowMaxDurationMs = 0L;
     }
 
     private static void notifyDocumentUpdated(List<SessionListener> listenersToNotify, VaultDocument doc) {
@@ -663,7 +818,9 @@ public final class VaultSessionManager {
 
         @Override
         public void onActivityDestroyed(Activity activity) {
-            // No-op.
+            for (VaultSessionManager manager : snapshotCanonicalManagers()) {
+                manager.onForegroundActivityDestroyed(activity);
+            }
         }
     }
 

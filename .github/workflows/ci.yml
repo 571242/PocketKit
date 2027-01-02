@@ -160,10 +160,22 @@ jobs:
           ./gradlew --console=plain :app:testDebugUnitTest
 
       - name: Run Android Lint
+        id: android-lint
         shell: bash
         run: |
           set -euo pipefail
           ./gradlew --console=plain :app:lintDebug
+
+      - name: Upload Android Lint reports on failure
+        if: failure() && steps.android-lint.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: PocketKit-lint-reports
+          path: |
+            app/build/reports/lint-results-debug.html
+            app/build/reports/lint-results-debug.xml
+          retention-days: 14
+          if-no-files-found: warn
 
       - name: Run host self-tests
         shell: bash
@@ -173,6 +185,7 @@ jobs:
           if [ ! -f .scratch/proxy-repair/org.json.jar ]; then
             curl -fsSL "https://repo1.maven.org/maven2/org/json/json/20240303/json-20240303.jar" -o .scratch/proxy-repair/org.json.jar
           fi
+          node --test tools/auto-merge-gate-selftest.cjs
           python3 tools/startup-selftest/run.py
           python3 tools/startup-selftest/insets_order.py
           python3 tools/release-verify-selftest.py

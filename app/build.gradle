@@ -36,8 +36,8 @@ android {
         applicationId 'cn.xianhua.pocketkit'
         minSdk 26
         targetSdk 36
-        versionCode 72
-        versionName '0.34.0'
+        versionCode 74
+        versionName '0.35.0'
         testInstrumentationRunner 'cn.xianhua.pocketkit.PocketKitRegressionInstrumentation'
     }
     signingConfigs {
@@ -88,6 +88,12 @@ android {
                 environment 'LC_ALL', 'C.UTF-8'
             }
         }
+    }
+    lint {
+        baseline = file('lint-baseline.xml')
+        abortOnError = true
+        htmlReport = true
+        xmlReport = true
     }
 }
 

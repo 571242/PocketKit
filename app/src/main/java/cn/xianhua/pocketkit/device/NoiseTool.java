@@ -1,5 +1,7 @@
 package cn.xianhua.pocketkit.device;
 
+
+import cn.xianhua.pocketkit.UiLifecycle;
 import android.media.AudioFormat;
 import android.media.AudioRecord;
 import android.media.MediaRecorder;
@@ -120,7 +122,7 @@ public final class NoiseTool {
                 AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
         if (minBuffer <= 0) {
             running.set(false);
-            ui.activity().runOnUiThread(() -> ui.fail(new IllegalStateException(
+            UiLifecycle.runIfAlive(ui.activity(), () -> ui.fail(new IllegalStateException(
                     "本机不支持 44.1kHz 单声道录音，无法测量。")));
             return;
         }
@@ -132,7 +134,7 @@ public final class NoiseTool {
                     AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, bufferSize);
             if (recorder.getState() != AudioRecord.STATE_INITIALIZED) {
                 running.set(false);
-                ui.activity().runOnUiThread(() -> ui.fail(new IllegalStateException(
+                UiLifecycle.runIfAlive(ui.activity(), () -> ui.fail(new IllegalStateException(
                         "麦克风初始化失败，可能被其他应用占用。")));
                 return;
             }
@@ -165,14 +167,14 @@ public final class NoiseTool {
                 sb.append('\n').append(SensorMath.UNCALIBRATED_SPL_NOTE);
 
                 final String text = sb.toString();
-                ui.activity().runOnUiThread(() -> ui.show(text));
+                UiLifecycle.runIfAlive(ui.activity(), () -> ui.show(text));
             }
         } catch (SecurityException denied) {
             running.set(false);
-            ui.activity().runOnUiThread(() -> ui.fail(denied));
+            UiLifecycle.runIfAlive(ui.activity(), () -> ui.fail(denied));
             return;
         } catch (Exception ex) {
-            ui.activity().runOnUiThread(() -> ui.fail(ex));
+            UiLifecycle.runIfAlive(ui.activity(), () -> ui.fail(ex));
         } finally {
             running.set(false);
             if (recorder != null) {
