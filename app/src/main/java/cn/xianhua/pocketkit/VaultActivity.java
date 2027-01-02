@@ -34,10 +34,12 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.text.SimpleDateFormat;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Date;
@@ -47,13 +49,14 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicReference;
 
 import javax.crypto.Cipher;
 
 import cn.xianhua.pocketkit.vault.CredentialFieldSuggester;
-import cn.xianhua.pocketkit.vault.GitHubVaultSyncTransport;
 import cn.xianhua.pocketkit.vault.PasswordGenerator;
 import cn.xianhua.pocketkit.vault.Pkv1Header;
 import cn.xianhua.pocketkit.vault.SecureNoteLineEditor;
@@ -65,12 +68,21 @@ import cn.xianhua.pocketkit.vault.VaultDocumentImporter;
 import cn.xianhua.pocketkit.vault.VaultEntry;
 import cn.xianhua.pocketkit.vault.VaultException;
 import cn.xianhua.pocketkit.vault.VaultFilter;
+import cn.xianhua.pocketkit.vault.VaultGitHubConfig;
+import cn.xianhua.pocketkit.vault.VaultGitHubCredentialStore;
+import cn.xianhua.pocketkit.vault.VaultGitHubSyncClient;
+import cn.xianhua.pocketkit.vault.VaultGitHubSyncCoordinator;
 import cn.xianhua.pocketkit.vault.VaultImportParser;
 import cn.xianhua.pocketkit.vault.VaultKeyDerivation;
 import cn.xianhua.pocketkit.vault.VaultSessionManager;
 import cn.xianhua.pocketkit.vault.VaultStore;
-import cn.xianhua.pocketkit.vault.VaultSyncEngine;
-import cn.xianhua.pocketkit.vault.WebDavVaultSyncTransport;
+import cn.xianhua.pocketkit.vault.VaultSyncConfig;
+import cn.xianhua.pocketkit.vault.VaultSyncConfigStore;
+import cn.xianhua.pocketkit.vault.VaultSyncConflictException;
+import cn.xianhua.pocketkit.vault.VaultSyncException;
+import cn.xianhua.pocketkit.vault.VaultSyncUiHelper;
+import cn.xianhua.pocketkit.vault.VaultWebDavSyncClient;
+import cn.xianhua.pocketkit.vault.VaultWebDavSyncCoordinator;
 
 /**
  * Canonical standalone zero-knowledge offline password &amp; secure-note vault Activity ({@code D06}).
@@ -122,6 +134,10 @@ public final class VaultActivity extends Activity {
     private VaultSessionManager sessionManager;
     private VaultStore vaultStore;
     private VaultBiometricKeyStore biometricKeyStore;
+    private VaultGitHubCredentialStore gitHubCredentialStore;
+    private VaultGitHubSyncClient gitHubSyncClient;
+    private VaultGitHubSyncCoordinator gitHubSyncCoordinator;
+    private VaultSyncConfigStore webDavConfigStore;
     private CancellationSignal activeBiometricCancel;
 
     private boolean dark;
@@ -195,6 +211,11 @@ public final class VaultActivity extends Activity {
         sessionManager = VaultSessionManager.forContext(this);
         vaultStore = sessionManager.getStore();
         biometricKeyStore = VaultBiometricKeyStore.forContext(this);
+        gitHubCredentialStore = new VaultGitHubCredentialStore(this);
+        gitHubSyncClient = new VaultGitHubSyncClient();
+        gitHubSyncCoordinator = new VaultGitHubSyncCoordinator(
+                vaultStore, gitHubSyncClient, gitHubCredentialStore);
+        webDavConfigStore = new VaultSyncConfigStore(this);
 
         SharedPreferences prefs = getSharedPreferences(SYNC_META_PREFS, MODE_PRIVATE);
         if (prefs.contains(KEY_GRACE_PERIOD_MS)) {
@@ -1995,14 +2016,14 @@ public final class VaultActivity extends Activity {
         });
         sheet.addView(importBtn, marginBottom(8));
 
-        Button webDavBtn = makeOutlineButton("WebDAV 双向密文同步（HTTPS）");
+        Button webDavBtn = makeOutlineButton("WebDAV 密文同步、冲突解决与备份恢复");
         webDavBtn.setOnClickListener(v -> {
             if (ref[0] != null) ref[0].dismiss();
             ensureMasterPasswordThen(this::openWebDavSyncDialog);
         });
         sheet.addView(webDavBtn, marginBottom(8));
 
-        Button ghBtn = makeOutlineButton("GitHub 私有仓库双向密文同步（HTTPS）");
+        Button ghBtn = makeOutlineButton("GitHub 私有仓库密文同步与历史回滚");
         ghBtn.setOnClickListener(v -> {
             if (ref[0] != null) ref[0].dismiss();
             ensureMasterPasswordThen(this::openGitHubSyncDialog);
@@ -2282,7 +2303,27 @@ public final class VaultActivity extends Activity {
     }
 
     private void openWebDavSyncDialog() {
-        SharedPreferences prefs = getSharedPreferences(SYNC_META_PREFS, MODE_PRIVATE);
+        SharedPreferences legacyPrefs = getSharedPreferences(SYNC_META_PREFS, MODE_PRIVATE);
+        VaultSyncConfigStore.SavedConfig saved = webDavConfigStore.load();
+        VaultSyncConfig existingConfig = saved != null ? saved.config : null;
+
+        String initialHost = existingConfig != null
+                ? existingConfig.getHost()
+                : legacyPrefs.getString(KEY_WEBDAV_URL, "");
+        int initialPort = existingConfig != null ? existingConfig.getPort() : 443;
+        String initialBasePath = existingConfig != null ? existingConfig.getBasePath() : "";
+        String initialVaultPath = existingConfig != null
+                ? existingConfig.getVaultPath()
+                : VaultSyncConfig.DEFAULT_VAULT_PATH;
+        String initialUser = existingConfig != null
+                ? existingConfig.getUsername()
+                : legacyPrefs.getString(KEY_WEBDAV_USER, "");
+        String initialPass = saved != null ? saved.password : "";
+        int initialRetention = existingConfig != null
+                ? existingConfig.getBackupRetentionCount()
+                : VaultSyncConfig.DEFAULT_BACKUP_RETENTION;
+        boolean initialAllowHttp = existingConfig != null && existingConfig.isAllowCleartextHttp();
+
         ScrollView scroll = new ScrollView(this);
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
@@ -2290,35 +2331,118 @@ public final class VaultActivity extends Activity {
         box.setBackgroundColor(baseBg);
 
         TextView note = new TextView(this);
-        note.setText("通过 OkHttp 强制 HTTPS 双向合并同步 PKV1 密文文件（自动冲突合并，不覆盖双方新增条目）。WebDAV 密码仅用于本次同步，不落盘。");
+        note.setText("通过 WebDAV 同步端到端加密 PKV1 密文，默认强制 HTTPS，支持自动轮换 backups/ 历史备份与交互式三向冲突解决（不静默丢弃数据）。可选通过 AndroidKeyStore AES/GCM 加密保存凭据。");
         ToolUi.text(note, muted, 13);
         box.addView(note, marginBottom(8));
 
-        EditText urlInput = makeTextField("WebDAV 完整文件地址（如 https://dav.example.com/vault.pkv1）",
-                prefs.getString(KEY_WEBDAV_URL, ""));
-        EditText userInput = makeTextField("WebDAV 用户名", prefs.getString(KEY_WEBDAV_USER, ""));
-        EditText passInput = makePasswordField("WebDAV 密码 / 应用专用密码（仅本次使用）");
+        EditText hostInput = makeTextField("服务器域名或根地址（如 dav.example.com 或 https://dav.example.com/dav）", initialHost);
+        EditText portInput = makeTextField("端口（HTTPS 默认 443）", Integer.toString(initialPort));
+        portInput.setInputType(InputType.TYPE_CLASS_NUMBER);
+        EditText basePathInput = makeTextField("基础路径（可选，如 /dav）", initialBasePath);
+        EditText vaultPathInput = makeTextField("远端密文路径（默认 /vault.pkv）", initialVaultPath);
+        EditText userInput = makeTextField("WebDAV 用户名", initialUser);
+        EditText passInput = makePasswordField("WebDAV 密码 / 应用专用密码");
+        passInput.setText(initialPass);
+        EditText retentionInput = makeTextField("历史备份保留份数（默认 10）", Integer.toString(initialRetention));
+        retentionInput.setInputType(InputType.TYPE_CLASS_NUMBER);
 
-        box.addView(makeLabel("远端文件 URL（仅限 HTTPS）"));
-        box.addView(urlInput, marginBottom(8));
+        CheckBox allowHttpCheck = makeCheck("允许局域网明文 HTTP（仅限本地测试，默认关闭）", initialAllowHttp);
+        CheckBox rememberCheck = makeCheck("使用 AndroidKeyStore 加密保存 WebDAV 凭据", saved != null);
+
+        box.addView(makeLabel("WebDAV 服务器地址（默认 HTTPS）"));
+        box.addView(hostInput, marginBottom(8));
+        box.addView(makeLabel("端口"));
+        box.addView(portInput, marginBottom(8));
+        box.addView(makeLabel("基础路径（可选）"));
+        box.addView(basePathInput, marginBottom(8));
+        box.addView(makeLabel("远端密文路径"));
+        box.addView(vaultPathInput, marginBottom(8));
         box.addView(makeLabel("用户名"));
         box.addView(userInput, marginBottom(8));
-        box.addView(makeLabel("密码（不保存）"));
-        box.addView(passInput, marginBottom(12));
+        box.addView(makeLabel("密码"));
+        box.addView(passInput, marginBottom(8));
+        box.addView(makeLabel("备份保留份数"));
+        box.addView(retentionInput, marginBottom(8));
+        box.addView(allowHttpCheck, marginBottom(4));
+        box.addView(rememberCheck, marginBottom(12));
 
         AlertDialog[] ref = new AlertDialog[1];
 
-        Button syncBtn = makePrimaryButton("执行 WebDAV 双向密文同步");
+        Button syncBtn = makePrimaryButton("同步本地到 WebDAV（支持冲突解决）");
         syncBtn.setOnClickListener(v -> {
-            String url = urlInput.getText().toString().trim();
-            String user = userInput.getText().toString().trim();
-            String pass = passInput.getText().toString();
-            prefs.edit().putString(KEY_WEBDAV_URL, url).putString(KEY_WEBDAV_USER, user).apply();
+            VaultSyncConfig config;
+            try {
+                config = VaultSyncUiHelper.buildWebDavConfig(
+                        textInputOf(hostInput),
+                        parseIntSafe(textInputOf(portInput), allowHttpCheck.isChecked() ? 80 : 443),
+                        textInputOf(basePathInput),
+                        textInputOf(vaultPathInput),
+                        textInputOf(userInput),
+                        allowHttpCheck.isChecked(),
+                        parseIntSafe(textInputOf(retentionInput), VaultSyncConfig.DEFAULT_BACKUP_RETENTION),
+                        existingConfig);
+            } catch (IllegalArgumentException ex) {
+                showBanner(ex.getMessage(), true);
+                return;
+            }
+            String pass = passInput.getText() == null ? "" : passInput.getText().toString();
+            boolean remember = rememberCheck.isChecked();
+            VaultSyncUiHelper.CredentialSaveResult saveResult =
+                    VaultSyncUiHelper.saveWebDavCredentials(webDavConfigStore, config, pass, remember);
+            boolean sealFailed = saveResult == VaultSyncUiHelper.CredentialSaveResult.SEAL_FAILED_IN_MEMORY_ONLY;
             passInput.setText("");
             if (ref[0] != null) ref[0].dismiss();
-            syncWebDavAsync(url, user, pass);
+            if (sealFailed) {
+                Toast.makeText(this, "Keystore 加密保存失败，未写入磁盘；本次仅在内存中使用凭据", Toast.LENGTH_LONG).show();
+            }
+            syncWebDavCoordinatorAsync(config, pass, remember && !sealFailed, sealFailed);
         });
-        box.addView(syncBtn);
+        box.addView(syncBtn, marginBottom(8));
+
+        Button backupsBtn = makeOutlineButton("浏览并恢复 WebDAV 历史备份 (backups/)");
+        backupsBtn.setOnClickListener(v -> {
+            VaultSyncConfig config;
+            try {
+                config = VaultSyncUiHelper.buildWebDavConfig(
+                        textInputOf(hostInput),
+                        parseIntSafe(textInputOf(portInput), allowHttpCheck.isChecked() ? 80 : 443),
+                        textInputOf(basePathInput),
+                        textInputOf(vaultPathInput),
+                        textInputOf(userInput),
+                        allowHttpCheck.isChecked(),
+                        parseIntSafe(textInputOf(retentionInput), VaultSyncConfig.DEFAULT_BACKUP_RETENTION),
+                        existingConfig);
+            } catch (IllegalArgumentException ex) {
+                showBanner(ex.getMessage(), true);
+                return;
+            }
+            String pass = passInput.getText() == null ? "" : passInput.getText().toString();
+            boolean remember = rememberCheck.isChecked();
+            VaultSyncUiHelper.CredentialSaveResult saveResult =
+                    VaultSyncUiHelper.saveWebDavCredentials(webDavConfigStore, config, pass, remember);
+            boolean sealFailed = saveResult == VaultSyncUiHelper.CredentialSaveResult.SEAL_FAILED_IN_MEMORY_ONLY;
+            passInput.setText("");
+            if (ref[0] != null) ref[0].dismiss();
+            if (sealFailed) {
+                Toast.makeText(this, "Keystore 加密保存失败，未写入磁盘；本次仅在内存中使用凭据", Toast.LENGTH_LONG).show();
+            }
+            listWebDavBackupsAsync(config, pass, sealFailed);
+        });
+        box.addView(backupsBtn, marginBottom(8));
+
+        Button clearBtn = makeOutlineButton("清除已保存的 WebDAV 凭据与同步元数据");
+        clearBtn.setOnClickListener(v -> {
+            webDavConfigStore.clear();
+            legacyPrefs.edit().remove(KEY_WEBDAV_URL).remove(KEY_WEBDAV_USER).apply();
+            clearFields(hostInput, basePathInput, userInput, passInput);
+            portInput.setText("443");
+            vaultPathInput.setText(VaultSyncConfig.DEFAULT_VAULT_PATH);
+            retentionInput.setText(Integer.toString(VaultSyncConfig.DEFAULT_BACKUP_RETENTION));
+            allowHttpCheck.setChecked(false);
+            rememberCheck.setChecked(false);
+            Toast.makeText(this, "已清除本地保存的 WebDAV 凭据与同步元数据", Toast.LENGTH_SHORT).show();
+        });
+        box.addView(clearBtn);
 
         scroll.addView(box);
         AlertDialog dialog = new AlertDialog.Builder(this)
@@ -2330,21 +2454,112 @@ public final class VaultActivity extends Activity {
         showSecureDialog(dialog);
     }
 
-    private void syncWebDavAsync(String url, String user, String pass) {
+    private void syncWebDavCoordinatorAsync(
+            VaultSyncConfig config,
+            String password,
+            boolean persistSyncState,
+            boolean sealFailed) {
         if (!sessionManager.isUnlocked() || busy) return;
-        setBusy(true, "正在与 WebDAV 执行双向密文同步…");
+        setBusy(true, "正在与 WebDAV 执行加密同步…");
+        File conflictDir = new File(getNoBackupFilesDir(), "vault/conflicts");
         workers.execute(() -> {
-            try {
-                WebDavVaultSyncTransport transport = new WebDavVaultSyncTransport(url, user, pass);
-                VaultSyncEngine.SyncResult result = sessionManager.sync(transport);
+            char[] masterPassword = null;
+            try (VaultWebDavSyncClient client = new VaultWebDavSyncClient(config, password)) {
+                masterPassword = sessionManager.copyMasterPassword();
+                VaultWebDavSyncCoordinator.SyncOutcome outcome =
+                        VaultSyncUiHelper.syncWebDavAndRefreshSession(
+                                sessionManager,
+                                client,
+                                config,
+                                masterPassword,
+                                conflictDir,
+                                this::promptWebDavConflictOnUiThread);
+                boolean stateSealFailed = sealFailed;
+                if (persistSyncState && outcome.getUpdatedConfig() != null) {
+                    if (!webDavConfigStore.save(outcome.getUpdatedConfig(), password)) {
+                        stateSealFailed = true;
+                    }
+                }
+                VaultDocument latestDoc = sessionManager.getDocument();
+                boolean finalSealFailed = stateSealFailed;
                 runOnUiThread(() -> {
                     setBusy(false, null);
                     if (!isFinishing() && !isDestroyed()) {
-                        currentDocument = result.getDocument();
+                        currentDocument = latestDoc;
                         refreshTabsAndList();
-                        showBanner("WebDAV 同步完成（" + describeSyncResult(result)
-                                + " · 共 " + currentDocument.getActiveEntries().size() + " 条）", false);
+                        showBanner(describeWebDavOutcome(outcome, latestDoc, finalSealFailed), false);
                     }
+                });
+            } catch (Exception ex) {
+                runOnUiThread(() -> {
+                    setBusy(false, null);
+                    if (!isFinishing() && !isDestroyed()) {
+                        showBanner(describeError(ex), true);
+                    }
+                });
+            } finally {
+                VaultKeyDerivation.wipe(masterPassword);
+            }
+        });
+    }
+
+    private VaultWebDavSyncCoordinator.ConflictResolutionChoice promptWebDavConflictOnUiThread(
+            VaultSyncConflictException conflict) {
+        if (isFinishing() || isDestroyed()) {
+            return null;
+        }
+        CountDownLatch latch = new CountDownLatch(1);
+        AtomicReference<VaultWebDavSyncCoordinator.ConflictResolutionChoice> selected =
+                new AtomicReference<>(null);
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed()) {
+                latch.countDown();
+                return;
+            }
+            String[] labels = VaultSyncUiHelper.conflictChoiceLabels();
+            AlertDialog dialog = new AlertDialog.Builder(this)
+                    .setTitle("检测到 WebDAV 同步冲突")
+                    .setMessage(VaultSyncUiHelper.describeConflictReason(conflict))
+                    .setItems(labels, (d, which) -> {
+                        selected.set(VaultSyncUiHelper.conflictChoiceForIndex(which));
+                        d.dismiss();
+                    })
+                    .setNegativeButton("取消同步", (d, w) -> {
+                        selected.set(null);
+                        d.dismiss();
+                    })
+                    .create();
+            dialog.setOnCancelListener(d -> {
+                selected.set(null);
+                latch.countDown();
+            });
+            dialog.setOnDismissListener(d -> latch.countDown());
+            showSecureDialog(dialog);
+        });
+        try {
+            latch.await();
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            return null;
+        }
+        return selected.get();
+    }
+
+    private void listWebDavBackupsAsync(VaultSyncConfig config, String password, boolean sealFailed) {
+        if (!sessionManager.isUnlocked() || busy) return;
+        setBusy(true, "正在读取 WebDAV 历史备份列表…");
+        workers.execute(() -> {
+            try (VaultWebDavSyncClient client = new VaultWebDavSyncClient(config, password)) {
+                List<VaultWebDavSyncClient.BackupSnapshot> backups = client.listBackups(config.getVaultPath());
+                runOnUiThread(() -> {
+                    setBusy(false, null);
+                    if (isFinishing() || isDestroyed()) return;
+                    if (backups.isEmpty()) {
+                        showBanner("WebDAV backups/ 目录暂无可恢复的历史备份"
+                                + (sealFailed ? "（Keystore 保存失败，未落盘）" : ""), false);
+                        return;
+                    }
+                    showWebDavBackupPickerDialog(config, password, backups);
                 });
             } catch (Exception ex) {
                 runOnUiThread(() -> {
@@ -2357,8 +2572,121 @@ public final class VaultActivity extends Activity {
         });
     }
 
+    private void showWebDavBackupPickerDialog(
+            VaultSyncConfig config,
+            String password,
+            List<VaultWebDavSyncClient.BackupSnapshot> backups) {
+        String[] labels = new String[backups.size()];
+        for (int i = 0; i < backups.size(); i++) {
+            VaultWebDavSyncClient.BackupSnapshot snap = backups.get(i);
+            labels[i] = snap.getTimestamp() + " · " + snap.getShortSha()
+                    + (snap.getSize() > 0 ? " (" + snap.getSize() + " B)" : "");
+        }
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("选择 WebDAV 历史备份")
+                .setItems(labels, (d, which) -> confirmWebDavBackupRestore(config, password, backups.get(which)))
+                .setNegativeButton("关闭", null)
+                .create();
+        showSecureDialog(dialog);
+    }
+
+    private void confirmWebDavBackupRestore(
+            VaultSyncConfig config,
+            String password,
+            VaultWebDavSyncClient.BackupSnapshot snapshot) {
+        AlertDialog confirm = new AlertDialog.Builder(this)
+                .setTitle("确认恢复 WebDAV 备份")
+                .setMessage("备份文件：" + snapshot.getName() + "\n"
+                        + "路径：" + snapshot.getPath() + "\n\n"
+                        + "恢复前将使用主密码校验密文完整性；校验通过后原子替换本地保险库并刷新当前会话。")
+                .setPositiveButton("验证并恢复", (d, w) -> restoreWebDavBackupAsync(config, password, snapshot))
+                .setNegativeButton("取消", null)
+                .create();
+        showSecureDialog(confirm);
+    }
+
+    private void restoreWebDavBackupAsync(
+            VaultSyncConfig config,
+            String password,
+            VaultWebDavSyncClient.BackupSnapshot snapshot) {
+        if (!sessionManager.isUnlocked() || busy) return;
+        setBusy(true, "正在下载并校验 WebDAV 历史备份…");
+        workers.execute(() -> {
+            char[] masterPassword = null;
+            try (VaultWebDavSyncClient client = new VaultWebDavSyncClient(config, password)) {
+                masterPassword = sessionManager.copyMasterPassword();
+                VaultDocument restored = VaultSyncUiHelper.restoreWebDavBackupAndRefreshSession(
+                        sessionManager, client, snapshot.getPath(), masterPassword);
+                runOnUiThread(() -> {
+                    setBusy(false, null);
+                    if (!isFinishing() && !isDestroyed()) {
+                        currentDocument = restored;
+                        refreshTabsAndList();
+                        showBanner("已恢复 WebDAV 备份 " + snapshot.getName()
+                                + " · 共 " + restored.getActiveEntries().size() + " 条有效记录", false);
+                    }
+                });
+            } catch (Exception ex) {
+                runOnUiThread(() -> {
+                    setBusy(false, null);
+                    if (!isFinishing() && !isDestroyed()) {
+                        showBanner(describeError(ex), true);
+                    }
+                });
+            } finally {
+                VaultKeyDerivation.wipe(masterPassword);
+            }
+        });
+    }
+
+    private static String describeWebDavOutcome(
+            VaultWebDavSyncCoordinator.SyncOutcome outcome,
+            VaultDocument doc,
+            boolean sealFailed) {
+        StringBuilder sb = new StringBuilder("WebDAV 同步完成");
+        if (outcome.isConflictResolved() && outcome.getResolutionChoice() != null) {
+            switch (outcome.getResolutionChoice()) {
+                case KEEP_LOCAL_SAVE_REMOTE_COPY:
+                    sb.append("（已保留本地并保存远端冲突副本）");
+                    break;
+                case KEEP_REMOTE_SAVE_LOCAL_COPY:
+                    sb.append("（已采用远端并保存本地冲突副本）");
+                    break;
+                case ENTRY_LEVEL_MERGE:
+                    sb.append("（已按条目无损合并并上传）");
+                    break;
+                default:
+                    break;
+            }
+        }
+        sb.append(" · 共 ").append(doc.getActiveEntries().size()).append(" 条记录");
+        if (outcome.isWeakConflictDetection()) {
+            sb.append(" · 服务器未提供 ETag（已启用 SHA-256 回退检测）");
+        }
+        if (outcome.getSecurityWarning() != null && !outcome.getSecurityWarning().isEmpty()) {
+            sb.append(" · 警告：当前为明文 HTTP");
+        }
+        if (sealFailed) {
+            sb.append(" · Keystore 保存失败（未写入磁盘）");
+        }
+        return sb.toString();
+    }
+
     private void openGitHubSyncDialog() {
-        SharedPreferences prefs = getSharedPreferences(SYNC_META_PREFS, MODE_PRIVATE);
+        SharedPreferences legacyPrefs = getSharedPreferences(SYNC_META_PREFS, MODE_PRIVATE);
+        VaultGitHubCredentialStore.SavedCredentials saved = gitHubCredentialStore.load();
+
+        String initialRepo = saved != null
+                ? saved.config.getRepository()
+                : legacyPrefs.getString(KEY_GH_REPO, "");
+        String initialBranch = saved != null
+                ? saved.config.getBranch()
+                : legacyPrefs.getString(KEY_GH_BRANCH, VaultGitHubConfig.DEFAULT_BRANCH);
+        String initialPath = saved != null
+                ? saved.config.getVaultPath()
+                : legacyPrefs.getString(KEY_GH_PATH, VaultGitHubConfig.DEFAULT_VAULT_PATH);
+        String initialPat = saved != null ? saved.pat : "";
+
         ScrollView scroll = new ScrollView(this);
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
@@ -2366,45 +2694,96 @@ public final class VaultActivity extends Activity {
         box.setBackgroundColor(baseBg);
 
         TextView note = new TextView(this);
-        note.setText("通过 GitHub Contents API（强制 HTTPS）双向合并同步加密 PKV1 密文。建议使用私有仓库；PAT 仅用于本次同步，不落盘。");
+        note.setText("通过 GitHub REST API（仅限 https://api.github.com，禁止重定向）同步 PKV1 密文。每次上传、拉取、备份、查询历史或回滚前均强制校验目标为私有仓库（公开仓库将被拒绝）。");
         ToolUi.text(note, muted, 13);
         box.addView(note, marginBottom(8));
 
-        EditText repoInput = makeTextField("仓库（owner/repo）", prefs.getString(KEY_GH_REPO, ""));
-        EditText branchInput = makeTextField("分支（默认 main）", prefs.getString(KEY_GH_BRANCH, "main"));
-        EditText pathInput = makeTextField("密文路径（如 vault/pocketkit.pkv1）",
-                prefs.getString(KEY_GH_PATH, "vault/pocketkit.pkv1"));
-        EditText tokenInput = makePasswordField("GitHub Personal Access Token（仅本次使用）");
+        EditText repoInput = makeTextField("仓库（owner/repo 或 GitHub 地址）", initialRepo);
+        EditText branchInput = makeTextField("分支（默认 main）", initialBranch);
+        EditText pathInput = makeTextField("密文文件路径（默认 vault.pkv1）", initialPath);
+        EditText tokenInput = makePasswordField("GitHub Fine-grained PAT");
+        tokenInput.setText(initialPat);
+        CheckBox rememberCheck = makeCheck("使用 AndroidKeyStore 加密保存 GitHub 凭据", saved != null);
 
-        box.addView(makeLabel("仓库 (owner/repo)"));
+        box.addView(makeLabel("私有仓库 (owner/repo)"));
         box.addView(repoInput, marginBottom(8));
         box.addView(makeLabel("分支"));
         box.addView(branchInput, marginBottom(8));
         box.addView(makeLabel("密文文件路径"));
         box.addView(pathInput, marginBottom(8));
-        box.addView(makeLabel("GitHub PAT（不保存）"));
-        box.addView(tokenInput, marginBottom(12));
+        box.addView(makeLabel("GitHub Fine-grained PAT"));
+        box.addView(tokenInput, marginBottom(8));
+        box.addView(rememberCheck, marginBottom(12));
 
         AlertDialog[] ref = new AlertDialog[1];
 
-        Button syncBtn = makePrimaryButton("执行 GitHub 双向密文同步");
-        syncBtn.setOnClickListener(v -> {
-            String repoFull = repoInput.getText().toString().trim();
-            String branch = branchInput.getText().toString().trim();
-            String path = pathInput.getText().toString().trim();
-            String token = tokenInput.getText().toString().trim();
-            prefs.edit().putString(KEY_GH_REPO, repoFull)
-                    .putString(KEY_GH_BRANCH, branch)
-                    .putString(KEY_GH_PATH, path).apply();
+        Button pushBtn = makePrimaryButton("推送本地密文到 GitHub");
+        pushBtn.setOnClickListener(v -> {
+            VaultGitHubConfig config = parseGitHubConfigOrBanner(repoInput, branchInput, pathInput);
+            if (config == null) return;
+            String pat = textInputOf(tokenInput);
+            boolean sealFailed = persistGitHubCredentialsFailClosed(config, pat, rememberCheck.isChecked());
             tokenInput.setText("");
             if (ref[0] != null) ref[0].dismiss();
-            syncGitHubAsync(repoFull, branch, path, token);
+            gitHubPushAsync(config, pat, sealFailed);
         });
-        box.addView(syncBtn);
+        box.addView(pushBtn, marginBottom(8));
+
+        Button pullBtn = makeOutlineButton("从 GitHub 拉取密文并覆盖本地");
+        pullBtn.setOnClickListener(v -> {
+            VaultGitHubConfig config = parseGitHubConfigOrBanner(repoInput, branchInput, pathInput);
+            if (config == null) return;
+            String pat = textInputOf(tokenInput);
+            boolean sealFailed = persistGitHubCredentialsFailClosed(config, pat, rememberCheck.isChecked());
+            tokenInput.setText("");
+            if (ref[0] != null) ref[0].dismiss();
+            confirmGitHubPull(config, pat, sealFailed);
+        });
+        box.addView(pullBtn, marginBottom(8));
+
+        Button backupBtn = makeOutlineButton("上传时间戳版本备份 (backups/)");
+        backupBtn.setOnClickListener(v -> {
+            VaultGitHubConfig config = parseGitHubConfigOrBanner(repoInput, branchInput, pathInput);
+            if (config == null) return;
+            String pat = textInputOf(tokenInput);
+            boolean sealFailed = persistGitHubCredentialsFailClosed(config, pat, rememberCheck.isChecked());
+            tokenInput.setText("");
+            if (ref[0] != null) ref[0].dismiss();
+            gitHubUploadBackupAsync(config, pat, sealFailed);
+        });
+        box.addView(backupBtn, marginBottom(8));
+
+        Button historyBtn = makeOutlineButton("查看提交历史与快照回滚");
+        historyBtn.setOnClickListener(v -> {
+            VaultGitHubConfig config = parseGitHubConfigOrBanner(repoInput, branchInput, pathInput);
+            if (config == null) return;
+            String pat = textInputOf(tokenInput);
+            boolean sealFailed = persistGitHubCredentialsFailClosed(config, pat, rememberCheck.isChecked());
+            tokenInput.setText("");
+            if (ref[0] != null) ref[0].dismiss();
+            gitHubListHistoryAsync(config, pat, sealFailed);
+        });
+        box.addView(historyBtn, marginBottom(8));
+
+        Button clearBtn = makeOutlineButton("清除已保存的 GitHub 凭据与同步状态");
+        clearBtn.setOnClickListener(v -> {
+            gitHubCredentialStore.clear();
+            legacyPrefs.edit()
+                    .remove(KEY_GH_REPO)
+                    .remove(KEY_GH_BRANCH)
+                    .remove(KEY_GH_PATH)
+                    .apply();
+            clearFields(repoInput, tokenInput);
+            branchInput.setText(VaultGitHubConfig.DEFAULT_BRANCH);
+            pathInput.setText(VaultGitHubConfig.DEFAULT_VAULT_PATH);
+            rememberCheck.setChecked(false);
+            Toast.makeText(this, "已清除本地保存的 GitHub 凭据与追踪 SHA", Toast.LENGTH_SHORT).show();
+        });
+        box.addView(clearBtn);
 
         scroll.addView(box);
         AlertDialog dialog = new AlertDialog.Builder(this)
-                .setTitle("GitHub 密文同步")
+                .setTitle("GitHub 私有仓库密文同步")
                 .setView(scroll)
                 .setNegativeButton("关闭", null)
                 .create();
@@ -2412,28 +2791,132 @@ public final class VaultActivity extends Activity {
         showSecureDialog(dialog);
     }
 
-    private void syncGitHubAsync(String repoFull, String branch, String path, String token) {
-        if (!sessionManager.isUnlocked() || busy) return;
-        String[] parts = repoFull.split("/");
-        if (parts.length != 2 || parts[0].trim().isEmpty() || parts[1].trim().isEmpty()) {
-            showBanner("请按 owner/repo 格式填写 GitHub 仓库名", true);
-            return;
+    private VaultGitHubConfig parseGitHubConfigOrBanner(
+            EditText repoInput, EditText branchInput, EditText pathInput) {
+        try {
+            return new VaultGitHubConfig(
+                    textInputOf(repoInput),
+                    textInputOf(branchInput),
+                    textInputOf(pathInput));
+        } catch (IllegalArgumentException ex) {
+            showBanner("GitHub 配置无效：" + ex.getMessage(), true);
+            return null;
         }
-        String owner = parts[0].trim();
-        String repo = parts[1].trim();
-        setBusy(true, "正在与 GitHub 执行双向密文同步…");
+    }
+
+    private boolean persistGitHubCredentialsFailClosed(
+            VaultGitHubConfig config, String pat, boolean remember) {
+        VaultSyncUiHelper.CredentialSaveResult result =
+                VaultSyncUiHelper.saveGitHubCredentials(gitHubCredentialStore, config, pat, remember);
+        boolean sealFailed = result == VaultSyncUiHelper.CredentialSaveResult.SEAL_FAILED_IN_MEMORY_ONLY;
+        if (sealFailed) {
+            Toast.makeText(this, "Keystore 加密保存失败，未写入磁盘；本次仅在内存中使用凭据", Toast.LENGTH_LONG).show();
+        }
+        return sealFailed;
+    }
+
+    private void gitHubPushAsync(VaultGitHubConfig config, String pat, boolean sealFailed) {
+        if (!sessionManager.isUnlocked() || busy) return;
+        setBusy(true, "正在校验私有仓库并推送密文到 GitHub…");
         workers.execute(() -> {
             try {
-                GitHubVaultSyncTransport transport =
-                        new GitHubVaultSyncTransport(owner, repo, path, branch, token);
-                VaultSyncEngine.SyncResult result = sessionManager.sync(transport);
+                VaultGitHubSyncClient.SyncPushResult result = VaultSyncUiHelper.verifiedGitHubPush(
+                        gitHubSyncCoordinator, config, pat, "PocketKit encrypted vault sync");
+                runOnUiThread(() -> {
+                    setBusy(false, null);
+                    if (isFinishing() || isDestroyed()) return;
+                    if (result.isConflict()) {
+                        showGitHubPushConflictDialog(config, pat, result);
+                        return;
+                    }
+                    String statusLabel = result.status == VaultGitHubSyncClient.SyncPushResult.Status.CREATED
+                            ? "首次上传成功"
+                            : "已更新远端密文";
+                    String warning = result.hasSizeWarning() ? " · " + result.sizeWarning : "";
+                    String sealNote = sealFailed ? " · Keystore 保存失败（未写入磁盘）" : "";
+                    showBanner("GitHub 推送完成（" + statusLabel + " · " + result.path + "）"
+                            + warning + sealNote, false);
+                });
+            } catch (Exception ex) {
                 runOnUiThread(() -> {
                     setBusy(false, null);
                     if (!isFinishing() && !isDestroyed()) {
-                        currentDocument = result.getDocument();
+                        showBanner(describeError(ex), true);
+                    }
+                });
+            }
+        });
+    }
+
+    private void showGitHubPushConflictDialog(
+            VaultGitHubConfig config,
+            String pat,
+            VaultGitHubSyncClient.SyncPushResult conflictResult) {
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("检测到 GitHub 远端并发冲突 (HTTP " + conflictResult.httpStatus + ")")
+                .setMessage("远端密文已被其他设备更新，本次推送未覆盖远端也未修改本地。\n\n请选择处理方式：")
+                .setPositiveButton("上传本地版本备份副本", (d, w) -> gitHubUploadBackupAsync(config, pat, false))
+                .setNeutralButton("拉取远端覆盖本地", (d, w) -> gitHubPullAsync(config, pat, false))
+                .setNegativeButton("取消", null)
+                .create();
+        showSecureDialog(dialog);
+    }
+
+    private void confirmGitHubPull(VaultGitHubConfig config, String pat, boolean sealFailed) {
+        AlertDialog confirm = new AlertDialog.Builder(this)
+                .setTitle("确认从 GitHub 拉取")
+                .setMessage("将校验私有仓库 " + config.getRepository() + " 并下载 " + config.getVaultPath()
+                        + "。\n解密校验通过后原子替换本地保险库并刷新会话；失败时本地不受影响。")
+                .setPositiveButton("验证并拉取", (d, w) -> gitHubPullAsync(config, pat, sealFailed))
+                .setNegativeButton("取消", null)
+                .create();
+        showSecureDialog(confirm);
+    }
+
+    private void gitHubPullAsync(VaultGitHubConfig config, String pat, boolean sealFailed) {
+        if (!sessionManager.isUnlocked() || busy) return;
+        setBusy(true, "正在校验私有仓库并从 GitHub 拉取密文…");
+        workers.execute(() -> {
+            char[] masterPassword = null;
+            try {
+                masterPassword = sessionManager.copyMasterPassword();
+                VaultDocument pulled = VaultSyncUiHelper.verifiedGitHubPull(
+                        gitHubSyncCoordinator, sessionManager, config, pat, masterPassword);
+                runOnUiThread(() -> {
+                    setBusy(false, null);
+                    if (!isFinishing() && !isDestroyed()) {
+                        currentDocument = pulled;
                         refreshTabsAndList();
-                        showBanner("GitHub 同步完成（" + describeSyncResult(result)
-                                + " · 共 " + currentDocument.getActiveEntries().size() + " 条）", false);
+                        String sealNote = sealFailed ? " · Keystore 保存失败（未写入磁盘）" : "";
+                        showBanner("已从 GitHub 拉取并刷新保险库 · 共 "
+                                + pulled.getActiveEntries().size() + " 条记录" + sealNote, false);
+                    }
+                });
+            } catch (Exception ex) {
+                runOnUiThread(() -> {
+                    setBusy(false, null);
+                    if (!isFinishing() && !isDestroyed()) {
+                        showBanner(describeError(ex), true);
+                    }
+                });
+            } finally {
+                VaultKeyDerivation.wipe(masterPassword);
+            }
+        });
+    }
+
+    private void gitHubUploadBackupAsync(VaultGitHubConfig config, String pat, boolean sealFailed) {
+        if (!sessionManager.isUnlocked() || busy) return;
+        setBusy(true, "正在校验私有仓库并上传版本备份…");
+        workers.execute(() -> {
+            try {
+                VaultGitHubSyncClient.SyncPushResult result = VaultSyncUiHelper.verifiedGitHubBackup(
+                        gitHubSyncCoordinator, config, pat, Instant.now());
+                runOnUiThread(() -> {
+                    setBusy(false, null);
+                    if (!isFinishing() && !isDestroyed()) {
+                        String sealNote = sealFailed ? " · Keystore 保存失败（未写入磁盘）" : "";
+                        showBanner("已上传 GitHub 版本备份：" + result.path + sealNote, false);
                     }
                 });
             } catch (Exception ex) {
@@ -2447,18 +2930,128 @@ public final class VaultActivity extends Activity {
         });
     }
 
-    private static String describeSyncResult(VaultSyncEngine.SyncResult result) {
-        if (result == null) return "已完成";
-        if (result.isUploaded() && result.isLocalUpdated()) {
-            return "已合并双方更新并上传";
+    private void gitHubListHistoryAsync(VaultGitHubConfig config, String pat, boolean sealFailed) {
+        if (!sessionManager.isUnlocked() || busy) return;
+        setBusy(true, "正在校验私有仓库并加载提交历史…");
+        workers.execute(() -> {
+            try {
+                List<VaultGitHubSyncClient.VaultCommitSummary> commits =
+                        VaultSyncUiHelper.verifiedGitHubHistory(
+                                gitHubSyncCoordinator, config, pat, VaultGitHubSyncClient.DEFAULT_COMMITS_PER_PAGE);
+                runOnUiThread(() -> {
+                    setBusy(false, null);
+                    if (isFinishing() || isDestroyed()) return;
+                    if (commits.isEmpty()) {
+                        showBanner("未找到该密文文件的 GitHub 提交历史"
+                                + (sealFailed ? "（Keystore 保存失败，未写入磁盘）" : ""), false);
+                        return;
+                    }
+                    showGitHubHistoryDialog(config, pat, commits);
+                });
+            } catch (Exception ex) {
+                runOnUiThread(() -> {
+                    setBusy(false, null);
+                    if (!isFinishing() && !isDestroyed()) {
+                        showBanner(describeError(ex), true);
+                    }
+                });
+            }
+        });
+    }
+
+    private void showGitHubHistoryDialog(
+            VaultGitHubConfig config,
+            String pat,
+            List<VaultGitHubSyncClient.VaultCommitSummary> commits) {
+        String[] labels = new String[commits.size()];
+        for (int i = 0; i < commits.size(); i++) {
+            VaultGitHubSyncClient.VaultCommitSummary c = commits.get(i);
+            String shortSha = c.commitSha != null && c.commitSha.length() > 7
+                    ? c.commitSha.substring(0, 7)
+                    : (c.commitSha == null ? "" : c.commitSha);
+            String time = c.timestampIso == null || c.timestampIso.isEmpty() ? "" : c.timestampIso + "\n";
+            String msg = c.message == null || c.message.isEmpty() ? "(无说明)" : c.message;
+            labels[i] = shortSha + " · " + msg + "\n" + time.trim();
         }
-        if (result.isUploaded()) {
-            return "已上传本地更新";
-        }
-        if (result.isLocalUpdated()) {
-            return "已拉取远端更新";
-        }
-        return "已是最新";
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("GitHub 密文提交历史（点击预览回滚）")
+                .setItems(labels, (d, which) -> gitHubPreviewRollbackAsync(config, pat, commits.get(which)))
+                .setNegativeButton("关闭", null)
+                .create();
+        showSecureDialog(dialog);
+    }
+
+    private void gitHubPreviewRollbackAsync(
+            VaultGitHubConfig config,
+            String pat,
+            VaultGitHubSyncClient.VaultCommitSummary commit) {
+        if (!sessionManager.isUnlocked() || busy) return;
+        setBusy(true, "正在解密预览历史快照（不修改本地文件）…");
+        workers.execute(() -> {
+            char[] masterPassword = null;
+            try {
+                masterPassword = sessionManager.copyMasterPassword();
+                VaultDocument previewDoc = VaultSyncUiHelper.verifiedGitHubPreviewRollback(
+                        gitHubSyncCoordinator, config, pat, commit.commitSha, masterPassword);
+                runOnUiThread(() -> {
+                    setBusy(false, null);
+                    if (isFinishing() || isDestroyed()) return;
+                    AlertDialog confirm = new AlertDialog.Builder(this)
+                            .setTitle("历史快照预览")
+                            .setMessage(VaultSyncUiHelper.formatRollbackPreview(commit, previewDoc))
+                            .setPositiveButton("确认回滚到此快照", (d, w) -> gitHubRestoreCommitAsync(config, pat, commit))
+                            .setNegativeButton("取消", null)
+                            .create();
+                    showSecureDialog(confirm);
+                });
+            } catch (Exception ex) {
+                runOnUiThread(() -> {
+                    setBusy(false, null);
+                    if (!isFinishing() && !isDestroyed()) {
+                        showBanner(describeError(ex), true);
+                    }
+                });
+            } finally {
+                VaultKeyDerivation.wipe(masterPassword);
+            }
+        });
+    }
+
+    private void gitHubRestoreCommitAsync(
+            VaultGitHubConfig config,
+            String pat,
+            VaultGitHubSyncClient.VaultCommitSummary commit) {
+        if (!sessionManager.isUnlocked() || busy) return;
+        setBusy(true, "正在回滚并刷新保险库会话…");
+        workers.execute(() -> {
+            char[] masterPassword = null;
+            try {
+                masterPassword = sessionManager.copyMasterPassword();
+                VaultDocument restored = VaultSyncUiHelper.verifiedGitHubRestoreFromCommit(
+                        gitHubSyncCoordinator, sessionManager, config, pat, commit.commitSha, masterPassword);
+                runOnUiThread(() -> {
+                    setBusy(false, null);
+                    if (!isFinishing() && !isDestroyed()) {
+                        currentDocument = restored;
+                        refreshTabsAndList();
+                        String shortSha = commit.commitSha != null && commit.commitSha.length() > 7
+                                ? commit.commitSha.substring(0, 7)
+                                : (commit.commitSha == null ? "" : commit.commitSha);
+                        showBanner("已回滚到提交 " + shortSha + " · 共 "
+                                + restored.getActiveEntries().size() + " 条有效记录", false);
+                    }
+                });
+            } catch (Exception ex) {
+                runOnUiThread(() -> {
+                    setBusy(false, null);
+                    if (!isFinishing() && !isDestroyed()) {
+                        showBanner(describeError(ex), true);
+                    }
+                });
+            } finally {
+                VaultKeyDerivation.wipe(masterPassword);
+            }
+        });
     }
 
     // ---------------- Assisted Import (Always Requires Manual Review) ----------------
@@ -2755,6 +3348,12 @@ public final class VaultActivity extends Activity {
     }
 
     private String describeError(Throwable ex) {
+        if (ex instanceof VaultSyncException) {
+            return VaultSyncUiHelper.describeGitHubSyncError((VaultSyncException) ex);
+        }
+        if (ex instanceof VaultSyncConflictException) {
+            return VaultSyncUiHelper.describeConflictReason((VaultSyncConflictException) ex);
+        }
         if (ex instanceof VaultException) {
             VaultException vex = (VaultException) ex;
             switch (vex.getErrorCode()) {
