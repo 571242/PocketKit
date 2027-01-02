@@ -137,9 +137,17 @@ public class AnimeSearchToolTest {
         String baseSrc = new String(Files.readAllBytes(
                 root.resolve("app/src/main/java/cn/xianhua/pocketkit/BaseToolActivity.java")),
                 StandardCharsets.UTF_8);
+        assertTrue("BaseToolActivity must keep output text selectable",
+                baseSrc.contains("output.setTextIsSelectable(true)"));
         assertTrue("BaseToolActivity must linkify web URLs on output",
                 baseSrc.contains("Linkify.WEB_URLS"));
-        assertTrue("BaseToolActivity must set LinkMovementMethod on output",
+        assertTrue("BaseToolActivity must subclass ArrowKeyMovementMethod for selectable links",
+                baseSrc.contains("extends ArrowKeyMovementMethod"));
+        assertTrue("BaseToolActivity must guard link clicks against ActivityNotFoundException",
+                baseSrc.contains("catch (ActivityNotFoundException noBrowser)"));
+        assertTrue("BaseToolActivity must verify horizontal line bounds before opening links",
+                baseSrc.contains("layout.getLineLeft(line)") && baseSrc.contains("layout.getLineRight(line)"));
+        assertFalse("BaseToolActivity must not overwrite movement method with LinkMovementMethod.getInstance()",
                 baseSrc.contains("LinkMovementMethod.getInstance()"));
         assertTrue("BaseToolActivity must preserve copyOutputBtn full-text copy",
                 baseSrc.contains("copyOutputToClipboard()"));

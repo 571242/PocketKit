@@ -10,9 +10,13 @@ import android.content.res.Configuration;
 import android.graphics.Color;
 import android.os.Build;
 import android.os.Bundle;
+import android.text.Layout;
+import android.text.Spannable;
 import android.text.TextUtils;
-import android.text.method.LinkMovementMethod;
+import android.text.method.ArrowKeyMovementMethod;
+import android.text.style.URLSpan;
 import android.text.util.Linkify;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowInsets;
 import android.widget.*;
@@ -144,7 +148,7 @@ public abstract class BaseToolActivity extends Activity {
         output.setAutoLinkMask(Linkify.WEB_URLS);
         output.setLinksClickable(true);
         output.setLinkTextColor(accent);
-        output.setMovementMethod(LinkMovementMethod.getInstance());
+        output.setMovementMethod(SelectableUrlMovementMethod.getInstance());
         output.setPadding(dp(14), dp(14), dp(14), dp(14));
         output.setBackground(ToolUi.fill(surface, dp(14), outline, dp(1)));
         setContentView(root);
@@ -242,8 +246,6 @@ public abstract class BaseToolActivity extends Activity {
             body.addView(output, lp);
         }
         output.setText(safe);
-        Linkify.addLinks(output, Linkify.WEB_URLS);
-        output.setMovementMethod(LinkMovementMethod.getInstance());
         boolean actionable = isActionableOutput(safe);
         if (copyOutputBtn != null) {
             copyOutputBtn.setVisibility(actionable ? View.VISIBLE : View.GONE);
@@ -309,4 +311,52 @@ public abstract class BaseToolActivity extends Activity {
     }
 
     @Override protected void onDestroy() { workers.shutdownNow(); super.onDestroy(); }
+
+    /**
+     * Preserves ArrowKeyMovementMethod long-press text selection while opening tapped URLSpans
+     * when no selection is active and guarding against missing browser apps.
+     */
+    static final class SelectableUrlMovementMethod extends ArrowKeyMovementMethod {
+        private static SelectableUrlMovementMethod instance;
+
+        public static SelectableUrlMovementMethod getInstance() {
+            if (instance == null) {
+                instance = new SelectableUrlMovementMethod();
+            }
+            return instance;
+        }
+
+        static boolean isTouchWithinLineBounds(float x, int y, int layoutHeight, float lineLeft, float lineRight) {
+            return y >= 0 && y < layoutHeight && x >= lineLeft && x <= lineRight;
+        }
+
+        @Override
+        public boolean onTouchEvent(TextView widget, Spannable buffer, MotionEvent event) {
+            if (event.getAction() == MotionEvent.ACTION_UP && !widget.hasSelection()) {
+                Layout layout = widget.getLayout();
+                if (layout != null) {
+                    float x = event.getX() - widget.getTotalPaddingLeft() + widget.getScrollX();
+                    int y = (int) event.getY() - widget.getTotalPaddingTop() + widget.getScrollY();
+                    if (y >= 0 && y < layout.getHeight()) {
+                        int line = layout.getLineForVertical(y);
+                        float lineLeft = layout.getLineLeft(line);
+                        float lineRight = layout.getLineRight(line);
+                        if (isTouchWithinLineBounds(x, y, layout.getHeight(), lineLeft, lineRight)) {
+                            int offset = layout.getOffsetForHorizontal(line, x);
+                            URLSpan[] links = buffer.getSpans(offset, offset, URLSpan.class);
+                            if (links.length > 0) {
+                                try {
+                                    links[0].onClick(widget);
+                                } catch (ActivityNotFoundException noBrowser) {
+                                    Toast.makeText(widget.getContext(), "这台设备没有能打开该链接的应用", Toast.LENGTH_SHORT).show();
+                                }
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+            return super.onTouchEvent(widget, buffer, event);
+        }
+    }
 }
