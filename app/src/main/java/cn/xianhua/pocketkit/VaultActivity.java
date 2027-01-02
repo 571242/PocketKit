@@ -2594,12 +2594,9 @@ public final class VaultActivity extends Activity {
         intent.setType("application/octet-stream");
         intent.putExtra(Intent.EXTRA_TITLE, "pocketkit-vault-" + stamp + ".pkv1");
         sessionManager.beginExternalFlow(this);
-        try {
-            startActivityForResult(intent, REQ_EXPORT_BACKUP);
-        } catch (RuntimeException ex) {
-            sessionManager.endExternalFlow(this);
-            showBanner("无法打开系统文件选择器", true);
-        }
+        UiLifecycle.startActivityForResultSafe(this, intent, REQ_EXPORT_BACKUP,
+                () -> sessionManager.endExternalFlow(this),
+                ex -> showBanner(ex.getMessage(), true));
     }
 
     private void launchImportBackupPicker() {
@@ -2607,12 +2604,9 @@ public final class VaultActivity extends Activity {
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType("*/*");
         sessionManager.beginExternalFlow(this);
-        try {
-            startActivityForResult(intent, REQ_IMPORT_BACKUP);
-        } catch (RuntimeException ex) {
-            sessionManager.endExternalFlow(this);
-            showBanner("无法打开系统文件选择器", true);
-        }
+        UiLifecycle.startActivityForResultSafe(this, intent, REQ_IMPORT_BACKUP,
+                () -> sessionManager.endExternalFlow(this),
+                ex -> showBanner(ex.getMessage(), true));
     }
 
     private void performBackupExport(Uri destinationUri) {

@@ -1,5 +1,7 @@
 package cn.xianhua.pocketkit.device;
 
+
+import cn.xianhua.pocketkit.UiLifecycle;
 import android.content.Context;
 import android.net.ConnectivityManager;
 import android.net.LinkAddress;
@@ -114,7 +116,7 @@ public final class NetDiagTool {
 
         ui.button("1. 查看本机全网卡与网关 DNS 全景", () -> ui.background(() -> {
             String report = inspectLocalInterfaces(ui.activity());
-            ui.activity().runOnUiThread(() -> ui.show(report));
+            UiLifecycle.runIfAlive(ui.activity(), () -> ui.show(report));
         }));
 
         ui.button("2. TCP Ping 测延（5 次握手算均值与抖动）", () -> {
@@ -127,7 +129,7 @@ public final class NetDiagTool {
             cancelFlag.set(false);
             ui.background(() -> {
                 String res = runTcpPing(host, port, cancelFlag);
-                ui.activity().runOnUiThread(() -> ui.show(res));
+                UiLifecycle.runIfAlive(ui.activity(), () -> ui.show(res));
             });
         });
 
@@ -150,7 +152,7 @@ public final class NetDiagTool {
             cancelFlag.set(false);
             ui.background(() -> {
                 String res = scanPorts(host, ports, cancelFlag, activePool, ui);
-                ui.activity().runOnUiThread(() -> ui.show(res));
+                UiLifecycle.runIfAlive(ui.activity(), () -> ui.show(res));
             });
         });
 
@@ -159,7 +161,7 @@ public final class NetDiagTool {
             cancelFlag.set(false);
             ui.background(() -> {
                 String res = scanLanSubnet(ui.activity(), cancelFlag, activePool, ui);
-                ui.activity().runOnUiThread(() -> ui.show(res));
+                UiLifecycle.runIfAlive(ui.activity(), () -> ui.show(res));
             });
         });
 
@@ -171,7 +173,7 @@ public final class NetDiagTool {
             }
             ui.background(() -> {
                 String res = compareDns(host);
-                ui.activity().runOnUiThread(() -> ui.show(res));
+                UiLifecycle.runIfAlive(ui.activity(), () -> ui.show(res));
             });
         });
 
@@ -184,7 +186,7 @@ public final class NetDiagTool {
             int port = parseFirstPort(portsField.getText().toString(), 443);
             ui.background(() -> {
                 String res = inspectTlsCertificate(host, port);
-                ui.activity().runOnUiThread(() -> ui.show(res));
+                UiLifecycle.runIfAlive(ui.activity(), () -> ui.show(res));
             });
         });
 
@@ -328,7 +330,7 @@ public final class NetDiagTool {
         } catch (Exception ex) {
             return "无法解析目标主机：" + host;
         }
-        ui.activity().runOnUiThread(() -> ui.show("正在并发扫描 " + host + " (" + ip + ") 的 " + ports.size() + " 个端口…"));
+        UiLifecycle.runIfAlive(ui.activity(), () -> ui.show("正在并发扫描 " + host + " (" + ip + ") 的 " + ports.size() + " 个端口…"));
 
         ExecutorService pool = Executors.newFixedThreadPool(16);
         poolHolder[0] = pool;
@@ -379,7 +381,7 @@ public final class NetDiagTool {
         }
         int lastDot = localIp.lastIndexOf('.');
         String prefix = localIp.substring(0, lastDot + 1);
-        ui.activity().runOnUiThread(() -> ui.show("本机局域网 IP：" + localIp + "\n正在扫描网段 " + prefix + "1 ~ 254 …"));
+        UiLifecycle.runIfAlive(ui.activity(), () -> ui.show("本机局域网 IP：" + localIp + "\n正在扫描网段 " + prefix + "1 ~ 254 …"));
 
         ExecutorService pool = Executors.newFixedThreadPool(32);
         poolHolder[0] = pool;

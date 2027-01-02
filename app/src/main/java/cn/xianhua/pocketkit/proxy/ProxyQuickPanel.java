@@ -322,7 +322,16 @@ public final class ProxyQuickPanel extends LinearLayout implements ProxyState.St
             }
             Intent vpnPrepareIntent = VpnService.prepare(activity);
             if (vpnPrepareIntent != null) {
-                activity.startActivityForResult(vpnPrepareIntent, REQ_VPN_PERMISSION);
+                cn.xianhua.pocketkit.UiLifecycle.startActivityForResultSafe(
+                        activity,
+                        vpnPrepareIntent,
+                        REQ_VPN_PERMISSION,
+                        null,
+                        ex -> {
+                            ProxyState.get().setError(ex.getMessage());
+                            ProxyState.get().refreshStatus();
+                            android.widget.Toast.makeText(activity, ex.getMessage(), android.widget.Toast.LENGTH_LONG).show();
+                        });
             } else {
                 PocketVpnService.start(activity);
             }

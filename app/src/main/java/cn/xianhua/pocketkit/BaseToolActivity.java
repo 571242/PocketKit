@@ -236,9 +236,9 @@ public abstract class BaseToolActivity extends Activity {
 
     protected void show(String text) {
         if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
-            runOnUiThread(() -> show(text)); return;
+            UiLifecycle.runIfAlive(this, () -> show(text)); return;
         }
-        if (isFinishing() || isDestroyed()) return;
+        if (!UiLifecycle.isAlive(this)) return;
         String safe = text == null ? "" : text;
         if (output.getParent() == null) {
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
@@ -268,15 +268,15 @@ public abstract class BaseToolActivity extends Activity {
 
     private void setProgressVisible(boolean visible) {
         if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
-            runOnUiThread(() -> setProgressVisible(visible));
+            UiLifecycle.runIfAlive(this, () -> setProgressVisible(visible));
             return;
         }
-        if (isFinishing() || isDestroyed() || progressBar == null) return;
+        if (!UiLifecycle.isAlive(this) || progressBar == null) return;
         progressBar.setVisibility(visible ? View.VISIBLE : View.GONE);
     }
 
     private void finishBackgroundJob(long token) {
-        if (isFinishing() || isDestroyed()) return;
+        if (!UiLifecycle.isAlive(this)) return;
         if (shouldHideProgress(activeJobToken.get(), token)) {
             setProgressVisible(false);
         }
@@ -291,9 +291,9 @@ public abstract class BaseToolActivity extends Activity {
                 try {
                     job.run();
                 } catch (Exception | LinkageError ex) {
-                    runOnUiThread(() -> fail(ex));
+                    UiLifecycle.runIfAlive(this, () -> fail(ex));
                 } finally {
-                    runOnUiThread(() -> finishBackgroundJob(token));
+                    UiLifecycle.runIfAlive(this, () -> finishBackgroundJob(token));
                 }
             });
         } catch (RuntimeException ex) {

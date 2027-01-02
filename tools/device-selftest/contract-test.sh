@@ -33,7 +33,7 @@ if [ "$USE_GRADLE" = "0" ]; then
   JSONJAR="$(find_org_json_jar)"
   CP="$(join_cp "$ANDROID_JAR" "$ICU" "$JSONJAR")"
   rm -rf "$OUT/app"; mkdir -p "$OUT/app"
-  FILES=("$SRC/ToolUi.java" "$SRC/BaseToolActivity.java" "$SRC/DeviceToolsActivity.java" "$SRC/core/SizeFmt.java"
+  FILES=("$SRC/ToolUi.java" "$SRC/BaseToolActivity.java" "$SRC/UiLifecycle.java" "$SRC/DeviceToolsActivity.java" "$SRC/core/SizeFmt.java"
          "$SRC/core/ToolException.java" "$SRC/core/PinyinTool.java" "$SRC/core/MiniJson.java")
   while IFS= read -r f; do FILES+=("$f"); done < <(find "$SRC/device" -name '*.java' | sort)
   "$JAVAC" -nowarn -J-Duser.language=en -encoding UTF-8 -cp "$CP" -d "$(win_path "$OUT/app")" "${FILES[@]}" \

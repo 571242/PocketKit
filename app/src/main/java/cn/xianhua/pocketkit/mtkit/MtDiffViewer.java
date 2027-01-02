@@ -1,5 +1,7 @@
 package cn.xianhua.pocketkit.mtkit;
 
+
+import cn.xianhua.pocketkit.UiLifecycle;
 import android.app.Activity;
 import android.app.Dialog;
 import android.graphics.Typeface;
@@ -49,12 +51,12 @@ public final class MtDiffViewer {
                 String leftText = decodeOrDecompile(leftRaw);
                 String rightText = decodeOrDecompile(rightRaw);
 
-                host.runOnUiThread(() -> {
+                UiLifecycle.runIfAlive(host, () -> {
                     if (!MtTheme.alive(host)) return;
                     new Session(host, theme, leftSource.name(), leftText, rightSource.name(), rightText).show();
                 });
             } catch (Throwable ex) {
-                host.runOnUiThread(() -> MtTheme.showError(host, "无法进行文件差异对比", ex));
+                UiLifecycle.runIfAlive(host, () -> MtTheme.showError(host, "无法进行文件差异对比", ex));
             } finally {
                 loader.shutdown();
             }
@@ -220,7 +222,7 @@ public final class MtDiffViewer {
             final boolean ignoreWs = ignoreWhitespace;
             worker.execute(() -> {
                 MyersDiffEngine.Result res = MyersDiffEngine.compute(leftText, rightText, ignoreWs);
-                host.runOnUiThread(() -> {
+                UiLifecycle.runIfAlive(host, () -> {
                     if (!MtTheme.alive(host)) return;
                     lastResult = res;
                     if (res.hunkStartIndices.isEmpty()) {

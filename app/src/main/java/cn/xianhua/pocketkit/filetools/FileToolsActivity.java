@@ -264,11 +264,11 @@ public class FileToolsActivity extends BaseToolActivity implements Host {
     }
 
     @Override public void post(Runnable action) {
-        runOnUiThread(action);
+        cn.xianhua.pocketkit.UiLifecycle.runIfAlive(this, action);
     }
 
     @Override public boolean alive() {
-        return !isFinishing() && !isDestroyed();
+        return cn.xianhua.pocketkit.UiLifecycle.isAlive(this);
     }
 
     @Override public void pickDocuments(String mimeType, Host.UriListCallback onResult) {

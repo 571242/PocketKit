@@ -1,5 +1,7 @@
 package cn.xianhua.pocketkit.device;
 
+
+import cn.xianhua.pocketkit.UiLifecycle;
 import android.content.ContentResolver;
 import android.content.Intent;
 import android.database.Cursor;
@@ -90,12 +92,7 @@ public final class AnimeSearchTool {
                 }
             }
             final String result = text;
-            ui.activity().runOnUiThread(() -> {
-                if (isActivityUnavailable(ui.activity())) {
-                    return;
-                }
-                quotaLabel.setText(result.replace('\n', ' '));
-            });
+            UiLifecycle.runIfAlive(ui.activity(), () -> quotaLabel.setText(result.replace('\n', ' ')));
         }));
 
         ui.button("选择图片", () -> {
@@ -132,28 +129,14 @@ public final class AnimeSearchTool {
                     mimeType = detectImageMime(bytes, resolver.getType(picked[0]));
                 } catch (ImageTooLargeException ex) {
                     final String msg = formatSizeLimitMessage(ex.actualBytes, ex.maxBytes);
-                    ui.activity().runOnUiThread(() -> {
-                        if (isActivityUnavailable(ui.activity())) {
-                            return;
-                        }
-                        ui.fail(new IllegalStateException(msg));
-                    });
+                    UiLifecycle.runIfAlive(ui.activity(), () -> ui.fail(new IllegalStateException(msg)));
                     return;
                 } catch (Exception ex) {
-                    ui.activity().runOnUiThread(() -> {
-                        if (isActivityUnavailable(ui.activity())) {
-                            return;
-                        }
-                        ui.fail(new IllegalStateException("读取图片失败：" + ex.getMessage()));
-                    });
+                    UiLifecycle.runIfAlive(ui.activity(), () -> ui.fail(new IllegalStateException(
+                            "读取图片失败：" + ex.getMessage())));
                     return;
                 }
-                ui.activity().runOnUiThread(() -> {
-                    if (isActivityUnavailable(ui.activity())) {
-                        return;
-                    }
-                    confirmAndUpload(ui, bytes, pickedName[0], mimeType);
-                });
+                UiLifecycle.runIfAlive(ui.activity(), () -> confirmAndUpload(ui, bytes, pickedName[0], mimeType));
             });
         });
 
@@ -190,12 +173,7 @@ public final class AnimeSearchTool {
     private static void upload(Ui ui, byte[] bytes, String mimeType) {
         ui.background(() -> {
             Http.Response response = postImage(bytes, mimeType);
-            ui.activity().runOnUiThread(() -> {
-                if (isActivityUnavailable(ui.activity())) {
-                    return;
-                }
-                ui.show(render(response));
-            });
+            UiLifecycle.runIfAlive(ui.activity(), () -> ui.show(render(response)));
         });
     }
 

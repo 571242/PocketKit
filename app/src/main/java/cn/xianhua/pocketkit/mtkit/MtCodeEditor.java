@@ -1,5 +1,7 @@
 package cn.xianhua.pocketkit.mtkit;
 
+
+import cn.xianhua.pocketkit.UiLifecycle;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.Dialog;
@@ -108,12 +110,12 @@ public final class MtCodeEditor {
                 final CharsetCodec.DecodedText initDecoded = decoded;
                 final boolean isAxml = autoDecompiledAxml;
                 final boolean isTruncated = truncatedPreview;
-                host.runOnUiThread(() -> {
+                UiLifecycle.runIfAlive(host, () -> {
                     if (!MtTheme.alive(host)) return;
                     showEditorSession(host, theme, source, loadedBytes, initDecoded, isAxml, isTruncated, onSaved, saveAs);
                 });
             } catch (Throwable ex) {
-                host.runOnUiThread(() -> MtTheme.showError(host, "无法打开文本文件", ex));
+                UiLifecycle.runIfAlive(host, () -> MtTheme.showError(host, "无法打开文本文件", ex));
             } finally {
                 worker.shutdown();
             }
@@ -790,7 +792,7 @@ public final class MtCodeEditor {
                     out.flush();
                 }
                 originalBytesRef[0] = encoded;
-                host.runOnUiThread(() -> {
+                UiLifecycle.runIfAlive(host, () -> {
                     if (!MtTheme.alive(host)) return;
                     dirty[0] = false;
                     codeView.undoStack().clear();
@@ -806,7 +808,7 @@ public final class MtCodeEditor {
                     }
                 });
             } catch (Throwable ex) {
-                host.runOnUiThread(() -> MtTheme.showError(host, "保存文件失败", ex));
+                UiLifecycle.runIfAlive(host, () -> MtTheme.showError(host, "保存文件失败", ex));
             }
         });
     }

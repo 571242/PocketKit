@@ -1,5 +1,7 @@
 package cn.xianhua.pocketkit.manager;
 
+
+import cn.xianhua.pocketkit.UiLifecycle;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.os.SystemClock;
@@ -89,7 +91,7 @@ public final class TransferDialog implements ManagerStore.TransferObserver, Arch
     }
 
     public void dismiss() {
-        activity.runOnUiThread(() -> {
+        UiLifecycle.runIfAlive(activity, () -> {
             if (dialog != null && dialog.isShowing()) {
                 try {
                     dialog.dismiss();

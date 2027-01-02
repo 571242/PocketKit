@@ -180,7 +180,7 @@ public class LocalToolsActivity extends BaseToolActivity {
 
     /** 工具在多线程里更新界面用。 */
     public void uiRunOnUiThread(Runnable r) {
-        runOnUiThread(r);
+        UiLifecycle.runIfAlive(LocalToolsActivity.this, r);
     }
 
     /** 给界面加一条分隔空隙。 */

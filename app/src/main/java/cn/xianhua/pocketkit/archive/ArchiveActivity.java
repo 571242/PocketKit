@@ -1,5 +1,7 @@
 package cn.xianhua.pocketkit.archive;
 
+
+import cn.xianhua.pocketkit.UiLifecycle;
 import android.content.ContentResolver;
 import android.content.Intent;
 import android.database.Cursor;
@@ -305,7 +307,7 @@ public class ArchiveActivity extends BaseToolActivity {
             } finally {
                 SafGrantRegistry.releaseLease(leaseId, getApplicationContext());
             }
-            runOnUiThread(() -> {
+            UiLifecycle.runIfAlive(ArchiveActivity.this, () -> {
                 finishJob();
                 show(result.summary());
             });
@@ -420,7 +422,7 @@ public class ArchiveActivity extends BaseToolActivity {
                 SafGrantRegistry.releaseLease(leaseId, getApplicationContext());
             }
             String finalMessage = message;
-            runOnUiThread(() -> {
+            UiLifecycle.runIfAlive(ArchiveActivity.this, () -> {
                 finishJob();
                 show(finalMessage);
             });
@@ -488,7 +490,7 @@ public class ArchiveActivity extends BaseToolActivity {
 
         Progress(String prefix) {
             this.prefix = prefix;
-            runOnUiThread(() -> {
+            UiLifecycle.runIfAlive(ArchiveActivity.this, () -> {
                 progressBar.setVisibility(View.VISIBLE);
                 progressBar.setIndeterminate(true);
                 cancelButton.setEnabled(true);
@@ -507,7 +509,7 @@ public class ArchiveActivity extends BaseToolActivity {
             long percent = total > 0 ? Math.min(100, done * 100 / total) : -1;
             if (percent == lastPercent && percent >= 0 && System.currentTimeMillis() - lastUpdate < 300) return;
             lastPercent = percent;
-            runOnUiThread(() -> {
+            UiLifecycle.runIfAlive(ArchiveActivity.this, () -> {
                 progressLabel.setText(label + "\n" + ArchiveLimits.Size.text(done)
                         + (total > 0 ? " / " + ArchiveLimits.Size.text(total) + "（" + percent + "%）" : ""));
                 if (percent >= 0) {

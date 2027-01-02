@@ -122,7 +122,12 @@ public final class AutomationToolsActivity extends BaseToolActivity {
         addButton("新建脚本", () -> openEditor(newScript("新建脚本")));
         LinearLayout first = row();
         addButtonTo(first, "从模板开始", this::chooseTemplate);
-        addButtonTo(first, "导入脚本", () -> startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("application/json").addCategory(Intent.CATEGORY_OPENABLE), OPEN_SCRIPT));
+        addButtonTo(first, "导入脚本", () -> UiLifecycle.startActivityForResultSafe(
+                this,
+                new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("application/json").addCategory(Intent.CATEGORY_OPENABLE),
+                OPEN_SCRIPT,
+                null,
+                this::fail));
         body.addView(first);
         LinearLayout second = row();
         addButtonTo(second, "导出脚本", this::chooseExport);
@@ -490,10 +495,35 @@ public final class AutomationToolsActivity extends BaseToolActivity {
         try { if(editor!=null)editor.pull(); } catch(RuntimeException ex){ fail(ex); return; }
         Script target = current != null ? current : selectedScript;
         if (target == null) { Toast.makeText(this, "先选择要导出的脚本", Toast.LENGTH_SHORT).show(); return; }
-        try { selectedScript=target; selectedScriptId=target.id; exportScriptId=target.id; exportPayload=store.exportScript(target); if(exportPayload.length()>ScriptStore.MAX_TRANSFER_BYTES)throw new IllegalArgumentException("脚本导出超过16MiB上限"); startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/json").putExtra(Intent.EXTRA_TITLE, (target.name == null ? "script" : target.name) + ".json"), SAVE_SCRIPT); } catch (RuntimeException ex) { fail(ex); }
+        try {
+            selectedScript = target;
+            selectedScriptId = target.id;
+            exportScriptId = target.id;
+            exportPayload = store.exportScript(target);
+            if (exportPayload.length() > ScriptStore.MAX_TRANSFER_BYTES) {
+                throw new IllegalArgumentException("脚本导出超过16MiB上限");
+            }
+            UiLifecycle.startActivityForResultSafe(
+                    this,
+                    new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/json").putExtra(Intent.EXTRA_TITLE, (target.name == null ? "script" : target.name) + ".json"),
+                    SAVE_SCRIPT,
+                    () -> { exportScriptId = null; exportPayload = null; },
+                    this::fail);
+        } catch (RuntimeException ex) {
+            exportScriptId = null;
+            exportPayload = null;
+            fail(ex);
+        }
     }
 
-    private void chooseImageTemplate(Step step) { startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("image/*").addCategory(Intent.CATEGORY_OPENABLE).putExtra("step_id", step.id), 704); }
+    private void chooseImageTemplate(Step step) {
+        UiLifecycle.startActivityForResultSafe(
+                this,
+                new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("image/*").addCategory(Intent.CATEGORY_OPENABLE).putExtra("step_id", step.id),
+                704,
+                () -> pendingStepId = null,
+                this::fail);
+    }
 
     private void showPermissions() {
         new AlertDialog.Builder(this).setTitle("权限与后台运行").setMessage("基础点击与单指录制只需无障碍服务和悬浮窗，不需要录屏。通知权限是可选的停止入口；即使关闭通知，也可从悬浮栏操作。\n\n截图识别：Android 11 及以上使用无障碍截图；Android 8–10 需要你逐次授权屏幕捕获。安全窗口无法截图，不会绕过。\n\n后台中断：在应用详情检查电池限制、后台运行、悬浮窗或后台弹出权限。不同品牌的位置不同，不会替你更改系统设置。无障碍显示已开但无法操作时，先关闭再重新开启。\n\n侧载应用若无法开启无障碍，请到系统应用详情的菜单检查“允许受限设置”（仅在你信任此安装包时开启）。播放时按音量下键停止后续动作；已发给系统的当前手势不能撤回。")
@@ -503,7 +533,9 @@ public final class AutomationToolsActivity extends BaseToolActivity {
 
     private void requestProjection() {
         android.media.projection.MediaProjectionManager manager = (android.media.projection.MediaProjectionManager) getSystemService(MEDIA_PROJECTION_SERVICE);
-        if (manager != null) startActivityForResult(manager.createScreenCaptureIntent(), REQUEST_PROJECTION);
+        if (manager != null) {
+            UiLifecycle.startActivityForResultSafe(this, manager.createScreenCaptureIntent(), REQUEST_PROJECTION, null, this::fail);
+        }
     }
 
     private void showLogs() { StringBuilder out = new StringBuilder(AutomationRuntime.status()); for (String line : AutomationRuntime.logs()) out.append('\n').append(line); show(out.toString()); }
@@ -512,11 +544,11 @@ public final class AutomationToolsActivity extends BaseToolActivity {
         super.onActivityResult(request, result, data); if (result != RESULT_OK || data == null) return;
         if (request == REQUEST_PROJECTION) { try { ProjectionCaptureService.start(this, result, data); Toast.makeText(this, "屏幕捕获已授权，可开始采集。", Toast.LENGTH_SHORT).show(); } catch (RuntimeException ex) { fail(ex); } return; }
         final Uri uri=data.getData(); final String imageStepId=pendingStepId; final String savedExportPayload=exportPayload;
-        new Thread(() -> { try {
-            if (request == OPEN_SCRIPT) { try (InputStream in=getContentResolver().openInputStream(uri)) { byte[] bytes=readAll(in); if(bytes.length==0)throw new IllegalArgumentException("导入文件为空"); Script imported=store.importScript(new String(bytes,StandardCharsets.UTF_8)); store.save(imported); runOnUiThread(this::showWorkbench); } }
-            else if (request == SAVE_SCRIPT && savedExportPayload != null) { try(java.io.OutputStream out=getContentResolver().openOutputStream(uri)){if(out==null)throw new IllegalStateException("脚本导出文件无法打开");out.write(savedExportPayload.getBytes(StandardCharsets.UTF_8));} runOnUiThread(()->Toast.makeText(this,"脚本已导出",Toast.LENGTH_SHORT).show()); }
-            else if (request == 704 && imageStepId != null) { try(InputStream in=getContentResolver().openInputStream(uri)){byte[] bytes=readAll(in);String templateId=new cn.xianhua.pocketkit.automation.TemplateStore(this).saveBytes(bytes);runOnUiThread(()->{if(editor!=null){Step step=editor.find(imageStepId);if(step!=null){step.templateId=templateId;editor.refreshStep(step.id);}}});} }
-        } catch(Exception ex){runOnUiThread(()->fail(ex));} }).start();
+        workers.execute(() -> { try {
+            if (request == OPEN_SCRIPT) { try (InputStream in=getContentResolver().openInputStream(uri)) { byte[] bytes=readAll(in); if(bytes.length==0)throw new IllegalArgumentException("导入文件为空"); Script imported=store.importScript(new String(bytes,StandardCharsets.UTF_8)); store.save(imported); UiLifecycle.runIfAlive(this, this::showWorkbench); } }
+            else if (request == SAVE_SCRIPT && savedExportPayload != null) { try(java.io.OutputStream out=getContentResolver().openOutputStream(uri)){if(out==null)throw new IllegalStateException("脚本导出文件无法打开");out.write(savedExportPayload.getBytes(StandardCharsets.UTF_8));} UiLifecycle.runIfAlive(this, ()->Toast.makeText(this,"脚本已导出",Toast.LENGTH_SHORT).show()); }
+            else if (request == 704 && imageStepId != null) { try(InputStream in=getContentResolver().openInputStream(uri)){byte[] bytes=readAll(in);String templateId=new cn.xianhua.pocketkit.automation.TemplateStore(this).saveBytes(bytes);UiLifecycle.runIfAlive(this, ()->{if(editor!=null){Step step=editor.find(imageStepId);if(step!=null){step.templateId=templateId;editor.refreshStep(step.id);}}});} }
+        } catch(Exception ex){UiLifecycle.runIfAlive(this, ()->fail(ex));} });
     }
 
     private byte[] readAll(InputStream in) throws Exception { if (in == null) throw new IllegalArgumentException("无法读取文件"); java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream(); byte[] b = new byte[8192]; int n; long total = 0; while ((n = in.read(b)) > 0) { total += n; if (total > ScriptStore.MAX_TRANSFER_BYTES) throw new IllegalArgumentException("文件超过16MiB传输上限"); out.write(b, 0, n); } return out.toByteArray(); }

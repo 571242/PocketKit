@@ -522,7 +522,7 @@ public class VoiceToolsActivity extends BaseToolActivity {
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType("audio/*");
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        startActivityForResult(intent, REQUEST_OPEN_AUDIO);
+        UiLifecycle.startActivityForResultSafe(this, intent, REQUEST_OPEN_AUDIO, () -> appendNextImport = false, this::fail);
     }
 
     private void requestRecording(boolean append) {
@@ -616,7 +616,7 @@ public class VoiceToolsActivity extends BaseToolActivity {
                     lastUi = now;
                     double sec = store.durationSeconds();
                     WaveformPeaks livePeaks = store.waveformPeaks();
-                    runOnUiThread(() -> {
+                    UiLifecycle.runIfAlive(VoiceToolsActivity.this, () -> {
                         waveformView.setPeaks(livePeaks);
                         show(String.format(Locale.ROOT, "正在录音… %.1f 秒（%d Hz）", sec, sampleRate));
                     });
@@ -633,16 +633,16 @@ public class VoiceToolsActivity extends BaseToolActivity {
                         "录音已停止：%.1f 秒，%d Hz。可试听、裁剪或渲染效果。",
                         store.durationSeconds(), sampleRate));
             } else if (!cancelled.get()) {
-                runOnUiThread(() -> show("没有录到可用音频。"));
+                UiLifecycle.runIfAlive(VoiceToolsActivity.this, () -> show("没有录到可用音频。"));
             }
         } catch (Exception failure) {
-            if (!cancelled.get() && recordingRequested.get()) runOnUiThread(() -> fail(failure));
+            if (!cancelled.get() && recordingRequested.get()) UiLifecycle.runIfAlive(VoiceToolsActivity.this, () -> fail(failure));
         } finally {
             if (!kept && store != null) store.close();
             recordingRequested.set(false);
             releaseRecorder();
             finishOperation();
-            runOnUiThread(() -> { if (stopRecording != null) stopRecording.setEnabled(false); });
+            UiLifecycle.runIfAlive(VoiceToolsActivity.this, () -> { if (stopRecording != null) stopRecording.setEnabled(false); });
             teardownCoordinator.exitWorker();
         }
     }
@@ -671,7 +671,7 @@ public class VoiceToolsActivity extends BaseToolActivity {
                         (done, total) -> {
                             if (total > 0 && (done % 48000 < 4096)) {
                                 int pct = (int) Math.min(100, (done * 100L) / total);
-                                runOnUiThread(() -> show("正在流式解码 " + name + "：" + pct + "%"));
+                                UiLifecycle.runIfAlive(VoiceToolsActivity.this, () -> show("正在流式解码 " + name + "：" + pct + "%"));
                             }
                         }, cancellation());
                 cancellation().throwIfCancelled();
@@ -737,7 +737,7 @@ public class VoiceToolsActivity extends BaseToolActivity {
                         @Override public void onError(Exception failure) {
                             if (synthesizedInput != null) synthesizedInput.delete();
                             finishOperation();
-                            runOnUiThread(() -> {
+                            UiLifecycle.runIfAlive(VoiceToolsActivity.this, () -> {
                                 if (cancelled.get()) show("任务已取消。"); else fail(failure);
                             });
                         }
@@ -786,7 +786,7 @@ public class VoiceToolsActivity extends BaseToolActivity {
                 (done, total) -> {
                     if (total > 0 && (done % 48000 < 4096)) {
                         int pct = (int) Math.min(100, (done * 100L) / total);
-                        runOnUiThread(() -> show("正在流式渲染：" + pct + "%"));
+                        UiLifecycle.runIfAlive(VoiceToolsActivity.this, () -> show("正在流式渲染：" + pct + "%"));
                     }
                 }, cancellation());
         cancellation().throwIfCancelled();
@@ -799,7 +799,7 @@ public class VoiceToolsActivity extends BaseToolActivity {
 
         int outRate = processor.outputSampleRate(rendered.sampleRate());
         String chLabel = rendered.channels() == 2 ? "立体声" : "单声道";
-        runOnUiThread(() -> {
+        UiLifecycle.runIfAlive(VoiceToolsActivity.this, () -> {
             waveformView.setPeaks(rendered.waveformPeaks());
             waveformView.setPlayheadFraction(0f);
             updateTimecode(0, rendered.totalFrames(), outRate);
@@ -835,7 +835,7 @@ public class VoiceToolsActivity extends BaseToolActivity {
     private void stopPlayback() {
         streamingPlayer.stop();
         playheadFrame = 0;
-        runOnUiThread(() -> {
+        UiLifecycle.runIfAlive(VoiceToolsActivity.this, () -> {
             if (playPauseButton != null) playPauseButton.setText("播放");
             if (stopPlaybackButton != null) stopPlaybackButton.setEnabled(false);
             if (waveformView != null) waveformView.setPlayheadFraction(0f);
@@ -876,7 +876,7 @@ public class VoiceToolsActivity extends BaseToolActivity {
             @Override
             public void onPosition(long currentFrame, long totalFrames, int sampleRate, boolean playing, boolean paused) {
                 playheadFrame = currentFrame;
-                runOnUiThread(() -> {
+                UiLifecycle.runIfAlive(VoiceToolsActivity.this, () -> {
                     float frac = totalFrames > 0 ? currentFrame / (float) totalFrames : 0f;
                     waveformView.setPlayheadFraction(frac);
                     updateTimecode(currentFrame, totalFrames, sampleRate);
@@ -887,7 +887,7 @@ public class VoiceToolsActivity extends BaseToolActivity {
 
             @Override
             public void onCompleted() {
-                runOnUiThread(() -> {
+                UiLifecycle.runIfAlive(VoiceToolsActivity.this, () -> {
                     playPauseButton.setText("播放");
                     stopPlaybackButton.setEnabled(false);
                     show("试听完成。");
@@ -896,7 +896,7 @@ public class VoiceToolsActivity extends BaseToolActivity {
 
             @Override
             public void onError(Exception failure) {
-                runOnUiThread(() -> {
+                UiLifecycle.runIfAlive(VoiceToolsActivity.this, () -> {
                     playPauseButton.setText("播放");
                     stopPlaybackButton.setEnabled(false);
                     fail(failure);
@@ -985,7 +985,7 @@ public class VoiceToolsActivity extends BaseToolActivity {
     private void rebuildOriginalPeaksAsync(String message) {
         if (workbench.isEmpty()) {
             originalPeaks = null;
-            runOnUiThread(() -> {
+            UiLifecycle.runIfAlive(VoiceToolsActivity.this, () -> {
                 waveformView.setPeaks(null);
                 refreshTimelineUi();
                 show(message);
@@ -1000,7 +1000,7 @@ public class VoiceToolsActivity extends BaseToolActivity {
                 } catch (VoiceProcessor.CancelledException ignored) {
                     // Activity cancelled or destroyed while rebuilding waveform peaks.
                 } catch (Exception e) {
-                    if (!cancelled.get()) runOnUiThread(() -> fail(e));
+                    if (!cancelled.get()) UiLifecycle.runIfAlive(VoiceToolsActivity.this, () -> fail(e));
                 } finally {
                     teardownCoordinator.exitWorker();
                 }
@@ -1013,7 +1013,7 @@ public class VoiceToolsActivity extends BaseToolActivity {
         WaveformPeaks peaks = WaveformPeaks.buildFromSource(edl, cancellation());
         originalPeaks = peaks;
         playheadFrame = 0;
-        runOnUiThread(() -> {
+        UiLifecycle.runIfAlive(VoiceToolsActivity.this, () -> {
             waveformView.setPeaks(peaks);
             waveformView.setPlayheadFraction(0f);
             updateTimecode(0, edl.totalFrames(), edl.sampleRate());
@@ -1071,7 +1071,7 @@ public class VoiceToolsActivity extends BaseToolActivity {
         intent.setType(fmt.mimeType);
         intent.putExtra(Intent.EXTRA_TITLE, "PocketKit-audio" + fmt.extension);
         intent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
-        startActivityForResult(intent, REQUEST_CREATE_EXPORT);
+        UiLifecycle.startActivityForResultSafe(this, intent, REQUEST_CREATE_EXPORT, null, this::fail);
     }
 
     private void exportToUri(Uri destination) {
@@ -1084,7 +1084,7 @@ public class VoiceToolsActivity extends BaseToolActivity {
                 VoiceProcessor.ProgressListener prog = (done, total) -> {
                     if (total > 0 && (done % 48000 < 4096 || done == total)) {
                         int pct = (int) Math.min(100, (done * 100L) / total);
-                        runOnUiThread(() -> show("正在导出 " + fmt.name() + "：" + pct + "%"));
+                        UiLifecycle.runIfAlive(VoiceToolsActivity.this, () -> show("正在导出 " + fmt.name() + "：" + pct + "%"));
                     }
                 };
                 long bytes;
@@ -1098,7 +1098,7 @@ public class VoiceToolsActivity extends BaseToolActivity {
                 cancellation().throwIfCancelled();
                 complete = true;
                 double kb = bytes / 1024.0;
-                runOnUiThread(() -> show(String.format(Locale.ROOT,
+                UiLifecycle.runIfAlive(VoiceToolsActivity.this, () -> show(String.format(Locale.ROOT,
                         "%s 已另存（%.1f KB）；原文件未修改。", fmt.name(), kb)));
             } finally {
                 if (!complete) {
@@ -1183,8 +1183,8 @@ public class VoiceToolsActivity extends BaseToolActivity {
                     return;
                 }
                 try { work.run(); }
-                catch (VoiceProcessor.CancelledException cancelledEx) { runOnUiThread(() -> show("任务已取消。")); }
-                catch (Exception | LinkageError failure) { if (!cancelled.get()) runOnUiThread(() -> fail(failure)); }
+                catch (VoiceProcessor.CancelledException cancelledEx) { UiLifecycle.runIfAlive(VoiceToolsActivity.this, () -> show("任务已取消。")); }
+                catch (Exception | LinkageError failure) { if (!cancelled.get()) UiLifecycle.runIfAlive(VoiceToolsActivity.this, () -> fail(failure)); }
                 finally { teardownCoordinator.exitWorker(); }
             });
         } catch (RejectedExecutionException rejected) {
