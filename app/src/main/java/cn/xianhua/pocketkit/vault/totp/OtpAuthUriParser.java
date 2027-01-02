@@ -176,10 +176,14 @@ public final class OtpAuthUriParser {
         try {
             period = Integer.parseInt(rawPeriod.trim());
         } catch (NumberFormatException ex) {
-            throw new IllegalArgumentException("Invalid 'period' parameter: must be a positive integer");
+            throw new IllegalArgumentException(
+                    "Invalid 'period' parameter: must be an integer between "
+                            + TotpSpec.MIN_PERIOD_SECONDS + " and " + TotpSpec.MAX_PERIOD_SECONDS);
         }
-        if (period <= 0) {
-            throw new IllegalArgumentException("TOTP period must be positive");
+        if (period < TotpSpec.MIN_PERIOD_SECONDS || period > TotpSpec.MAX_PERIOD_SECONDS) {
+            throw new IllegalArgumentException(
+                    "TOTP period must be between "
+                            + TotpSpec.MIN_PERIOD_SECONDS + " and " + TotpSpec.MAX_PERIOD_SECONDS + " seconds");
         }
         return period;
     }
