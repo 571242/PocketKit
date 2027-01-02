@@ -139,6 +139,50 @@ public final class AvTimelineMath {
     }
 
     /**
+     * Resolves active timeline segments from trim bounds, total media duration, and split markers.
+     * Falls back to {@code [0, durationMs]} when {@code trimEndMs <= 0}.
+     */
+    public static List<Segment> resolveActiveSegments(long trimStartMs, long trimEndMs,
+                                                      long durationMs, List<Long> splitPoints) {
+        long safeStart = Math.max(0L, trimStartMs);
+        long safeEnd = trimEndMs > safeStart ? trimEndMs : Math.max(0L, durationMs);
+        if (durationMs > 0L && safeEnd > durationMs) {
+            safeEnd = durationMs;
+        }
+        if (safeEnd <= safeStart) {
+            return Collections.emptyList();
+        }
+        return buildSegments(safeStart, safeEnd, splitPoints);
+    }
+
+    /**
+     * Returns a copy of {@code segments} omitting {@code excludeIndex} for non-destructive section cutting.
+     * If {@code excludeIndex} is out of bounds or {@code segments} has fewer than 2 items, returns a copy unchanged.
+     */
+    public static List<Segment> excludeSegment(List<Segment> segments, int excludeIndex) {
+        if (segments == null || segments.isEmpty()) {
+            return Collections.emptyList();
+        }
+        if (segments.size() < 2 || excludeIndex < 0 || excludeIndex >= segments.size()) {
+            return new ArrayList<>(segments);
+        }
+        List<Segment> kept = new ArrayList<>(segments.size() - 1);
+        for (int i = 0; i < segments.size(); i++) {
+            if (i != excludeIndex) {
+                kept.add(segments.get(i));
+            }
+        }
+        return kept;
+    }
+
+    /** Converts a millisecond timeline timestamp into a clamped PCM frame index. */
+    public static long msToFrame(long timeMs, int sampleRate, long totalFrames) {
+        if (sampleRate <= 0 || totalFrames <= 0L || timeMs <= 0L) return 0L;
+        long frame = Math.round(timeMs * (sampleRate / 1000.0));
+        return clamp(frame, 0L, totalFrames);
+    }
+
+    /**
      * Hit-tests draggable handles on the timeline. Priority: trim handles, then split handles,
      * then playhead (since tapping anywhere else also seeks the playhead).
      */
