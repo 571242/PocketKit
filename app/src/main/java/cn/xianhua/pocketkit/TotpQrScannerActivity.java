@@ -275,7 +275,10 @@ public final class TotpQrScannerActivity extends Activity {
     @Override
     protected void onDestroy() {
         dialogTracker.dismissAll();
-        sessionManager.removeListener(sessionListener);
+        if (sessionManager != null) {
+            sessionManager.endExternalFlow(this);
+            sessionManager.removeListener(sessionListener);
+        }
         releaseCamera();
         decodeWorker.shutdownNow();
         zeroBuffers();
@@ -286,6 +289,16 @@ public final class TotpQrScannerActivity extends Activity {
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         if (requestCode == REQUEST_CAMERA_PERMISSION) {
+            if (sessionManager != null) {
+                sessionManager.endExternalFlow(this);
+                sessionManager.checkTimeoutOnForeground();
+                if (!sessionManager.isUnlocked()) {
+                    releaseCamera();
+                    setResult(RESULT_CANCELED);
+                    finish();
+                    return;
+                }
+            }
             if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
                 hideBlocked();
                 if (resumed && surfaceReady) {
@@ -338,8 +351,19 @@ public final class TotpQrScannerActivity extends Activity {
             AlertDialog dialog = new AlertDialog.Builder(this)
                     .setTitle("需要相机权限")
                     .setMessage("仅用于实时离线扫描两步验证二维码。相机画面全程留在本机内存中处理，绝不会保存照片或上传网络。")
-                    .setPositiveButton("继续授权", (d, w) ->
-                            requestPermissions(new String[]{Manifest.permission.CAMERA}, REQUEST_CAMERA_PERMISSION))
+                    .setPositiveButton("继续授权", (d, w) -> {
+                        if (sessionManager != null) {
+                            sessionManager.beginExternalFlow(this);
+                        }
+                        try {
+                            requestPermissions(new String[]{Manifest.permission.CAMERA}, REQUEST_CAMERA_PERMISSION);
+                        } catch (RuntimeException ex) {
+                            if (sessionManager != null) {
+                                sessionManager.endExternalFlow(this);
+                            }
+                            showBlocked("无法发起相机权限请求，请重试或改用图片导入、粘贴链接或手动输入密钥。", true);
+                        }
+                    })
                     .setNegativeButton("暂不授权", null)
                     .create();
             dialogTracker.show(dialog);

@@ -14,6 +14,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import cn.xianhua.pocketkit.BaseToolActivity;
+import cn.xianhua.pocketkit.SafGrantRegistry;
 
 /**
  * F01 重复文件查找 / F02 批量改名 的入口。
@@ -50,6 +51,7 @@ public class FileToolsActivity extends BaseToolActivity implements Host {
     private Host.UriListCallback pendingMulti;
     private Host.UriCallback pendingTree;
     private Uri lastPickedTree;
+    private long activeScanLeaseId = SafGrantRegistry.NO_LEASE;
     private Runnable canceller;
     private android.widget.Button cancelButton;
 
@@ -69,6 +71,7 @@ public class FileToolsActivity extends BaseToolActivity implements Host {
             String savedTree = state.getString(STATE_LAST_TREE);
             if (savedTree != null && !savedTree.isEmpty()) {
                 lastPickedTree = Uri.parse(savedTree);
+                SafGrantRegistry.setToolSlot(SafGrantRegistry.SLOT_FILE_TOOLS, lastPickedTree);
             }
         }
         String id = toolId == null ? "" : toolId;
@@ -261,11 +264,11 @@ public class FileToolsActivity extends BaseToolActivity implements Host {
     }
 
     @Override public void post(Runnable action) {
-        runOnUiThread(action);
+        cn.xianhua.pocketkit.UiLifecycle.runIfAlive(this, action);
     }
 
     @Override public boolean alive() {
-        return !isFinishing() && !isDestroyed();
+        return cn.xianhua.pocketkit.UiLifecycle.isAlive(this);
     }
 
     @Override public void pickDocuments(String mimeType, Host.UriListCallback onResult) {
@@ -305,8 +308,21 @@ public class FileToolsActivity extends BaseToolActivity implements Host {
         if (cancelButton != null && !isDestroyed()) {
             cancelButton.setVisibility(running ? android.view.View.VISIBLE : android.view.View.GONE);
         }
-        if (!running) {
+        if (running) {
+            if (activeScanLeaseId == SafGrantRegistry.NO_LEASE && lastPickedTree != null) {
+                activeScanLeaseId = SafGrantRegistry.acquireLease(lastPickedTree);
+            }
+        } else {
             canceller = null;
+            releaseActiveScanLease();
+        }
+    }
+
+    private void releaseActiveScanLease() {
+        long lease = activeScanLeaseId;
+        if (lease != SafGrantRegistry.NO_LEASE) {
+            activeScanLeaseId = SafGrantRegistry.NO_LEASE;
+            SafGrantRegistry.releaseLease(lease, getApplicationContext());
         }
     }
 
@@ -370,15 +386,11 @@ public class FileToolsActivity extends BaseToolActivity implements Host {
      */
     private void persist(Uri tree, int flags) {
         Uri previous = lastPickedTree;
-        if (previous != null && !previous.equals(tree)) {
-            try {
-                getContentResolver().releasePersistableUriPermission(previous,
-                        Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
-            } catch (SecurityException | IllegalArgumentException ignored) {
-                // Prior grant may already be transient or released.
-            }
-        }
         lastPickedTree = tree;
+        SafGrantRegistry.setToolSlot(SafGrantRegistry.SLOT_FILE_TOOLS, tree);
+        if (previous != null && !previous.equals(tree)) {
+            SafGrantRegistry.releaseOrDefer(this, previous);
+        }
         int read = Intent.FLAG_GRANT_READ_URI_PERMISSION;
         int write = Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
         int take = 0;
@@ -410,6 +422,10 @@ public class FileToolsActivity extends BaseToolActivity implements Host {
         Runnable current = canceller;
         if (current != null) {
             current.run();
+        }
+        releaseActiveScanLease();
+        if (isFinishing()) {
+            SafGrantRegistry.clearToolSlot(SafGrantRegistry.SLOT_FILE_TOOLS);
         }
         super.onDestroy();
     }

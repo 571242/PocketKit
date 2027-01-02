@@ -10,12 +10,17 @@ import android.content.res.Configuration;
 import android.graphics.Color;
 import android.os.Build;
 import android.os.Bundle;
+import android.text.Layout;
+import android.text.Spannable;
 import android.text.TextUtils;
-import android.text.method.LinkMovementMethod;
+import android.text.method.ArrowKeyMovementMethod;
+import android.text.style.URLSpan;
 import android.text.util.Linkify;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowInsets;
 import android.widget.*;
+import cn.xianhua.pocketkit.vault.SensitiveClipboardHelper;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicLong;
@@ -143,7 +148,7 @@ public abstract class BaseToolActivity extends Activity {
         output.setAutoLinkMask(Linkify.WEB_URLS);
         output.setLinksClickable(true);
         output.setLinkTextColor(accent);
-        output.setMovementMethod(LinkMovementMethod.getInstance());
+        output.setMovementMethod(SelectableUrlMovementMethod.getInstance());
         output.setPadding(dp(14), dp(14), dp(14), dp(14));
         output.setBackground(ToolUi.fill(surface, dp(14), outline, dp(1)));
         setContentView(root);
@@ -231,9 +236,9 @@ public abstract class BaseToolActivity extends Activity {
 
     protected void show(String text) {
         if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
-            runOnUiThread(() -> show(text)); return;
+            UiLifecycle.runIfAlive(this, () -> show(text)); return;
         }
-        if (isFinishing() || isDestroyed()) return;
+        if (!UiLifecycle.isAlive(this)) return;
         String safe = text == null ? "" : text;
         if (output.getParent() == null) {
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
@@ -241,8 +246,6 @@ public abstract class BaseToolActivity extends Activity {
             body.addView(output, lp);
         }
         output.setText(safe);
-        Linkify.addLinks(output, Linkify.WEB_URLS);
-        output.setMovementMethod(LinkMovementMethod.getInstance());
         boolean actionable = isActionableOutput(safe);
         if (copyOutputBtn != null) {
             copyOutputBtn.setVisibility(actionable ? View.VISIBLE : View.GONE);
@@ -265,15 +268,15 @@ public abstract class BaseToolActivity extends Activity {
 
     private void setProgressVisible(boolean visible) {
         if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
-            runOnUiThread(() -> setProgressVisible(visible));
+            UiLifecycle.runIfAlive(this, () -> setProgressVisible(visible));
             return;
         }
-        if (isFinishing() || isDestroyed() || progressBar == null) return;
+        if (!UiLifecycle.isAlive(this) || progressBar == null) return;
         progressBar.setVisibility(visible ? View.VISIBLE : View.GONE);
     }
 
     private void finishBackgroundJob(long token) {
-        if (isFinishing() || isDestroyed()) return;
+        if (!UiLifecycle.isAlive(this)) return;
         if (shouldHideProgress(activeJobToken.get(), token)) {
             setProgressVisible(false);
         }
@@ -288,9 +291,9 @@ public abstract class BaseToolActivity extends Activity {
                 try {
                     job.run();
                 } catch (Exception | LinkageError ex) {
-                    runOnUiThread(() -> fail(ex));
+                    UiLifecycle.runIfAlive(this, () -> fail(ex));
                 } finally {
-                    runOnUiThread(() -> finishBackgroundJob(token));
+                    UiLifecycle.runIfAlive(this, () -> finishBackgroundJob(token));
                 }
             });
         } catch (RuntimeException ex) {
@@ -299,5 +302,61 @@ public abstract class BaseToolActivity extends Activity {
         }
     }
 
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) {
+            SensitiveClipboardHelper.flushPendingClearIfDue(this);
+        }
+    }
+
     @Override protected void onDestroy() { workers.shutdownNow(); super.onDestroy(); }
+
+    /**
+     * Preserves ArrowKeyMovementMethod long-press text selection while opening tapped URLSpans
+     * when no selection is active and guarding against missing browser apps.
+     */
+    static final class SelectableUrlMovementMethod extends ArrowKeyMovementMethod {
+        private static SelectableUrlMovementMethod instance;
+
+        public static SelectableUrlMovementMethod getInstance() {
+            if (instance == null) {
+                instance = new SelectableUrlMovementMethod();
+            }
+            return instance;
+        }
+
+        static boolean isTouchWithinLineBounds(float x, int y, int layoutHeight, float lineLeft, float lineRight) {
+            return y >= 0 && y < layoutHeight && x >= lineLeft && x <= lineRight;
+        }
+
+        @Override
+        public boolean onTouchEvent(TextView widget, Spannable buffer, MotionEvent event) {
+            if (event.getAction() == MotionEvent.ACTION_UP && !widget.hasSelection()) {
+                Layout layout = widget.getLayout();
+                if (layout != null) {
+                    float x = event.getX() - widget.getTotalPaddingLeft() + widget.getScrollX();
+                    int y = (int) event.getY() - widget.getTotalPaddingTop() + widget.getScrollY();
+                    if (y >= 0 && y < layout.getHeight()) {
+                        int line = layout.getLineForVertical(y);
+                        float lineLeft = layout.getLineLeft(line);
+                        float lineRight = layout.getLineRight(line);
+                        if (isTouchWithinLineBounds(x, y, layout.getHeight(), lineLeft, lineRight)) {
+                            int offset = layout.getOffsetForHorizontal(line, x);
+                            URLSpan[] links = buffer.getSpans(offset, offset, URLSpan.class);
+                            if (links.length > 0) {
+                                try {
+                                    links[0].onClick(widget);
+                                } catch (ActivityNotFoundException noBrowser) {
+                                    Toast.makeText(widget.getContext(), "这台设备没有能打开该链接的应用", Toast.LENGTH_SHORT).show();
+                                }
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+            return super.onTouchEvent(widget, buffer, event);
+        }
+    }
 }

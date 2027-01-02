@@ -116,27 +116,39 @@ public final class SafQuotaHintTest {
 
         String storageClean = read(root, "app/src/main/java/cn/xianhua/pocketkit/device/StorageCleanTool.java");
         assertFalse(storageClean.contains("takePersistableUriPermission"));
-        assertTrue(storageClean.contains("releasePersistableUriPermission"));
+        assertFalse(storageClean.contains("releasePersistableUriPermission"));
+        assertTrue(storageClean.contains("SafGrantRegistry."));
 
         String lanShare = read(root, "app/src/main/java/cn/xianhua/pocketkit/LanShareActivity.java");
         int addStart = lanShare.indexOf("private void addSelectedUri(");
         int addEnd = lanShare.indexOf("private void handleIncoming(");
         assertTrue(addStart > 0 && addEnd > addStart);
         assertFalse(lanShare.substring(addStart, addEnd).contains("takePersistableUriPermission"));
-        assertTrue(lanShare.contains("releasePersistableUriPermission"));
+        assertFalse(lanShare.contains("releasePersistableUriPermission"));
+        assertTrue(lanShare.contains("SafGrantRegistry."));
+
+        String lanSession = read(root, "app/src/main/java/cn/xianhua/pocketkit/lanshare/LanSession.java");
+        assertTrue(lanSession.contains("SafGrantRegistry.acquireLease"));
+        assertTrue(lanSession.contains("SafGrantRegistry.releaseLease"));
 
         String manager = read(root, "app/src/main/java/cn/xianhua/pocketkit/ManagerActivity.java");
         assertFalse(manager.contains("request == TREE || request == FILE"));
         assertTrue(manager.contains("SafQuotaHint.securityExceptionMessage"));
 
         String archive = read(root, "app/src/main/java/cn/xianhua/pocketkit/archive/ArchiveActivity.java");
-        assertTrue(archive.contains("releasePersistableUriPermission"));
+        assertFalse(archive.contains("releasePersistableUriPermission"));
+        assertTrue(archive.contains("SafGrantRegistry."));
 
         String fileTools = read(root, "app/src/main/java/cn/xianhua/pocketkit/filetools/FileToolsActivity.java");
-        assertTrue(fileTools.contains("releasePersistableUriPermission"));
+        assertFalse(fileTools.contains("releasePersistableUriPermission"));
+        assertTrue(fileTools.contains("SafGrantRegistry."));
 
         String bookmarks = read(root, "app/src/main/java/cn/xianhua/pocketkit/manager/BookmarkHistoryManager.java");
-        assertTrue(bookmarks.contains("releasePersistableUriPermission"));
+        assertFalse(bookmarks.contains("releasePersistableUriPermission"));
+        assertTrue(bookmarks.contains("SafGrantRegistry."));
+
+        String registry = read(root, "app/src/main/java/cn/xianhua/pocketkit/SafGrantRegistry.java");
+        assertTrue(registry.contains("releasePersistableUriPermission"));
     }
 
     private static String read(Path root, String relative) throws Exception {

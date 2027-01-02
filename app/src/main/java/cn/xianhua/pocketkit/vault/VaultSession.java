@@ -123,6 +123,41 @@ public final class VaultSession implements AutoCloseable {
         return Arrays.copyOf(masterKeyCopy, masterKeyCopy.length);
     }
 
+    /**
+     * Returns a freshly copied master password buffer for password-gated sync or rollback
+     * operations. The caller is responsible for wiping the returned array immediately after use.
+     */
+    public synchronized char[] copyMasterPassword() throws VaultException {
+        ensureMasterPasswordAvailable();
+        return Arrays.copyOf(masterPasswordCopy, masterPasswordCopy.length);
+    }
+
+    /**
+     * Reloads the authoritative {@link VaultDocument} and derived 32-byte master key from
+     * {@link VaultStore} after an external coordinator operation (such as pull, conflict merge,
+     * or rollback) updates the encrypted vault file on disk, then broadcasts the updated document
+     * to all registered listeners.
+     */
+    public VaultDocument reloadFromStore() throws VaultException {
+        VaultDocument refreshedDoc;
+        List<DocumentListener> listenersToNotify;
+        synchronized (this) {
+            ensureMasterPasswordAvailable();
+            VaultStore.UnlockedVault unlocked = store.unlockWithKey(masterPasswordCopy);
+            try {
+                VaultKeyDerivation.wipe(masterKeyCopy);
+                this.masterKeyCopy = Arrays.copyOf(unlocked.masterKey, unlocked.masterKey.length);
+                this.currentDocument = unlocked.document;
+                refreshedDoc = unlocked.document;
+                listenersToNotify = new ArrayList<>(documentListeners);
+            } finally {
+                unlocked.wipeKey();
+            }
+        }
+        notifyDocumentListeners(listenersToNotify, refreshedDoc);
+        return refreshedDoc;
+    }
+
     public synchronized VaultDocument getDocument() throws VaultException {
         ensureUnlocked();
         return currentDocument;
@@ -238,10 +273,10 @@ public final class VaultSession implements AutoCloseable {
         List<DocumentListener> listenersToNotify;
         synchronized (this) {
             ensureMasterPasswordAvailable();
-            result = VaultSyncEngine.syncWithLocalDocument(store, currentDocument, transport, masterPasswordCopy);
+            result = VaultSyncEngine.syncWithLocalDocument(
+                    store, currentDocument, transport, masterPasswordCopy, masterKeyCopy);
             updatedDoc = result.getDocument();
             this.currentDocument = updatedDoc;
-            refreshMasterKeyFromDiskLocked();
             listenersToNotify = new ArrayList<>(documentListeners);
         }
         notifyDocumentListeners(listenersToNotify, updatedDoc);
@@ -250,16 +285,16 @@ public final class VaultSession implements AutoCloseable {
 
     /**
      * Validates, decrypts, and replaces the local vault with an encrypted {@code PKV1} backup
-     * using this session's master password, updating the authoritative in-memory document.
+     * using this session's master password, preserving the local salt and updating the
+     * authoritative in-memory document.
      */
     public VaultDocument importBackupBytes(byte[] backupBytes) throws VaultException {
         VaultDocument imported;
         List<DocumentListener> listenersToNotify;
         synchronized (this) {
             ensureMasterPasswordAvailable();
-            imported = store.importBackupBytes(backupBytes, masterPasswordCopy);
+            imported = importBackupBytesLocked(backupBytes);
             this.currentDocument = imported;
-            refreshMasterKeyFromDiskLocked();
             listenersToNotify = new ArrayList<>(documentListeners);
         }
         notifyDocumentListeners(listenersToNotify, imported);
@@ -272,9 +307,9 @@ public final class VaultSession implements AutoCloseable {
         List<DocumentListener> listenersToNotify;
         synchronized (this) {
             ensureMasterPasswordAvailable();
-            imported = store.importBackup(in, masterPasswordCopy);
+            byte[] backupBytes = VaultStore.readBoundedStream(in, Pkv1Envelope.MAX_ENVELOPE_BYTES);
+            imported = importBackupBytesLocked(backupBytes);
             this.currentDocument = imported;
-            refreshMasterKeyFromDiskLocked();
             listenersToNotify = new ArrayList<>(documentListeners);
         }
         notifyDocumentListeners(listenersToNotify, imported);
@@ -283,26 +318,16 @@ public final class VaultSession implements AutoCloseable {
 
     /**
      * Validates, decrypts, and deterministically merges an encrypted {@code PKV1} backup into
-     * this session's authoritative document, persisting atomically and notifying listeners.
+     * this session's authoritative document, persisting atomically while preserving the local
+     * salt and notifying listeners.
      */
     public VaultDocument importAndMergeBackupBytes(byte[] backupBytes) throws VaultException {
         VaultDocument merged;
         List<DocumentListener> listenersToNotify;
         synchronized (this) {
             ensureMasterPasswordAvailable();
-            Pkv1Envelope.inspectHeader(backupBytes);
-            byte[] plaintext = null;
-            try {
-                plaintext = Pkv1Envelope.decrypt(backupBytes, masterPasswordCopy);
-                VaultDocument imported = VaultDocument.fromJsonBytes(plaintext);
-                VaultDocument target = VaultMerger.merge(currentDocument, imported);
-                store.persistAndReturnEnvelope(target, masterPasswordCopy);
-                merged = target;
-            } finally {
-                VaultKeyDerivation.wipe(plaintext);
-            }
+            merged = importAndMergeBackupBytesLocked(backupBytes);
             this.currentDocument = merged;
-            refreshMasterKeyFromDiskLocked();
             listenersToNotify = new ArrayList<>(documentListeners);
         }
         notifyDocumentListeners(listenersToNotify, merged);
@@ -315,13 +340,40 @@ public final class VaultSession implements AutoCloseable {
         List<DocumentListener> listenersToNotify;
         synchronized (this) {
             ensureMasterPasswordAvailable();
-            merged = store.importAndMergeBackup(in, masterPasswordCopy);
+            byte[] backupBytes = VaultStore.readBoundedStream(in, Pkv1Envelope.MAX_ENVELOPE_BYTES);
+            merged = importAndMergeBackupBytesLocked(backupBytes);
             this.currentDocument = merged;
-            refreshMasterKeyFromDiskLocked();
             listenersToNotify = new ArrayList<>(documentListeners);
         }
         notifyDocumentListeners(listenersToNotify, merged);
         return merged;
+    }
+
+    private VaultDocument importBackupBytesLocked(byte[] backupBytes) throws VaultException {
+        Pkv1Envelope.inspectHeader(backupBytes);
+        byte[] plaintext = null;
+        try {
+            plaintext = Pkv1Envelope.decrypt(backupBytes, masterPasswordCopy);
+            VaultDocument imported = VaultDocument.fromJsonBytes(plaintext);
+            store.persistAndReturnEnvelopeWithMasterKey(imported, masterKeyCopy);
+            return imported;
+        } finally {
+            VaultKeyDerivation.wipe(plaintext);
+        }
+    }
+
+    private VaultDocument importAndMergeBackupBytesLocked(byte[] backupBytes) throws VaultException {
+        Pkv1Envelope.inspectHeader(backupBytes);
+        byte[] plaintext = null;
+        try {
+            plaintext = Pkv1Envelope.decrypt(backupBytes, masterPasswordCopy);
+            VaultDocument imported = VaultDocument.fromJsonBytes(plaintext);
+            VaultDocument target = VaultMerger.merge(currentDocument, imported);
+            store.persistAndReturnEnvelopeWithMasterKey(target, masterKeyCopy);
+            return target;
+        } finally {
+            VaultKeyDerivation.wipe(plaintext);
+        }
     }
 
     public synchronized byte[] exportBackupBytes() throws VaultException {
@@ -513,11 +565,6 @@ public final class VaultSession implements AutoCloseable {
     }
 
     private VaultDocument persistDocumentLocked(VaultDocument next) throws VaultException {
-        if (masterPasswordCopy != null) {
-            VaultDocument saved = store.save(next, masterPasswordCopy);
-            refreshMasterKeyFromDiskLocked();
-            return saved;
-        }
         return store.saveWithMasterKey(next, masterKeyCopy);
     }
 

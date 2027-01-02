@@ -622,4 +622,202 @@ public class VaultSessionManagerTest {
                 manager.onForegroundActivityStopped(activeActivity, false));
         assertFalse(manager.isUnlocked());
     }
+
+    @Test
+    public void externalFlowLeasePreventsImmediateLockAndAllowsOnActivityResultBeforeOnStart() throws Exception {
+        File dir = tempFolder.newFolder("external-flow-active");
+        VaultStore store = newFastStore(dir);
+        FakeScheduler scheduler = new FakeScheduler();
+        AtomicLong clockMs = new AtomicLong(5_000L);
+        VaultSessionManager manager = VaultSessionManager.createForTesting(store, scheduler, clockMs::get);
+        manager.setGracePeriodMs(VaultSessionManager.GRACE_IMMEDIATE_MS);
+
+        char[] pw = "ExternalFlow!2026".toCharArray();
+        manager.createAndUnlock(VaultDocument.createEmpty(), pw);
+        VaultKeyDerivation.wipe(pw);
+
+        Object totpActivity = new Object();
+        manager.onForegroundActivityStarted(totpActivity);
+
+        // Arm lease before launching ACTION_OPEN_DOCUMENT.
+        manager.beginExternalFlow(totpActivity, VaultSessionManager.EXTERNAL_FLOW_MAX_DURATION_MS);
+        assertFalse("External-flow lease must prevent immediate lock on stop",
+                manager.onForegroundActivityStopped(totpActivity, false));
+        assertTrue("Session must remain unlocked while picker is open within safety cap",
+                manager.isUnlocked());
+        assertTrue("Bounded safety timeout must be scheduled", scheduler.hasPendingTask());
+        assertEquals(VaultSessionManager.EXTERNAL_FLOW_MAX_DURATION_MS, scheduler.getLastDelayMs());
+
+        // Simulate Android delivering onActivityResult before onStart at t=15_000ms (< 60_000ms).
+        clockMs.set(15_000L);
+        manager.endExternalFlow(totpActivity);
+        assertFalse("Returning within bounded cap must not time out", manager.checkTimeoutOnForeground());
+        assertTrue(manager.isUnlocked());
+        assertFalse(scheduler.hasPendingTask());
+
+        // Subsequent onStart keeps session unlocked.
+        assertFalse(manager.onForegroundActivityStarted(totpActivity));
+        assertTrue(manager.isUnlocked());
+        manager.lock();
+    }
+
+    @Test
+    public void externalFlowLeaseExpiresAndZeroizesAtBoundedCapWhenAbandoned() throws Exception {
+        File dir = tempFolder.newFolder("external-flow-abandoned");
+        VaultStore store = newFastStore(dir);
+        FakeScheduler scheduler = new FakeScheduler();
+        AtomicLong clockMs = new AtomicLong(10_000L);
+        VaultSessionManager manager = VaultSessionManager.createForTesting(store, scheduler, clockMs::get);
+        manager.setGracePeriodMs(VaultSessionManager.GRACE_IMMEDIATE_MS);
+
+        char[] pw = "AbandonedFlow!2026".toCharArray();
+        VaultSession session = manager.createAndUnlock(VaultDocument.createEmpty(), pw);
+        VaultKeyDerivation.wipe(pw);
+        char[] heldBuf = session.internalPasswordBufferForTest();
+
+        AtomicReference<VaultSessionManager.LockReason> reasonRef = new AtomicReference<>();
+        manager.addListener(new VaultSessionManager.SessionListener() {
+            @Override
+            public void onDocumentUpdated(VaultDocument document) {
+                // no-op
+            }
+
+            @Override
+            public void onVaultLocked(VaultSessionManager.LockReason reason) {
+                reasonRef.set(reason);
+            }
+        });
+
+        Object activity = new Object();
+        manager.onForegroundActivityStarted(activity);
+
+        // Requesting a duration above the hard upper bound must be clamped to EXTERNAL_FLOW_MAX_DURATION_MS.
+        manager.beginExternalFlow(activity, 999_999L);
+        assertFalse(manager.onForegroundActivityStopped(activity, false));
+        assertTrue(manager.isUnlocked());
+        assertTrue(scheduler.hasPendingTask());
+        assertEquals(VaultSessionManager.EXTERNAL_FLOW_MAX_DURATION_MS, scheduler.getLastDelayMs());
+
+        // User abandons the picker and the bounded safety timer fires.
+        clockMs.set(10_000L + VaultSessionManager.EXTERNAL_FLOW_MAX_DURATION_MS);
+        scheduler.fire();
+
+        assertFalse("Abandoned external flow must lock at bounded cap", manager.isUnlocked());
+        assertTrue(session.isLocked());
+        assertEquals(VaultSessionManager.LockReason.BACKGROUND_TIMEOUT, reasonRef.get());
+        assertArrayEquals("Master password buffer must be zeroized on lease expiry",
+                new char[heldBuf.length], heldBuf);
+    }
+
+    @Test
+    public void externalFlowLeaseIsSingleUseAndClearedOnForegroundReturn() throws Exception {
+        File dir = tempFolder.newFolder("external-flow-single-use");
+        VaultStore store = newFastStore(dir);
+        FakeScheduler scheduler = new FakeScheduler();
+        AtomicLong clockMs = new AtomicLong(2_000L);
+        VaultSessionManager manager = VaultSessionManager.createForTesting(store, scheduler, clockMs::get);
+        manager.setGracePeriodMs(VaultSessionManager.GRACE_IMMEDIATE_MS);
+
+        char[] pw = "SingleUseLease!2026".toCharArray();
+        manager.createAndUnlock(VaultDocument.createEmpty(), pw);
+        VaultKeyDerivation.wipe(pw);
+
+        AtomicReference<VaultSessionManager.LockReason> reasonRef = new AtomicReference<>();
+        manager.addListener(new VaultSessionManager.SessionListener() {
+            @Override
+            public void onDocumentUpdated(VaultDocument document) {
+                // no-op
+            }
+
+            @Override
+            public void onVaultLocked(VaultSessionManager.LockReason reason) {
+                reasonRef.set(reason);
+            }
+        });
+
+        Object activity = new Object();
+        manager.onForegroundActivityStarted(activity);
+
+        // First background transition uses the lease.
+        manager.beginExternalFlow(activity);
+        assertFalse(manager.onForegroundActivityStopped(activity, false));
+        assertTrue(manager.isUnlocked());
+
+        // Return to foreground within safety cap consumes/clears the lease.
+        clockMs.set(5_000L);
+        assertFalse(manager.onForegroundActivityStarted(activity));
+        assertTrue(manager.isUnlocked());
+
+        // Next background transition (e.g. pressing Home) must lock immediately.
+        clockMs.set(6_000L);
+        assertTrue("Second background transition without re-arming lease must lock immediately",
+                manager.onForegroundActivityStopped(activity, false));
+        assertFalse(manager.isUnlocked());
+        assertEquals(VaultSessionManager.LockReason.BACKGROUND_IMMEDIATE, reasonRef.get());
+    }
+
+    @Test
+    public void externalFlowDeepSleepExpiryLocksInCheckTimeoutOnForeground() throws Exception {
+        File dir = tempFolder.newFolder("external-flow-deep-sleep");
+        VaultStore store = newFastStore(dir);
+        FakeScheduler scheduler = new FakeScheduler();
+        AtomicLong clockMs = new AtomicLong(1_000L);
+        VaultSessionManager manager = VaultSessionManager.createForTesting(store, scheduler, clockMs::get);
+        manager.setGracePeriodMs(VaultSessionManager.GRACE_IMMEDIATE_MS);
+
+        char[] pw = "DeepSleepLease!2026".toCharArray();
+        VaultSession session = manager.createAndUnlock(VaultDocument.createEmpty(), pw);
+        VaultKeyDerivation.wipe(pw);
+
+        AtomicReference<VaultSessionManager.LockReason> reasonRef = new AtomicReference<>();
+        manager.addListener(new VaultSessionManager.SessionListener() {
+            @Override
+            public void onDocumentUpdated(VaultDocument document) {
+                // no-op
+            }
+
+            @Override
+            public void onVaultLocked(VaultSessionManager.LockReason reason) {
+                reasonRef.set(reason);
+            }
+        });
+
+        Object activity = new Object();
+        manager.onForegroundActivityStarted(activity);
+        manager.beginExternalFlow(activity, 30_000L);
+        assertFalse(manager.onForegroundActivityStopped(activity, false));
+        assertTrue(manager.isUnlocked());
+
+        // Device enters deep sleep so scheduled Runnable never fires, but elapsedRealtime advances past 30s.
+        clockMs.set(31_000L);
+        manager.endExternalFlow(activity);
+        assertTrue("checkTimeoutOnForeground must lock when elapsed time exceeds bounded lease cap",
+                manager.checkTimeoutOnForeground());
+        assertFalse(manager.isUnlocked());
+        assertTrue(session.isLocked());
+        assertEquals(VaultSessionManager.LockReason.BACKGROUND_TIMEOUT, reasonRef.get());
+    }
+
+    @Test
+    public void externalFlowLeaseIsScopedToArmedActivityToken() throws Exception {
+        File dir = tempFolder.newFolder("external-flow-scoped");
+        VaultStore store = newFastStore(dir);
+        FakeScheduler scheduler = new FakeScheduler();
+        AtomicLong clockMs = new AtomicLong(1_000L);
+        VaultSessionManager manager = VaultSessionManager.createForTesting(store, scheduler, clockMs::get);
+        manager.setGracePeriodMs(VaultSessionManager.GRACE_IMMEDIATE_MS);
+
+        char[] pw = "ScopedLease!2026".toCharArray();
+        manager.createAndUnlock(VaultDocument.createEmpty(), pw);
+        VaultKeyDerivation.wipe(pw);
+
+        Object activityA = new Object();
+        Object activityB = new Object();
+        manager.onForegroundActivityStarted(activityB);
+        // Arm lease for activityA, but activityB is the one stopping.
+        manager.beginExternalFlow(activityA);
+        assertTrue("Stopping an unleased activity must still lock immediately",
+                manager.onForegroundActivityStopped(activityB, false));
+        assertFalse(manager.isUnlocked());
+    }
 }

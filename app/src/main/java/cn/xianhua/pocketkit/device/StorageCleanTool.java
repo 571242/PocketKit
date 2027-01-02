@@ -1,5 +1,7 @@
 package cn.xianhua.pocketkit.device;
 
+
+import cn.xianhua.pocketkit.UiLifecycle;
 import android.app.AlertDialog;
 import android.content.Intent;
 import android.graphics.Color;
@@ -24,6 +26,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import cn.xianhua.pocketkit.SafGrantRegistry;
 import cn.xianhua.pocketkit.ToolUi;
 import cn.xianhua.pocketkit.core.SizeFmt;
 
@@ -51,6 +54,7 @@ public final class StorageCleanTool {
         ScanSession session = new ScanSession();
         Preview preview = new Preview();
         final Uri[] selected = {null};
+        final Uri[] ownedSelection = {null};
         for (android.content.UriPermission permission : ui.activity().getContentResolver().getPersistedUriPermissions()) {
             if (permission.isReadPermission() && DocumentsContract.isTreeUri(permission.getUri())) {
                 selected[0] = permission.getUri();
@@ -227,7 +231,10 @@ public final class StorageCleanTool {
             updateSummary.run();
         };
         ui.onStopAction(cancel);
-        ui.addCleanup(cancel);
+        ui.addCleanup(() -> {
+            cancel.run();
+            SafGrantRegistry.clearToolSlot(SafGrantRegistry.SLOT_STORAGE_CLEAN);
+        });
 
         scanPhoneBtn.setOnClickListener(v -> ensureDirectPermission(ui, () -> {
             ScanSession.Token token = session.start();
@@ -236,7 +243,7 @@ public final class StorageCleanTool {
             status.setText("正在扫描手机存储…");
             ui.background(() -> {
                 StorageScanner.Result result = StorageScanner.scan(ui.activity(), entry -> matches(id, entry), token::isCancelled);
-                ui.activity().runOnUiThread(() -> {
+                UiLifecycle.runIfAlive(ui.activity(), () -> {
                     if (!session.isCurrent(token) || result.cancelled) return;
                     if (result.error != null) { ui.fail(new IllegalStateException(result.error)); return; }
                     preview.populateDirect(result, token, defaultCheck);
@@ -255,16 +262,13 @@ public final class StorageCleanTool {
             ui.requestActivityResult(pick, (code, data) -> {
                 if (code != android.app.Activity.RESULT_OK || data == null || data.getData() == null) return;
                 Uri next = data.getData();
-                Uri previous = selected[0];
-                if (previous != null && !previous.equals(next)) {
-                    try {
-                        ui.activity().getContentResolver().releasePersistableUriPermission(previous,
-                                Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
-                    } catch (SecurityException | IllegalArgumentException ignored) {
-                        // Prior grant may already be transient or released.
-                    }
-                }
+                Uri previousOwned = ownedSelection[0];
+                ownedSelection[0] = next;
                 selected[0] = next;
+                SafGrantRegistry.setToolSlot(SafGrantRegistry.SLOT_STORAGE_CLEAN, next);
+                if (previousOwned != null && !previousOwned.equals(next)) {
+                    SafGrantRegistry.releaseOrDefer(ui.activity(), previousOwned);
+                }
                 scanFolder(ui, id, selected[0], session, preview, status, defaultCheck, renderList);
             });
         });
@@ -328,9 +332,16 @@ public final class StorageCleanTool {
         preview.clear();
         renderList.run();
         status.setText("正在扫描所选文件夹…");
+        final long leaseId = SafGrantRegistry.acquireLease(tree);
+        final android.content.Context appContext = ui.activity().getApplicationContext();
         ui.background(() -> {
-            SafScanner.Result result = SafScanner.scan(ui.activity(), tree, entry -> matches(id, entry), token::isCancelled);
-            ui.activity().runOnUiThread(() -> {
+            SafScanner.Result result;
+            try {
+                result = SafScanner.scan(ui.activity(), tree, entry -> matches(id, entry), token::isCancelled);
+            } finally {
+                SafGrantRegistry.releaseLease(leaseId, appContext);
+            }
+            UiLifecycle.runIfAlive(ui.activity(), () -> {
                 if (!session.isCurrent(token)) return;
                 if (result.error != null) { ui.fail(new IllegalStateException(result.error)); return; }
                 preview.populateSaf(result, tree, token, defaultCheck);
@@ -449,7 +460,7 @@ public final class StorageCleanTool {
                         final int done = deleted;
                         final int failed = attempted - deleted;
                         final long freedTotal = freed;
-                        ui.activity().runOnUiThread(() -> {
+                        UiLifecycle.runIfAlive(ui.activity(), () -> {
                             if (!session.isCurrent(token)) return;
                             session.cancel();
                             status.setText("清理完成：已删除 " + done + " 项");
