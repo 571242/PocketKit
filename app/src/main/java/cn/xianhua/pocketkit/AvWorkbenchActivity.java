@@ -292,7 +292,7 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
             tab.setText(tabs[i][1]);
             ToolUi.text(tab, muted, 13);
             tab.setGravity(Gravity.CENTER);
-            tab.setMinHeight(dp(44));
+            tab.setMinHeight(dp(48));
             tab.setPadding(dp(4), dp(8), dp(4), dp(8));
             tab.setFocusable(true);
             tab.setOnClickListener(v -> selectDrawerTab(key));
@@ -1397,7 +1397,7 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
         b.setText(label);
         b.setAllCaps(false);
         ToolUi.text(b, primary ? surface : accent, 12);
-        b.setMinHeight(dp(42));
+        b.setMinHeight(dp(48));
         b.setPadding(dp(8), dp(6), dp(8), dp(6));
         b.setStateListAnimator(null);
         b.setBackground(ToolUi.ripple(this, primary ? accent : Color.TRANSPARENT, dp(12),

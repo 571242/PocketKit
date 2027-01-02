@@ -144,13 +144,13 @@ public final class PatchEditorActivity extends Activity {
         header.addView(choose, new LinearLayout.LayoutParams(dp(62), dp(48)));
         save = control("保存", true);
         save.setOnClickListener(v -> saveImage());
-        header.addView(save, new LinearLayout.LayoutParams(dp(62), dp(44)));
+        header.addView(save, new LinearLayout.LayoutParams(dp(62), dp(48)));
         root.addView(header, new LinearLayout.LayoutParams(-1, dp(52)));
 
         hint = new TextView(this);
         ToolUi.text(hint, muted, 13);
         hint.setPadding(dp(14), dp(4), dp(14), dp(5));
-        hint.setMinHeight(dp(36));
+        hint.setMinHeight(dp(48));
         root.addView(hint, new LinearLayout.LayoutParams(-1, -2));
 
         editor = new PatchEditorView(this);
@@ -183,7 +183,7 @@ public final class PatchEditorActivity extends Activity {
             editor.setOval(oval);
             shape.setText(oval ? "椭圆选区" : "矩形选区");
         });
-        settings.addView(shape, new LinearLayout.LayoutParams(dp(94), dp(44)));
+        settings.addView(shape, new LinearLayout.LayoutParams(dp(94), dp(48)));
         blend = new Spinner(this);
         String[] modes = {"正常覆盖", "留黑字 · 正片叠底", "留白字 · 滤色"};
         blendAdapter = new ArrayAdapter<String>(this, android.R.layout.simple_spinner_item, modes) {
@@ -204,7 +204,7 @@ public final class PatchEditorActivity extends Activity {
             }
             @Override public void onNothingSelected(AdapterView<?> parent) { }
         });
-        LinearLayout.LayoutParams blendParams = new LinearLayout.LayoutParams(0, dp(44), 1);
+        LinearLayout.LayoutParams blendParams = new LinearLayout.LayoutParams(0, dp(48), 1);
         blendParams.leftMargin = dp(5);
         settings.addView(blend, blendParams);
         panel.addView(settings);
@@ -227,7 +227,7 @@ public final class PatchEditorActivity extends Activity {
             @Override public void onStopTrackingTouch(SeekBar bar) { }
         });
         editor.setFeather(4);
-        featherRow.addView(feather, new LinearLayout.LayoutParams(0, dp(40), 1));
+        featherRow.addView(feather, new LinearLayout.LayoutParams(0, dp(48), 1));
         panel.addView(featherRow);
 
         LinearLayout nudge = row();
@@ -243,7 +243,7 @@ public final class PatchEditorActivity extends Activity {
             arrows[i] = control(names[i], false);
             arrows[i].setContentDescription(descriptions[i]);
             arrows[i].setOnClickListener(v -> editor.nudgePatch(dx[index], dy[index]));
-            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(dp(46), dp(44));
+            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(dp(48), dp(48));
             p.leftMargin = dp(3);
             nudge.addView(arrows[i], p);
         }
@@ -290,7 +290,7 @@ public final class PatchEditorActivity extends Activity {
     private Button addWeighted(LinearLayout row, String label, boolean primary, Runnable action) {
         Button button = control(label, primary);
         button.setOnClickListener(v -> action.run());
-        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, dp(44), 1);
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, dp(48), 1);
         p.setMargins(dp(2), 0, dp(2), 0);
         row.addView(button, p);
         return button;

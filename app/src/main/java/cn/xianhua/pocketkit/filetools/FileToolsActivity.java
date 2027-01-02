@@ -236,7 +236,7 @@ public class FileToolsActivity extends BaseToolActivity implements Host {
         box.setTextColor(ink);
         box.setTextSize(15);
         box.setChecked(checkedByDefault);
-        box.setMinHeight(dp(44));
+        box.setMinHeight(dp(48));
         box.setButtonTintList(android.content.res.ColorStateList.valueOf(accent));
         LinearLayout.LayoutParams layout = new LinearLayout.LayoutParams(-1, -2);
         layout.setMargins(0, dp(4), 0, 0);

@@ -256,7 +256,7 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
         btnMainToggle.setBackground(ToolUi.ripple(this, accent, dp(14), Color.TRANSPARENT, 0));
         btnMainToggle.setPadding(dp(16), dp(6), dp(16), dp(6));
         btnMainToggle.setOnClickListener(v -> toggleConnection());
-        LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(-2, dp(42));
+        LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(-2, dp(48));
         btnLp.setMargins(dp(8), 0, 0, 0);
         topRow.addView(btnMainToggle, btnLp);
         heroCard.addView(topRow);
@@ -339,7 +339,7 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
 
         btnBypass = text("应用绕过", accent, 12.5f, true);
         btnBypass.setGravity(Gravity.CENTER);
-        btnBypass.setMinHeight(dp(38));
+        btnBypass.setMinHeight(dp(48));
         btnBypass.setPadding(dp(12), dp(6), dp(12), dp(6));
         btnBypass.setBackground(ToolUi.ripple(this, tint(accent), dp(10), Color.TRANSPARENT, 0));
         btnBypass.setOnClickListener(v -> ProxyBypassDialog.show(this, workers, this::renderBypassButton));
@@ -1209,7 +1209,7 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
         btnSpeedStart.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
         btnSpeedStart.setBackground(ToolUi.ripple(this, accent, dp(14), Color.TRANSPARENT, 0));
         btnSpeedStart.setOnClickListener(v -> toggleSpeedTest());
-        cfgCard.addView(btnSpeedStart, new LinearLayout.LayoutParams(-1, dp(46)));
+        cfgCard.addView(btnSpeedStart, new LinearLayout.LayoutParams(-1, dp(48)));
 
         parent.addView(cfgCard);
 
@@ -1434,6 +1434,9 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
         filterHeader.setGravity(Gravity.CENTER_VERTICAL);
         filterHeader.addView(text("本地 DNS 过滤与防追踪", ink, 15.5f, true), new LinearLayout.LayoutParams(0, -2, 1));
         swDnsFilter = new Switch(this);
+        swDnsFilter.setContentDescription("本地 DNS 过滤与防追踪开关");
+        swDnsFilter.setMinWidth(dp(48));
+        swDnsFilter.setMinHeight(dp(48));
         ProxyRulesStore initStore = new ProxyRulesStore(this);
         swDnsFilter.setChecked(initStore.isDnsFilterEnabled());
         swDnsFilter.setOnCheckedChangeListener((btn, checked) -> {
@@ -1487,6 +1490,9 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
         alertHeader.setGravity(Gravity.CENTER_VERTICAL);
         alertHeader.addView(text("流量异常告警", ink, 15.5f, true), new LinearLayout.LayoutParams(0, -2, 1));
         swTrafficAlert = new Switch(this);
+        swTrafficAlert.setContentDescription("流量异常告警开关");
+        swTrafficAlert.setMinWidth(dp(48));
+        swTrafficAlert.setMinHeight(dp(48));
         swTrafficAlert.setChecked(TrafficAlertMonitor.isEnabled(this));
         swTrafficAlert.setOnCheckedChangeListener((btn, checked) -> {
             TrafficAlertMonitor.setEnabled(this, checked);

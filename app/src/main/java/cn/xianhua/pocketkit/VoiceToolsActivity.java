@@ -504,7 +504,7 @@ public class VoiceToolsActivity extends BaseToolActivity {
         Button b = new Button(this);
         b.setText(label);
         b.setAllCaps(false);
-        b.setMinHeight(dp(44));
+        b.setMinHeight(dp(48));
         b.setPadding(dp(8), dp(6), dp(8), dp(6));
         ToolUi.text(b, primary ? surface : accent, 13);
         b.setStateListAnimator(null);

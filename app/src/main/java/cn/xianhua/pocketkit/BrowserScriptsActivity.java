@@ -176,10 +176,10 @@ public final class BrowserScriptsActivity extends BaseToolActivity {
         row.setPadding(0, 0, 0, dp(8));
 
         Button guideBtn = outlineBtn("脚本规范（发给 AI）", this::showGuideDialog);
-        row.addView(guideBtn, new LinearLayout.LayoutParams(0, dp(38), 1));
+        row.addView(guideBtn, new LinearLayout.LayoutParams(0, dp(48), 1));
 
         Button importBtn = outlineBtn("导入脚本 / 任务", this::showImportDialog);
-        LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(0, dp(38), 1);
+        LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(0, dp(48), 1);
         lp2.leftMargin = dp(8);
         row.addView(importBtn, lp2);
 
@@ -216,7 +216,7 @@ public final class BrowserScriptsActivity extends BaseToolActivity {
             btn.setOnClickListener(v -> {
                 if (tab != idx) { tab = idx; render(); }
             });
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(42), 1);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(48), 1);
             if (i > 0) lp.leftMargin = dp(8);
             bar.addView(btn, lp);
         }
@@ -944,7 +944,7 @@ public final class BrowserScriptsActivity extends BaseToolActivity {
     }
 
     private LinearLayout.LayoutParams rowWeightLp(int leftMargin) {
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(38), 1);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(48), 1);
         lp.leftMargin = leftMargin;
         return lp;
     }

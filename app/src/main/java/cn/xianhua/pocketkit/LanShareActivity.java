@@ -151,6 +151,7 @@ public class LanShareActivity extends BaseToolActivity implements LanSession.Obs
         feedbackLabel.setVisibility(View.GONE);
 
         qrView = new ImageView(this);
+        qrView.setContentDescription("局域网共享二维码");
         qrView.setAdjustViewBounds(true);
         qrView.setScaleType(ImageView.ScaleType.FIT_CENTER);
         qrView.setVisibility(View.GONE);
@@ -388,7 +389,7 @@ public class LanShareActivity extends BaseToolActivity implements LanSession.Obs
                 renderSelected();
                 setFeedback("已从发送列表移除，电脑端立即不可见（手机原件未改动）。");
             });
-            row.addView(remove, new LinearLayout.LayoutParams(dp(72), dp(44)));
+            row.addView(remove, new LinearLayout.LayoutParams(dp(72), dp(48)));
             fileList.addView(row);
         }
     }

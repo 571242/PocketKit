@@ -384,7 +384,7 @@ public final class DevWorkbenchTool implements LocalTool {
         b.setText(label);
         b.setAllCaps(false);
         ToolUi.text(b, host.uiSurface(), 14.5f);
-        b.setMinHeight(host.uiDp(46));
+        b.setMinHeight(host.uiDp(48));
         b.setBackground(ToolUi.ripple(host, host.uiAccent(), host.uiDp(13), Color.TRANSPARENT, 0));
         b.setOnClickListener(v -> {
             try { action.run(); } catch (Exception ex) { host.uiFail(ex); }

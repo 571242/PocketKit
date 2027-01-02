@@ -240,7 +240,7 @@ public final class StampStudioActivity extends Activity {
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(base);
         root.setOnApplyWindowInsetsListener((v, insets) -> {
-            WindowInsetsHelper.EdgeInsets edge = WindowInsetsHelper.edgeInsets(insets, false);
+            WindowInsetsHelper.EdgeInsets edge = WindowInsetsHelper.edgeInsets(insets, true);
             v.setPadding(edge.left, edge.top, edge.right, edge.bottom);
             return insets;
         });
@@ -250,7 +250,7 @@ public final class StampStudioActivity extends Activity {
         header.setPadding(dp(8), dp(2), dp(8), dp(2));
         Button back = btn("返回", false);
         back.setOnClickListener(v -> finish());
-        header.addView(back, new LinearLayout.LayoutParams(dp(60), dp(44)));
+        header.addView(back, new LinearLayout.LayoutParams(dp(60), dp(48)));
         TextView title = new TextView(this);
         ToolUi.text(title, ink, 17);
         inkTexts.add(title);
@@ -259,8 +259,8 @@ public final class StampStudioActivity extends Activity {
         header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
         Button vault = btn("图章库", false);
         vault.setOnClickListener(v -> showLibraryDialog(false));
-        header.addView(vault, new LinearLayout.LayoutParams(dp(72), dp(42)));
-        root.addView(header, new LinearLayout.LayoutParams(-1, dp(50)));
+        header.addView(vault, new LinearLayout.LayoutParams(dp(72), dp(48)));
+        root.addView(header, new LinearLayout.LayoutParams(-1, dp(52)));
 
         LinearLayout tabs = row();
         tabs.setPadding(dp(8), dp(2), dp(8), dp(6));
@@ -269,7 +269,7 @@ public final class StampStudioActivity extends Activity {
             final int idx = i;
             Button b = btn(tabNames[i], false);
             b.setOnClickListener(v -> switchTab(idx));
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(38), 1);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(48), 1);
             if (i > 0) lp.leftMargin = dp(4);
             tabs.addView(b, lp);
             tabBtns[i] = b;
@@ -352,7 +352,7 @@ public final class StampStudioActivity extends Activity {
             final int tool = i;
             Button tb = btn(tNames[i], false);
             tb.setOnClickListener(v -> selectCutoutTool(tool));
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(36), 1);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(48), 1);
             if (i > 0) lp.leftMargin = dp(4);
             toolRow.addView(tb, lp);
             toolBtns[i] = tb;
@@ -378,7 +378,7 @@ public final class StampStudioActivity extends Activity {
             updateCutoutControlVisibility();
             recomputeCutout();
         }));
-        modeRow.addView(modeSpinner, new LinearLayout.LayoutParams(0, dp(40), 1.45f));
+        modeRow.addView(modeSpinner, new LinearLayout.LayoutParams(0, dp(48), 1.45f));
 
         String[] tints = {"保留原色", "转纯黑", "转签字蓝", "转印泥红"};
         tintSpinner = compactSpinner(tints);
@@ -386,11 +386,12 @@ public final class StampStudioActivity extends Activity {
             cutoutOpts.tint = pos;
             recomputeCutout();
         }));
-        LinearLayout.LayoutParams tintLp = new LinearLayout.LayoutParams(0, dp(40), 0.9f);
+        LinearLayout.LayoutParams tintLp = new LinearLayout.LayoutParams(0, dp(48), 0.9f);
         tintLp.leftMargin = dp(6);
         modeRow.addView(tintSpinner, tintLp);
 
         colorSwatch = new View(this);
+        colorSwatch.setContentDescription("吸管取样目标颜色");
         colorSwatch.setBackgroundColor(0xFF000000 | cutoutOpts.targetColor);
         colorSwatch.setOnClickListener(v -> {
             selectCutoutTool(StampCutoutView.TOOL_PICK);
@@ -399,6 +400,7 @@ public final class StampStudioActivity extends Activity {
         LinearLayout.LayoutParams swLp = new LinearLayout.LayoutParams(dp(34), dp(34));
         swLp.leftMargin = dp(6);
         modeRow.addView(colorSwatch, swLp);
+        ToolUi.expandTouchTarget(modeRow, colorSwatch, ToolUi.MIN_TOUCH_DP, ToolUi.MIN_TOUCH_DP);
         panel.addView(modeRow);
 
         // Sliders
@@ -653,7 +655,7 @@ public final class StampStudioActivity extends Activity {
                 signPad.setInkColor(c);
                 toast("已切换为" + inkNames[colorIndex(inks, c)]);
             });
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(40), 1);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(48), 1);
             if (i > 0) lp.leftMargin = dp(6);
             colorRow.addView(cb, lp);
         }
@@ -764,9 +766,9 @@ public final class StampStudioActivity extends Activity {
         pageInfo.setGravity(Gravity.CENTER);
         Button next = btn("下一页", false);
         next.setOnClickListener(v -> showPdfPage(currentPageIndex + 1));
-        pdfPager.addView(prev, new LinearLayout.LayoutParams(dp(74), dp(36)));
+        pdfPager.addView(prev, new LinearLayout.LayoutParams(dp(74), dp(48)));
         pdfPager.addView(pageInfo, new LinearLayout.LayoutParams(0, -2, 1));
-        pdfPager.addView(next, new LinearLayout.LayoutParams(dp(74), dp(36)));
+        pdfPager.addView(next, new LinearLayout.LayoutParams(dp(74), dp(48)));
         container.addView(pdfPager);
 
         composeHint = label("单指拖动图章，右下角圆点或双指同时缩放和旋转；开启「正片叠底」后文字线条能从红章下面透出来。", muted, 12);
@@ -830,7 +832,7 @@ public final class StampStudioActivity extends Activity {
         Button del = btn("删除", false);
         del.setTextColor(Color.parseColor("#B3261E"));
         del.setOnClickListener(v -> composeView.deleteSelected());
-        LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(dp(56), dp(36));
+        LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(dp(56), dp(48));
         bLp.leftMargin = dp(4);
         insActs.addView(dup, bLp);
         insActs.addView(front, bLp);
@@ -1037,6 +1039,7 @@ public final class StampStudioActivity extends Activity {
             cardLp.bottomMargin = dp(6);
 
             ImageView thumb = new ImageView(this);
+            thumb.setContentDescription("图章预览：" + item.name);
             thumb.setBackgroundColor(Color.parseColor("#E5E7EB"));
             thumb.setScaleType(ImageView.ScaleType.FIT_CENTER);
             Bitmap bmp = StampLibrary.loadBitmap(this, item);
@@ -1072,14 +1075,14 @@ public final class StampStudioActivity extends Activity {
                         switchTab(TAB_COMPOSE);
                     }
                 });
-                card.addView(use, new LinearLayout.LayoutParams(dp(64), dp(34)));
+                card.addView(use, new LinearLayout.LayoutParams(dp(64), dp(48)));
 
                 Button more = btn("更多", false);
                 more.setOnClickListener(v -> {
                     dialog.dismiss();
                     showStampItemActions(item);
                 });
-                LinearLayout.LayoutParams mLp = new LinearLayout.LayoutParams(dp(52), dp(34));
+                LinearLayout.LayoutParams mLp = new LinearLayout.LayoutParams(dp(52), dp(48));
                 mLp.leftMargin = dp(4);
                 card.addView(more, mLp);
             }
@@ -1139,7 +1142,7 @@ public final class StampStudioActivity extends Activity {
 
         String[] colors = {"墨黑", "签字蓝", "印泥红"};
         Spinner colorSpin = compactSpinner(colors);
-        LinearLayout.LayoutParams spLp = new LinearLayout.LayoutParams(-1, dp(42));
+        LinearLayout.LayoutParams spLp = new LinearLayout.LayoutParams(-1, dp(48));
         spLp.topMargin = dp(8);
         box.addView(colorSpin, spLp);
 
@@ -1196,7 +1199,7 @@ public final class StampStudioActivity extends Activity {
         if (watermarkSpec != null) {
             layoutSpin.setSelection(watermarkSpec.tiled ? 0 : (watermarkSpec.position + 1));
         }
-        LinearLayout.LayoutParams spLp = new LinearLayout.LayoutParams(-1, dp(42));
+        LinearLayout.LayoutParams spLp = new LinearLayout.LayoutParams(-1, dp(48));
         spLp.topMargin = dp(8);
         box.addView(layoutSpin, spLp);
 
@@ -1507,7 +1510,7 @@ public final class StampStudioActivity extends Activity {
 
         String[] aesOpts = {"加密强度：AES-256（推荐）", "加密强度：AES-128（高兼容）"};
         secAesSpinner = compactSpinner(aesOpts);
-        LinearLayout.LayoutParams aesLp = new LinearLayout.LayoutParams(-1, dp(40));
+        LinearLayout.LayoutParams aesLp = new LinearLayout.LayoutParams(-1, dp(48));
         aesLp.bottomMargin = dp(8);
         encCard.addView(secAesSpinner, aesLp);
 
@@ -2136,7 +2139,7 @@ public final class StampStudioActivity extends Activity {
     private Button weighted(LinearLayout parent, String text, boolean primary, Runnable action) {
         Button b = btn(text, primary);
         b.setOnClickListener(v -> action.run());
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(38), 1);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(48), 1);
         lp.setMargins(dp(2), 0, dp(2), 0);
         parent.addView(b, lp);
         return b;
@@ -2177,7 +2180,7 @@ public final class StampStudioActivity extends Activity {
             @Override public void onStartTrackingTouch(SeekBar seekBar) { }
             @Override public void onStopTrackingTouch(SeekBar seekBar) { }
         });
-        r.addView(bar, new LinearLayout.LayoutParams(0, dp(32), 1));
+        r.addView(bar, new LinearLayout.LayoutParams(0, dp(48), 1));
         return r;
     }
 

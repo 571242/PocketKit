@@ -410,7 +410,7 @@ public final class TotpActivity extends Activity {
         b.setText(label);
         b.setAllCaps(false);
         ToolUi.text(b, accent, 13);
-        ToolUi.touch(b, dp(42));
+        ToolUi.touch(b, dp(48));
         b.setPadding(dp(10), 0, dp(10), 0);
         b.setStateListAnimator(null);
         b.setBackground(ToolUi.ripple(this, Color.TRANSPARENT, dp(12), outline, dp(1)));
@@ -419,7 +419,7 @@ public final class TotpActivity extends Activity {
     }
 
     private LinearLayout.LayoutParams headerButtonParams() {
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-2, dp(38));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-2, dp(48));
         params.setMargins(dp(6), 0, 0, 0);
         return params;
     }

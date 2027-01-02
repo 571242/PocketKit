@@ -148,6 +148,9 @@ public final class StorageCleanTool {
                 rlp.topMargin = ui.dp(6);
 
                 CheckBox cb = new CheckBox(ui.activity());
+                cb.setContentDescription("选择清理项：" + item.relativePath + (item.directory ? "/" : ""));
+                cb.setMinWidth(ui.dp(48));
+                cb.setMinHeight(ui.dp(48));
                 cb.setChecked(preview.checkedIndices.contains(itemIndex));
                 cb.setOnCheckedChangeListener((buttonView, isChecked) -> {
                     if (isChecked) preview.checkedIndices.add(itemIndex);
@@ -297,7 +300,7 @@ public final class StorageCleanTool {
         int surfaceColor = Color.luminance(ui.ink()) > 0.5f ? Color.parseColor("#1B293E") : Color.WHITE;
         int outline = Color.argb(65, 128, 145, 175);
         ToolUi.text(b, primary ? surfaceColor : ui.accent(), 14);
-        b.setMinHeight(ui.dp(46));
+        b.setMinHeight(ui.dp(48));
         b.setBackground(ToolUi.ripple(ui.activity(), primary ? ui.accent() : surfaceColor, ui.dp(14),
                 primary ? Color.TRANSPARENT : outline, primary ? 0 : ui.dp(1)));
         return b;
@@ -310,10 +313,10 @@ public final class StorageCleanTool {
         int surfaceColor = Color.luminance(ui.ink()) > 0.5f ? Color.parseColor("#1B293E") : Color.WHITE;
         int outline = Color.argb(65, 128, 145, 175);
         ToolUi.text(b, ui.accent(), 13);
-        b.setMinHeight(ui.dp(40));
+        b.setMinHeight(ui.dp(48));
         b.setPadding(ui.dp(12), 0, ui.dp(12), 0);
         b.setBackground(ToolUi.ripple(ui.activity(), surfaceColor, ui.dp(12), outline, ui.dp(1)));
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, ui.dp(40));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, ui.dp(48));
         lp.rightMargin = ui.dp(8);
         b.setLayoutParams(lp);
         return b;

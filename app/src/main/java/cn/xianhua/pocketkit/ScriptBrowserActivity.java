@@ -412,10 +412,12 @@ public final class ScriptBrowserActivity extends Activity {
         bar.addView(row, new LinearLayout.LayoutParams(-1, dp(48)));
 
         backGlyph = glyph("←", 19);
+        backGlyph.setContentDescription("后退");
         backGlyph.setOnClickListener(v -> { Tab t = current(); if (!leaving && t != null && t.view.canGoBack()) t.view.goBack(); });
         row.addView(backGlyph, new LinearLayout.LayoutParams(dp(34), -1));
 
         forwardGlyph = glyph("→", 19);
+        forwardGlyph.setContentDescription("前进");
         forwardGlyph.setOnClickListener(v -> { Tab t = current(); if (!leaving && t != null && t.view.canGoForward()) t.view.goForward(); });
         row.addView(forwardGlyph, new LinearLayout.LayoutParams(dp(34), -1));
 
@@ -471,6 +473,7 @@ public final class ScriptBrowserActivity extends Activity {
         addressPill.addView(address, new LinearLayout.LayoutParams(0, -1, 1));
 
         actionGlyph = glyph("↻", 15);
+        actionGlyph.setContentDescription("刷新页面");
         actionGlyph.setOnClickListener(v -> onActionGlyphTap());
         addressPill.addView(actionGlyph, new LinearLayout.LayoutParams(dp(30), -1));
 
@@ -479,20 +482,31 @@ public final class ScriptBrowserActivity extends Activity {
         row.addView(addressPill, addressLayout);
 
         scriptGlyph = glyph("⚡", 15);
+        scriptGlyph.setContentDescription("用户脚本");
         scriptGlyph.setOnClickListener(v -> { if (!leaving) openScriptsQuickSheet(); });
         row.addView(scriptGlyph, new LinearLayout.LayoutParams(dp(30), -1));
 
         tabCount = glyph("1", 12);
+        tabCount.setContentDescription("标签页");
         tabCount.setTypeface(null, Typeface.BOLD);
         tabCount.setBackground(ToolUi.ripple(this, base, dp(12), Color.TRANSPARENT, 0));
         tabCount.setOnClickListener(v -> { if (!leaving) openTabs(); });
         row.addView(tabCount, new LinearLayout.LayoutParams(dp(24), dp(24)));
 
         menuGlyph = glyph("⋮", 19);
+        menuGlyph.setContentDescription("更多选项");
         menuGlyph.setOnClickListener(v -> { if (!leaving) showMenu(); });
         LinearLayout.LayoutParams menuLayout = new LinearLayout.LayoutParams(dp(32), -1);
         menuLayout.setMargins(dp(2), 0, 0, 0);
         row.addView(menuGlyph, menuLayout);
+
+        ToolUi.expandTouchTarget(row, backGlyph, ToolUi.MIN_TOUCH_DP, ToolUi.MIN_TOUCH_DP);
+        ToolUi.expandTouchTarget(row, forwardGlyph, ToolUi.MIN_TOUCH_DP, ToolUi.MIN_TOUCH_DP);
+        ToolUi.expandTouchTarget(row, addressPill, ToolUi.MIN_TOUCH_DP, ToolUi.MIN_TOUCH_DP);
+        ToolUi.expandTouchTarget(row, actionGlyph, ToolUi.MIN_TOUCH_DP, ToolUi.MIN_TOUCH_DP);
+        ToolUi.expandTouchTarget(row, scriptGlyph, ToolUi.MIN_TOUCH_DP, ToolUi.MIN_TOUCH_DP);
+        ToolUi.expandTouchTarget(row, tabCount, ToolUi.MIN_TOUCH_DP, ToolUi.MIN_TOUCH_DP);
+        ToolUi.expandTouchTarget(row, menuGlyph, ToolUi.MIN_TOUCH_DP, ToolUi.MIN_TOUCH_DP);
 
         chromeDivider = new View(this);
         chromeDivider.setBackgroundColor(outline);
@@ -509,6 +523,7 @@ public final class ScriptBrowserActivity extends Activity {
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setGravity(Gravity.CENTER_VERTICAL);
         bar.setBackgroundColor(surface);
+        bar.setMinimumHeight(dp(48));
         bar.setPadding(dp(10), dp(4), dp(8), dp(6));
 
         findInput = new EditText(this);
@@ -534,7 +549,7 @@ public final class ScriptBrowserActivity extends Activity {
                 }
             }
         });
-        bar.addView(findInput, new LinearLayout.LayoutParams(0, dp(34), 1));
+        bar.addView(findInput, new LinearLayout.LayoutParams(0, dp(48), 1));
 
         findCount = new TextView(this);
         findCount.setText("0/0");
@@ -543,16 +558,22 @@ public final class ScriptBrowserActivity extends Activity {
         bar.addView(findCount, new LinearLayout.LayoutParams(-2, -2));
 
         findPrevGlyph = glyph("↑", 16);
+        findPrevGlyph.setContentDescription("上一个匹配");
         findPrevGlyph.setOnClickListener(v -> { Tab t = current(); if (t != null && t.view != null) t.view.findNext(false); });
         bar.addView(findPrevGlyph, new LinearLayout.LayoutParams(dp(34), dp(34)));
 
         findNextGlyph = glyph("↓", 16);
+        findNextGlyph.setContentDescription("下一个匹配");
         findNextGlyph.setOnClickListener(v -> { Tab t = current(); if (t != null && t.view != null) t.view.findNext(true); });
         bar.addView(findNextGlyph, new LinearLayout.LayoutParams(dp(34), dp(34)));
 
         findCloseGlyph = glyph("✕", 15);
+        findCloseGlyph.setContentDescription("关闭查找");
         findCloseGlyph.setOnClickListener(v -> closeFindBar());
         bar.addView(findCloseGlyph, new LinearLayout.LayoutParams(dp(34), dp(34)));
+        ToolUi.expandTouchTarget(bar, findPrevGlyph, ToolUi.MIN_TOUCH_DP, ToolUi.MIN_TOUCH_DP);
+        ToolUi.expandTouchTarget(bar, findNextGlyph, ToolUi.MIN_TOUCH_DP, ToolUi.MIN_TOUCH_DP);
+        ToolUi.expandTouchTarget(bar, findCloseGlyph, ToolUi.MIN_TOUCH_DP, ToolUi.MIN_TOUCH_DP);
         return bar;
     }
 
@@ -585,6 +606,7 @@ public final class ScriptBrowserActivity extends Activity {
         if (actionGlyph == null) return;
         if (address != null && address.hasFocus()) {
             actionGlyph.setText("✕");
+            actionGlyph.setContentDescription("清除地址");
             actionGlyph.setVisibility(View.VISIBLE);
             return;
         }
@@ -593,9 +615,11 @@ public final class ScriptBrowserActivity extends Activity {
             actionGlyph.setVisibility(View.GONE);
         } else if (t.loading) {
             actionGlyph.setText("✕");
+            actionGlyph.setContentDescription("停止加载");
             actionGlyph.setVisibility(View.VISIBLE);
         } else {
             actionGlyph.setText("↻");
+            actionGlyph.setContentDescription("刷新页面");
             actionGlyph.setVisibility(View.VISIBLE);
         }
     }
@@ -1246,11 +1270,12 @@ public final class ScriptBrowserActivity extends Activity {
         if (row.close != null) {
             TextView close = new TextView(this);
             close.setText("✕");
+            close.setContentDescription("关闭标签页");
             ToolUi.text(close, muted, 14);
             close.setGravity(Gravity.CENTER);
             close.setBackground(ToolUi.ripple(this, Color.TRANSPARENT, dp(16), Color.TRANSPARENT, 0));
             close.setOnClickListener(v -> row.close.run());
-            line.addView(close, new LinearLayout.LayoutParams(dp(38), dp(38)));
+            line.addView(close, new LinearLayout.LayoutParams(dp(48), dp(48)));
         }
         line.setOnClickListener(v -> { hideSheet(); if (row.run != null) row.run.run(); });
         return line;
