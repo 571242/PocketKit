@@ -41,7 +41,6 @@ import cn.xianhua.pocketkit.vault.VaultSessionManager;
 import cn.xianhua.pocketkit.vault.VaultStore;
 import cn.xianhua.pocketkit.vault.totp.Base32Codec;
 import cn.xianhua.pocketkit.vault.totp.OtpAuthUriParser;
-import cn.xianhua.pocketkit.vault.totp.TotpAlgorithm;
 import cn.xianhua.pocketkit.vault.totp.TotpSpec;
 
 import java.util.ArrayList;
@@ -831,25 +830,11 @@ public final class TotpActivity extends Activity {
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == REQ_SCAN_TOTP_QR) {
-            if (resultCode == RESULT_OK && data != null) {
-                String issuer = data.getStringExtra(TotpQrScannerActivity.EXTRA_ISSUER);
-                String account = data.getStringExtra(TotpQrScannerActivity.EXTRA_ACCOUNT);
-                String secret = data.getStringExtra(TotpQrScannerActivity.EXTRA_SECRET);
-                String algoName = data.getStringExtra(TotpQrScannerActivity.EXTRA_ALGORITHM);
-                int digits = data.getIntExtra(TotpQrScannerActivity.EXTRA_DIGITS, TotpSpec.DEFAULT_DIGITS);
-                int period = data.getIntExtra(TotpQrScannerActivity.EXTRA_PERIOD, TotpSpec.DEFAULT_PERIOD_SECONDS);
-                try {
-                    TotpAlgorithm alg = algoName == null || algoName.isEmpty()
-                            ? TotpAlgorithm.SHA1
-                            : TotpAlgorithm.fromUriName(algoName);
-                    TotpConfig config = new TotpConfig(
-                            secret,
-                            TotpConfig.Algorithm.fromTotpAlgorithm(alg),
-                            digits,
-                            period);
-                    persistAddedTotp(issuer == null ? "" : issuer, account == null ? "" : account, config);
-                } catch (IllegalArgumentException | VaultException ex) {
-                    Toast.makeText(this, "二维码参数无效：" + ex.getMessage(), Toast.LENGTH_SHORT).show();
+            if (resultCode == RESULT_OK) {
+                if (sessionManager != null && sessionManager.isUnlocked()) {
+                    syncAccountsFromSharedSession();
+                    renderAccountCards();
+                    Toast.makeText(this, "已加密保存到保险库", Toast.LENGTH_SHORT).show();
                 }
             } else if (data != null) {
                 String fallback = data.getStringExtra(TotpQrScannerActivity.EXTRA_FALLBACK_ACTION);

@@ -118,6 +118,12 @@ public final class TotpQrDecoderTest {
         assertTrue("TotpQrScannerActivity must set FLAG_SECURE", scannerSrc.contains("FLAG_SECURE"));
         assertTrue("TotpActivity must set FLAG_SECURE", totpActSrc.contains("FLAG_SECURE"));
         assertTrue("TotpQrScannerActivity must use single-flight addCallbackBuffer", scannerSrc.contains("addCallbackBuffer"));
+        assertFalse("TotpQrScannerActivity must never declare or transmit EXTRA_SECRET",
+                scannerSrc.contains("EXTRA_SECRET") || scannerSrc.contains("totp_secret"));
+        assertFalse("TotpActivity must never read EXTRA_SECRET from scanner result Intent",
+                totpActSrc.contains("EXTRA_SECRET"));
+        assertTrue("TotpQrScannerActivity must persist directly via VaultSessionManager.mutate",
+                scannerSrc.contains("sessionManager.mutate("));
 
         String manifest = readUtf8(root.resolve("app/src/main/AndroidManifest.xml"));
         assertTrue("MlKitInitProvider removal must remain intact",
