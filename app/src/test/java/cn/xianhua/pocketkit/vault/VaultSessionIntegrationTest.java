@@ -4,10 +4,21 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
+import java.io.ByteArrayInputStream;
+import java.io.File;
+import java.security.GeneralSecurityException;
+import java.security.SecureRandom;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
+
+import javax.crypto.Cipher;
+import javax.crypto.KeyGenerator;
+import javax.crypto.SecretKey;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
@@ -43,13 +54,17 @@ public class VaultSessionIntegrationTest {
 
         char[] pw = "Master-Pass-2026!".toCharArray();
         VaultSession initial = mgr.createAndUnlock(VaultDocument.createEmpty(), pw);
-        byte[] saltInitial = store.inspectLocalHeader().getSalt();
+        Pkv1Header headerInitial = store.inspectLocalHeader();
+        byte[] saltInitial = headerInitial.getSalt();
+        byte[] nonceInitial = headerInitial.getNonce();
         assertTrue(mgr.hasMasterPassword());
 
-        // Edit via password-unlocked session rotates the 32-byte salt and refreshes derived key
+        // Edit via password-unlocked session preserves the 32-byte salt and rotates the 12-byte nonce
         mgr.upsertEntry(VaultEntry.newCredential("GitHub").username("alice").password("secret").build());
-        byte[] saltBefore = store.inspectLocalHeader().getSalt();
-        assertFalse(Arrays.equals(saltInitial, saltBefore));
+        Pkv1Header headerBefore = store.inspectLocalHeader();
+        byte[] saltBefore = headerBefore.getSalt();
+        assertArrayEquals(saltInitial, saltBefore);
+        assertFalse(Arrays.equals(nonceInitial, headerBefore.getNonce()));
         byte[] derivedKey = mgr.copyMasterKey();
 
         byte[] internalKeyBeforeLock = initial.internalMasterKeyBufferForTest();
@@ -165,5 +180,232 @@ public class VaultSessionIntegrationTest {
 
         mgr.lock();
         VaultKeyDerivation.wipe(pw);
+    }
+
+    private static final class InMemoryBiometricKeyProvider implements VaultBiometricKeyStore.KeyProvider {
+        private final Map<String, SecretKey> keys = new HashMap<>();
+
+        @Override
+        public SecretKey getOrCreateKey(String alias) throws GeneralSecurityException {
+            SecretKey existing = keys.get(alias);
+            if (existing != null) {
+                return existing;
+            }
+            KeyGenerator gen = KeyGenerator.getInstance("AES");
+            gen.init(256, new SecureRandom());
+            SecretKey created = gen.generateKey();
+            keys.put(alias, created);
+            return created;
+        }
+
+        @Override
+        public SecretKey loadExistingKey(String alias) {
+            return keys.get(alias);
+        }
+
+        @Override
+        public void deleteKey(String alias) {
+            keys.remove(alias);
+        }
+
+        @Override
+        public boolean isKeyInvalidatedException(Throwable error) {
+            return false;
+        }
+    }
+
+    private VaultStore newFastStoreIn(File dir) {
+        VaultFileBackend backend = VaultFileBackend.jvmAtomic(new File(dir, VaultStore.DEFAULT_FILE_NAME));
+        return new VaultStore(
+                backend,
+                true,
+                Pkv1Header.MIN_MEMORY_KIB,
+                Pkv1Header.MIN_ITERATIONS,
+                Pkv1Header.MIN_PARALLELISM);
+    }
+
+    private VaultDocument assertBiometricUnlockSucceeds(
+            VaultSessionManager mgr,
+            VaultStore store,
+            VaultBiometricKeyStore bioStore) throws Exception {
+        byte[] currentSalt = store.inspectLocalHeader().getSalt();
+        VaultBiometricKeyStore.PrepareResult prepared = bioStore.prepareUnwrapCipher(currentSalt);
+        assertEquals(VaultBiometricKeyStore.PrepareStatus.READY, prepared.status);
+        assertNotNull(prepared.cipher);
+        byte[] unwrappedKey = bioStore.finishUnwrap(prepared.cipher, prepared);
+        try {
+            mgr.unlockWithMasterKey(unwrappedKey);
+            return mgr.getDocument();
+        } finally {
+            VaultKeyDerivation.wipe(unwrappedKey);
+            VaultKeyDerivation.wipe(currentSalt);
+        }
+    }
+
+    @Test
+    public void biometricUnlockSurvivesPasswordEditsTotpMutationsSyncAndImportsButInvalidatesOnPasswordChange()
+            throws Exception {
+        File localDir = tmp.newFolder("bio-local");
+        File remoteDir = tmp.newFolder("bio-remote");
+        VaultStore store = newFastStoreIn(localDir);
+        VaultStore remoteStore = newFastStoreIn(remoteDir);
+        VaultSessionManager mgr = VaultSessionManager.createForTesting(
+                store, (task, delayMs) -> () -> {}, () -> 0L);
+        VaultBiometricKeyStore bioStore = new VaultBiometricKeyStore(
+                VaultFileBackend.jvmAtomic(new File(localDir, VaultBiometricKeyStore.DEFAULT_WRAP_FILE_NAME)),
+                new InMemoryBiometricKeyProvider(),
+                VaultBiometricKeyStore.KEY_ALIAS);
+
+        char[] pw = "Biometric-Preserve-2026!".toCharArray();
+        char[] newPw = "Biometric-Rotated-2026!".toCharArray();
+        try {
+            mgr.createAndUnlock(VaultDocument.createEmpty(), pw);
+            Pkv1Header initialHeader = store.inspectLocalHeader();
+            byte[] initialSalt = initialHeader.getSalt();
+            byte[] prevNonce = initialHeader.getNonce();
+
+            // Enroll biometrics in the initial password-unlocked session.
+            byte[] enrollKey = mgr.copyMasterKey();
+            try {
+                Cipher wrapCipher = bioStore.prepareWrapCipher();
+                bioStore.finishWrap(wrapCipher, enrollKey, initialSalt);
+            } finally {
+                VaultKeyDerivation.wipe(enrollKey);
+            }
+            assertTrue(bioStore.isBiometricEnrolledForVault());
+
+            // 1. Password-session credential edit preserves salt and rotates nonce.
+            mgr.upsertEntry(VaultEntry.newCredential("GitHub")
+                    .id("cred-1")
+                    .username("alice")
+                    .password("pw1")
+                    .build());
+            Pkv1Header afterEdit = store.inspectLocalHeader();
+            assertArrayEquals(initialSalt, afterEdit.getSalt());
+            assertFalse(Arrays.equals(prevNonce, afterEdit.getNonce()));
+            prevNonce = afterEdit.getNonce();
+            mgr.lock();
+
+            VaultDocument bioDoc1 = assertBiometricUnlockSucceeds(mgr, store, bioStore);
+            assertNotNull(bioDoc1.findEntryById("cred-1"));
+            mgr.lock();
+
+            // 2. Password-session TOTP mutations (as performed by TotpActivity) preserve salt.
+            mgr.unlock(pw);
+            VaultEntry totpEntry = VaultEntry.newTotp("Cloudflare", "ops@example.com",
+                            TotpConfig.ofDefault("JBSWY3DPEHPK3PXP"))
+                    .id("totp-1")
+                    .build();
+            mgr.mutate(doc -> doc.withUpsertedEntry(totpEntry));
+            Pkv1Header afterTotpAdd = store.inspectLocalHeader();
+            assertArrayEquals(initialSalt, afterTotpAdd.getSalt());
+            assertFalse(Arrays.equals(prevNonce, afterTotpAdd.getNonce()));
+            prevNonce = afterTotpAdd.getNonce();
+
+            mgr.mutate(doc -> doc.withDeletedEntry("totp-1", System.currentTimeMillis()));
+            Pkv1Header afterTotpDelete = store.inspectLocalHeader();
+            assertArrayEquals(initialSalt, afterTotpDelete.getSalt());
+            assertFalse(Arrays.equals(prevNonce, afterTotpDelete.getNonce()));
+            prevNonce = afterTotpDelete.getNonce();
+            mgr.lock();
+
+            VaultDocument bioDoc2 = assertBiometricUnlockSucceeds(mgr, store, bioStore);
+            assertEquals(1, bioDoc2.getActiveEntries().size());
+            mgr.lock();
+
+            // 3. Sync write pulling a remote entry preserves salt and keeps biometric unlock valid.
+            VaultEntry remoteEntry = VaultEntry.newCredential("RemoteSvc")
+                    .id("cred-remote")
+                    .username("remote-user")
+                    .password("remote-pw")
+                    .build();
+            remoteStore.create(VaultDocument.of(Collections.singletonList(remoteEntry)), pw);
+            AtomicReference<byte[]> remoteBlob = new AtomicReference<>(remoteStore.readEncryptedEnvelopeBytes());
+            VaultSyncTransport transport = new VaultSyncTransport() {
+                @Override
+                public RemoteSnapshot download() {
+                    byte[] bytes = remoteBlob.get();
+                    return bytes == null ? RemoteSnapshot.notFound() : RemoteSnapshot.of(bytes, "v1");
+                }
+
+                @Override
+                public RemoteSnapshot upload(byte[] pkv1Bytes, String expectedVersionToken) {
+                    remoteBlob.set(Arrays.copyOf(pkv1Bytes, pkv1Bytes.length));
+                    return RemoteSnapshot.of(pkv1Bytes, "v2");
+                }
+            };
+
+            mgr.unlock(pw);
+            VaultSyncEngine.SyncResult syncResult = mgr.sync(transport);
+            assertTrue(syncResult.isLocalUpdated());
+            Pkv1Header afterSync = store.inspectLocalHeader();
+            assertArrayEquals(initialSalt, afterSync.getSalt());
+            assertFalse(Arrays.equals(prevNonce, afterSync.getNonce()));
+            prevNonce = afterSync.getNonce();
+            mgr.lock();
+
+            VaultDocument bioDoc3 = assertBiometricUnlockSucceeds(mgr, store, bioStore);
+            assertNotNull(bioDoc3.findEntryById("cred-remote"));
+            mgr.lock();
+
+            // 4. In-session merge imports (bytes & stream) and replace imports (bytes & stream) preserve salt.
+            VaultEntry mergeEntry1 = VaultEntry.newSecureNote("MergeNote1").id("note-merge-1").notes("m1").build();
+            remoteStore.save(remoteStore.unlock(pw).withUpsertedEntry(mergeEntry1), pw);
+            byte[] mergeBackupBytes = remoteStore.exportBackupBytes(pw);
+
+            mgr.unlock(pw);
+            mgr.importAndMergeBackupBytes(mergeBackupBytes);
+            Pkv1Header afterMergeBytes = store.inspectLocalHeader();
+            assertArrayEquals(initialSalt, afterMergeBytes.getSalt());
+            assertFalse(Arrays.equals(prevNonce, afterMergeBytes.getNonce()));
+            prevNonce = afterMergeBytes.getNonce();
+
+            VaultEntry mergeEntry2 = VaultEntry.newSecureNote("MergeNote2").id("note-merge-2").notes("m2").build();
+            remoteStore.save(remoteStore.unlock(pw).withUpsertedEntry(mergeEntry2), pw);
+            byte[] mergeBackupStreamBytes = remoteStore.exportBackupBytes(pw);
+            mgr.importAndMergeBackup(new ByteArrayInputStream(mergeBackupStreamBytes));
+            Pkv1Header afterMergeStream = store.inspectLocalHeader();
+            assertArrayEquals(initialSalt, afterMergeStream.getSalt());
+            assertFalse(Arrays.equals(prevNonce, afterMergeStream.getNonce()));
+            prevNonce = afterMergeStream.getNonce();
+            mgr.lock();
+
+            VaultDocument bioDoc4 = assertBiometricUnlockSucceeds(mgr, store, bioStore);
+            assertNotNull(bioDoc4.findEntryById("note-merge-1"));
+            assertNotNull(bioDoc4.findEntryById("note-merge-2"));
+            mgr.lock();
+
+            mgr.unlock(pw);
+            mgr.importBackupBytes(mergeBackupBytes);
+            Pkv1Header afterReplaceBytes = store.inspectLocalHeader();
+            assertArrayEquals(initialSalt, afterReplaceBytes.getSalt());
+            assertFalse(Arrays.equals(prevNonce, afterReplaceBytes.getNonce()));
+            prevNonce = afterReplaceBytes.getNonce();
+
+            mgr.importBackup(new ByteArrayInputStream(mergeBackupStreamBytes));
+            Pkv1Header afterReplaceStream = store.inspectLocalHeader();
+            assertArrayEquals(initialSalt, afterReplaceStream.getSalt());
+            assertFalse(Arrays.equals(prevNonce, afterReplaceStream.getNonce()));
+            mgr.lock();
+
+            VaultDocument bioDoc5 = assertBiometricUnlockSucceeds(mgr, store, bioStore);
+            assertNotNull(bioDoc5.findEntryById("note-merge-2"));
+            mgr.lock();
+
+            // 5. Master-password rotation MUST rotate the salt and invalidate biometric unlock.
+            mgr.unlock(pw);
+            mgr.changeMasterPassword(newPw);
+            byte[] rotatedSalt = store.inspectLocalHeader().getSalt();
+            assertFalse(Arrays.equals(initialSalt, rotatedSalt));
+            mgr.lock();
+
+            VaultBiometricKeyStore.PrepareResult afterPasswordChange = bioStore.prepareUnwrapCipher(rotatedSalt);
+            assertEquals(VaultBiometricKeyStore.PrepareStatus.SALT_MISMATCH, afterPasswordChange.status);
+            assertFalse(bioStore.isBiometricEnrolledForVault());
+        } finally {
+            mgr.lock();
+            VaultKeyDerivation.wipe(pw);
+            VaultKeyDerivation.wipe(newPw);
+        }
     }
 }
