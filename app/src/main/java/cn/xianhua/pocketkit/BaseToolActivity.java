@@ -26,6 +26,7 @@ public abstract class BaseToolActivity extends Activity {
     protected LinearLayout body;
     protected LinearLayout root;
     protected final ExecutorService workers = Executors.newSingleThreadExecutor();
+    protected ToolUi.Palette palette;
     protected boolean dark;
     protected int ink, muted, surface, accent, outline;
     private TextView output;
@@ -40,13 +41,14 @@ public abstract class BaseToolActivity extends Activity {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
-        dark = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
-        ink = Color.parseColor(dark ? "#E7EEFC" : "#172D4D");
-        muted = Color.parseColor(dark ? "#A8B8D1" : "#61718A");
-        surface = Color.parseColor(dark ? "#1B293E" : "#FFFFFF");
-        accent = Color.parseColor(dark ? "#9BBCFF" : "#2264DC");
-        int base = Color.parseColor(dark ? "#101B2B" : "#F3F6FB");
-        outline = Color.parseColor(dark ? "#40516C" : "#D7E0ED");
+        palette = ToolUi.Palette.from(getResources().getConfiguration());
+        dark = palette.dark;
+        ink = palette.ink;
+        muted = palette.muted;
+        surface = palette.surface;
+        accent = palette.accent;
+        int base = palette.base;
+        outline = palette.outline;
         toolId = getIntent().getStringExtra("tool_id");
         if (toolId == null) toolId = "";
         root = new LinearLayout(this);
@@ -220,7 +222,8 @@ public abstract class BaseToolActivity extends Activity {
     private boolean isDestructive(String label) { return label.contains("删除") || label.contains("清空") || label.contains("移除") || label.contains("清除"); }
 
     protected Button button(String label, Runnable action) {
-        Button b = new Button(this); b.setText(label); ToolUi.text(b, isDestructive(label) ? Color.WHITE : surface, 15); b.setAllCaps(false); b.setMinHeight(dp(50)); b.setPadding(dp(16), dp(10), dp(16), dp(10)); b.setTypeface(android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)); b.setStateListAnimator(null); b.setBackground(ToolUi.ripple(this, isDestructive(label) ? Color.parseColor("#B3261E") : accent, dp(15), Color.TRANSPARENT, 0));
+        int bg = isDestructive(label) ? Color.parseColor("#B3261E") : accent;
+        Button b = new Button(this); b.setText(label); ToolUi.text(b, ToolUi.onAccentColor(bg), 15); b.setAllCaps(false); b.setMinHeight(dp(50)); b.setPadding(dp(16), dp(10), dp(16), dp(10)); b.setTypeface(android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)); b.setStateListAnimator(null); b.setBackground(ToolUi.ripple(this, bg, dp(15), Color.TRANSPARENT, 0));
         b.setOnClickListener(v -> { try { action.run(); } catch (Exception | LinkageError ex) { fail(ex); } });
         LinearLayout.LayoutParams layout = new LinearLayout.LayoutParams(-1, -2); layout.setMargins(0, dp(8), 0, 0);
         body.addView(b, layout); return b;

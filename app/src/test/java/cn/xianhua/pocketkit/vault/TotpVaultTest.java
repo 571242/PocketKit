@@ -427,4 +427,56 @@ public class TotpVaultTest {
         assertEquals(deleteTime, deletedStandalone.getUpdatedAtEpochMs());
         assertTrue(afterDelete.listAuthenticatorItems().isEmpty());
     }
+
+    @Test
+    public void authenticatorItemCategoryPropagationAndCredentialTotpUpdate() throws Exception {
+        TotpConfig totpA = TotpConfig.ofDefault(RFC6238_SHA1_SECRET);
+        TotpConfig totpB = new TotpConfig(RFC6238_SHA256_SECRET, TotpConfig.Algorithm.SHA256, 8, 30);
+
+        // 5-arg constructor defaults category to empty string; 6-arg constructor preserves category.
+        VaultAuthenticatorItem fiveArg = new VaultAuthenticatorItem(
+                "id-1", VaultEntry.Type.TOTP, "GitHub", "alice", totpA);
+        VaultAuthenticatorItem sixArg = new VaultAuthenticatorItem(
+                "id-1", VaultEntry.Type.TOTP, "GitHub", "alice", totpA, "开发");
+        assertEquals("", fiveArg.getCategory());
+        assertEquals("开发", sixArg.getCategory());
+
+        // Updating a credential-attached TOTP preserves username, password, and custom fields.
+        VaultEntry credWith2fa = VaultEntry.newCredential("Cloudflare")
+                .id("cred-2fa-edit")
+                .username("ops@example.com")
+                .password("KeepMyPass!42")
+                .category("基础设施")
+                .customField("region", "global")
+                .totp(totpA)
+                .createdAtEpochMs(1_600_000_000_000L)
+                .revision(2L)
+                .build();
+        VaultDocument doc = VaultDocument.of(Arrays.asList(credWith2fa));
+        assertEquals("基础设施", doc.listAuthenticatorItems().get(0).getCategory());
+
+        VaultDocument updated = doc.withUpdatedTotpEntry(
+                "cred-2fa-edit",
+                "Cloudflare Zero Trust",
+                "ops-new@example.com",
+                "云安全",
+                "updated 2fa",
+                totpB,
+                1_700_000_000_000L);
+        VaultEntry editedCred = updated.findEntryById("cred-2fa-edit");
+        assertEquals("ops@example.com", editedCred.getUsername());
+        assertEquals("KeepMyPass!42", editedCred.getPassword());
+        assertEquals("global", editedCred.getCustomFields().get("region"));
+        assertEquals(1_600_000_000_000L, editedCred.getCreatedAtEpochMs());
+        assertEquals(3L, editedCred.getRevision());
+        assertEquals("云安全", editedCred.getCategory());
+        assertEquals("Cloudflare Zero Trust", editedCred.getIssuer());
+        assertEquals("ops-new@example.com", editedCred.getAccount());
+        assertEquals(totpB, editedCred.getTotp());
+        assertEquals("云安全", updated.listAuthenticatorItems().get(0).getCategory());
+
+        // Unknown ID returns same document instance unchanged.
+        assertSame(updated, updated.withUpdatedTotpEntry(
+                "missing-id", "X", "Y", "Z", "", totpA, 1_700_000_001_000L));
+    }
 }

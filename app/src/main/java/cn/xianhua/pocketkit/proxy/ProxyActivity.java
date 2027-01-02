@@ -251,7 +251,7 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
 
         btnMainToggle = new Button(this);
         btnMainToggle.setText("启动");
-        ToolUi.text(btnMainToggle, Color.WHITE, 13.5f);
+        ToolUi.text(btnMainToggle, ToolUi.onAccentColor(accent), 13.5f);
         btnMainToggle.setAllCaps(false);
         btnMainToggle.setBackground(ToolUi.ripple(this, accent, dp(14), Color.TRANSPARENT, 0));
         btnMainToggle.setPadding(dp(16), dp(6), dp(16), dp(6));
@@ -313,7 +313,7 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
         currentTab = idx;
         for (int i = 0; i < 3; i++) {
             boolean active = (i == idx);
-            tabButtons[i].setTextColor(active ? Color.WHITE : muted);
+            tabButtons[i].setTextColor(active ? ToolUi.onAccentColor(accent) : muted);
             tabButtons[i].setBackground(active ? ToolUi.fill(accent, dp(12), Color.TRANSPARENT, 0) : null);
         }
         tabNodesPanel.setVisibility(idx == 0 ? View.VISIBLE : View.GONE);
@@ -397,7 +397,7 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
         actionBar.setOrientation(LinearLayout.HORIZONTAL);
         actionBar.setGravity(Gravity.CENTER_VERTICAL);
 
-        btnBatchTest = text("并发测速", Color.WHITE, 12.5f, true);
+        btnBatchTest = text("并发测速", ToolUi.onAccentColor(accent), 12.5f, true);
         btnBatchTest.setGravity(Gravity.CENTER);
         btnBatchTest.setPadding(dp(12), dp(9), dp(12), dp(9));
         btnBatchTest.setBackground(ToolUi.ripple(this, accent, dp(12), Color.TRANSPARENT, 0));
@@ -519,7 +519,7 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
             btn.setTextSize(13);
             btn.setTypeface(null, active ? Typeface.BOLD : Typeface.NORMAL);
             btn.setGravity(Gravity.CENTER);
-            btn.setTextColor(active ? Color.WHITE : muted);
+            btn.setTextColor(active ? ToolUi.onAccentColor(accent) : muted);
             btn.setBackground(ToolUi.fill(active ? accent : surface, dp(13), Color.TRANSPARENT, 0));
             btn.setPadding(dp(12), dp(10), dp(12), dp(10));
             btn.setOnClickListener(v -> {
@@ -675,7 +675,7 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
 
     private void addFilterChip(String label, String key) {
         boolean active = key.equals(activeSubFilter);
-        TextView tv = text(label, active ? Color.WHITE : muted, 12, active);
+        TextView tv = text(label, active ? ToolUi.onAccentColor(accent) : muted, 12, active);
         tv.setPadding(dp(12), dp(6), dp(12), dp(6));
         tv.setBackground(ToolUi.ripple(this, active ? accent : surface, dp(14), Color.TRANSPARENT, 0));
         tv.setOnClickListener(v -> {
@@ -1205,7 +1205,7 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
         btnSpeedStart = new Button(this);
         btnSpeedStart.setText("开始专业测速");
         btnSpeedStart.setAllCaps(false);
-        ToolUi.text(btnSpeedStart, Color.WHITE, 15);
+        ToolUi.text(btnSpeedStart, ToolUi.onAccentColor(accent), 15);
         btnSpeedStart.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
         btnSpeedStart.setBackground(ToolUi.ripple(this, accent, dp(14), Color.TRANSPARENT, 0));
         btnSpeedStart.setOnClickListener(v -> toggleSpeedTest());
@@ -1292,7 +1292,7 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
     }
 
     private TextView optionPill(String label, boolean active, boolean marginRight) {
-        TextView tv = text(label, active ? Color.WHITE : muted, 12, active);
+        TextView tv = text(label, active ? ToolUi.onAccentColor(accent) : muted, 12, active);
         tv.setGravity(Gravity.CENTER);
         tv.setPadding(dp(8), dp(8), dp(8), dp(8));
         tv.setBackground(ToolUi.fill(active ? accent : Color.argb(18, 128, 128, 128), dp(10), Color.TRANSPARENT, 0));
@@ -1334,6 +1334,7 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
         pbBudget.setProgress(0);
         tvBudgetStatus.setText("本次测速消耗：0.0 MB / " + selectedBudgetMb + " MB");
         btnSpeedStart.setText("⏹ 立即停止测速");
+        btnSpeedStart.setTextColor(ToolUi.onAccentColor(COLOR_RED));
         btnSpeedStart.setBackground(ToolUi.ripple(this, COLOR_RED, dp(14), Color.TRANSPARENT, 0));
 
         speedTestEngine.start(selectedPreset, selectedChannel, selectedBudgetMb, new SpeedTestEngine.Listener() {
@@ -1358,6 +1359,7 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
             public void onFinished(SpeedTestEngine.Summary summary) {
                 btnSpeedStart.setEnabled(true);
                 btnSpeedStart.setText("开始专业测速");
+                btnSpeedStart.setTextColor(ToolUi.onAccentColor(accent));
                 btnSpeedStart.setBackground(ToolUi.ripple(ProxyActivity.this, accent, dp(14), Color.TRANSPARENT, 0));
                 gaugeView.updateLive(summary.cancelled ? "已停止" : "测速完成", (float) summary.downloadMbps, false, false);
 
@@ -1379,6 +1381,7 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
             public void onError(String message) {
                 btnSpeedStart.setEnabled(true);
                 btnSpeedStart.setText("开始专业测速");
+                btnSpeedStart.setTextColor(ToolUi.onAccentColor(accent));
                 btnSpeedStart.setBackground(ToolUi.ripple(ProxyActivity.this, accent, dp(14), Color.TRANSPARENT, 0));
                 gaugeView.updateLive("测速中断", 0f, false, false);
                 tvSpeedSummary.setText(message);
@@ -1572,7 +1575,7 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
         LinearLayout simBtns = new LinearLayout(this);
         simBtns.setOrientation(LinearLayout.HORIZONTAL);
 
-        TextView btnOfflineSim = text("离线秒查规则", Color.WHITE, 13, true);
+        TextView btnOfflineSim = text("离线秒查规则", ToolUi.onAccentColor(accent), 13, true);
         btnOfflineSim.setGravity(Gravity.CENTER);
         btnOfflineSim.setPadding(dp(12), dp(10), dp(12), dp(10));
         btnOfflineSim.setBackground(ToolUi.ripple(this, accent, dp(12), Color.TRANSPARENT, 0));
@@ -2529,12 +2532,14 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
                 case CONNECTED:
                     tvStatusSubtitle.setText("已连接 · " + ProxyState.get().getSelectedProxy());
                     btnMainToggle.setText("断开");
+                    btnMainToggle.setTextColor(ToolUi.onAccentColor(COLOR_RED));
                     btnMainToggle.setBackground(ToolUi.ripple(this, COLOR_RED, dp(14), Color.TRANSPARENT, 0));
                     if (isStarted) handler.post(durationTicker);
                     break;
                 case CONNECTING:
                     tvStatusSubtitle.setText("正在建立代理隧道…");
                     btnMainToggle.setText("取消");
+                    btnMainToggle.setTextColor(ToolUi.onAccentColor(COLOR_AMBER));
                     btnMainToggle.setBackground(ToolUi.ripple(this, COLOR_AMBER, dp(14), Color.TRANSPARENT, 0));
                     break;
                 case DISCONNECTING:
@@ -2545,6 +2550,7 @@ public final class ProxyActivity extends BaseToolActivity implements ProxyState.
                     tvStatusSubtitle.setText(ProxyState.get().getLastError().isEmpty()
                             ? "未连接 · 点击右侧启动" : ProxyState.get().getLastError());
                     btnMainToggle.setText("启动");
+                    btnMainToggle.setTextColor(ToolUi.onAccentColor(accent));
                     btnMainToggle.setBackground(ToolUi.ripple(this, accent, dp(14), Color.TRANSPARENT, 0));
                     break;
             }

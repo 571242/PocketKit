@@ -397,6 +397,48 @@ public final class VaultStore {
     }
 
     /**
+     * Persists a vault document atomically using an already-derived 32-byte master key,
+     * preserving the existing local 32-byte salt and rotating the 12-byte GCM nonce without
+     * altering the document revision, returning the encrypted {@code PKV1} bytes.
+     */
+    byte[] persistAndReturnEnvelopeWithMasterKey(VaultDocument document, byte[] masterKey) throws VaultException {
+        Objects.requireNonNull(document, "document");
+        if (masterKey == null || masterKey.length != VaultKeyDerivation.KEY_BYTES) {
+            throw new VaultException(VaultException.ErrorCode.INVALID_FORMAT, "Invalid master key length");
+        }
+        synchronized (pathLock) {
+            byte[] salt = null;
+            byte[] jsonBytes = null;
+            try {
+                if (!backend.exists()) {
+                    throw new VaultException(VaultException.ErrorCode.VAULT_NOT_FOUND, "Local vault file does not exist");
+                }
+                byte[] existingRaw = readLocalEnvelope();
+                Pkv1Header existingHeader = Pkv1Envelope.inspectHeader(existingRaw);
+                salt = existingHeader.getSalt();
+                jsonBytes = document.toJsonBytes();
+                byte[] envelope = Pkv1Envelope.encryptWithMasterKey(
+                        jsonBytes,
+                        masterKey,
+                        salt,
+                        compressPayload,
+                        memoryKiB,
+                        iterations,
+                        parallelism);
+                backend.write(envelope);
+                return envelope;
+            } catch (VaultException ex) {
+                throw ex;
+            } catch (IOException ex) {
+                throw new VaultException(VaultException.ErrorCode.IO_ERROR, "Failed to persist vault atomically");
+            } finally {
+                VaultKeyDerivation.wipe(salt);
+                VaultKeyDerivation.wipe(jsonBytes);
+            }
+        }
+    }
+
+    /**
      * Reads raw encrypted {@code PKV1} envelope bytes from the local store without decrypting,
      * or returns {@code null} if the local vault does not exist yet.
      */
@@ -677,7 +719,7 @@ public final class VaultStore {
         }
     }
 
-    private static byte[] readBoundedStream(InputStream in, int maxBytes) throws VaultException {
+    static byte[] readBoundedStream(InputStream in, int maxBytes) throws VaultException {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         byte[] buf = new byte[8192];
         int total = 0;
