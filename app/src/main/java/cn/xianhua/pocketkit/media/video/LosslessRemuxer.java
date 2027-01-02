@@ -236,6 +236,25 @@ public final class LosslessRemuxer {
             File outFile,
             Cancel cancel,
             ProgressListener progress) throws Exception {
+        return extractAudio(context, uri, outFile, 0L, Long.MAX_VALUE, cancel, progress);
+    }
+
+    /**
+     * Losslessly extracts the first audio track within {@code [startMs, endMs]} into {@code outFile}
+     * using {@link ContainerFormat#muxerFormatForAudio} and {@link SampleBuffer#forAudio}.
+     *
+     * <p>If {@code endMs <= 0} or {@code endMs >= Long.MAX_VALUE / 2000L}, extraction runs to EOF.
+     *
+     * @return the extracted audio track MIME type (e.g. {@code audio/mp4a-latm}, {@code audio/opus})
+     */
+    public static String extractAudio(
+            Context context,
+            Uri uri,
+            File outFile,
+            long startMs,
+            long endMs,
+            Cancel cancel,
+            ProgressListener progress) throws Exception {
         Cancel c = cancel == null ? new Cancel() : cancel;
         ProgressListener listener = progress == null ? ProgressListener.NONE : progress;
         c.check();
@@ -265,9 +284,21 @@ public final class LosslessRemuxer {
             muxer = new MediaMuxer(outFile.getAbsolutePath(), muxerFormat);
             int dstTrack = muxer.addTrack(audioFormat);
             extractor.selectTrack(audioTrack);
+
+            long openEndMs = Long.MAX_VALUE / 2000L;
+            long safeStartMs = Math.max(0L, startMs);
+            long startUs = safeStartMs >= openEndMs ? Long.MAX_VALUE : safeStartMs * 1000L;
+            long endUs = (endMs <= 0L || endMs >= openEndMs) ? Long.MAX_VALUE : endMs * 1000L;
+            if (startUs > 0L) {
+                extractor.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
+            }
+
             long durationUs = audioFormat.containsKey(MediaFormat.KEY_DURATION)
                     ? audioFormat.getLong(MediaFormat.KEY_DURATION) : 1L;
-            TimelineRebaser.ProgressTracker tracker = new TimelineRebaser.ProgressTracker(durationUs);
+            long spanUs = (endUs != Long.MAX_VALUE && endUs > startUs)
+                    ? (endUs - startUs)
+                    : Math.max(1L, durationUs - startUs);
+            TimelineRebaser.ProgressTracker tracker = new TimelineRebaser.ProgressTracker(spanUs);
 
             muxer.start();
             muxerStarted = true;
@@ -280,12 +311,12 @@ public final class LosslessRemuxer {
 
             while (true) {
                 c.check();
-                int size = sampleBuffer.readSample(extractor);
-                if (size < 0) {
+                long sampleTimeUs = extractor.getSampleTime();
+                if (sampleTimeUs < 0L || sampleTimeUs > endUs) {
                     break;
                 }
-                long sampleTimeUs = extractor.getSampleTime();
-                if (sampleTimeUs < 0L) {
+                int size = sampleBuffer.readSample(extractor);
+                if (size < 0) {
                     break;
                 }
                 if (baseUs < 0L) {
@@ -305,7 +336,9 @@ public final class LosslessRemuxer {
                 extractor.advance();
             }
             if (written == 0L) {
-                throw new IOException("这个视频的音轨没有可复制的数据");
+                throw new IOException(startUs > 0L || endUs != Long.MAX_VALUE
+                        ? "所选时间段内没有可提取的音频数据"
+                        : "这个视频的音轨没有可复制的数据");
             }
             muxer.stop();
             muxerStarted = false;
