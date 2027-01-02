@@ -407,7 +407,7 @@ public final class BrowserScriptsActivity extends BaseToolActivity {
         b.setAllCaps(false);
         b.setStateListAnimator(null);
         b.setPadding(dp(6), 0, dp(6), 0);
-        ToolUi.text(b, on ? Color.WHITE : ink, 12);
+        ToolUi.text(b, on ? ToolUi.onAccentColor(accent) : ink, 12);
         b.setBackground(ToolUi.ripple(this, on ? accent : surface, dp(10), outline, on ? 0 : dp(1)));
         b.setOnClickListener(v -> onClick.run());
         return b;
@@ -956,7 +956,7 @@ public final class BrowserScriptsActivity extends BaseToolActivity {
         b.setStateListAnimator(null);
         b.setPadding(dp(8), 0, dp(8), 0);
         int bg = danger ? Color.parseColor("#B3261E") : accent;
-        ToolUi.text(b, Color.WHITE, 13);
+        ToolUi.text(b, ToolUi.onAccentColor(bg), 13);
         b.setBackground(ToolUi.ripple(this, bg, dp(10), Color.TRANSPARENT, 0));
         b.setOnClickListener(v -> onClick.run());
         return b;
