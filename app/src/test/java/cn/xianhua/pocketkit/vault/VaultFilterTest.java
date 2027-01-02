@@ -55,4 +55,50 @@ public final class VaultFilterTest {
         assertEquals("GitHub", ordered.get(1).getTitle());
         assertEquals("家庭网络备忘", ordered.get(2).getTitle());
     }
+
+    @Test
+    public void filtersTotpScopeAndSearchesByIssuerAccountAndCategory() throws Exception {
+        VaultEntry cred = VaultEntry.newCredential("Mail")
+                .username("user@mail.example")
+                .category("个人")
+                .updatedAtEpochMs(1000L)
+                .build();
+        VaultEntry totpGithub = VaultEntry.newTotp(
+                        "GitHub",
+                        "dev-ops@company.example",
+                        TotpConfig.ofDefault("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"))
+                .title("")
+                .category("开发")
+                .updatedAtEpochMs(3000L)
+                .build();
+        VaultEntry totpAws = VaultEntry.newTotp(
+                        "AWS Console",
+                        "root-admin@aws.example",
+                        TotpConfig.ofDefault("JBSWY3DPEHPK3PXP"))
+                .category("云服务")
+                .updatedAtEpochMs(2000L)
+                .build();
+
+        List<VaultEntry> all = Arrays.asList(cred, totpGithub, totpAws);
+
+        // Scope.TOTP returns only TOTP entries sorted by updatedAt descending
+        List<VaultEntry> totpOnly = VaultFilter.filter(all, VaultFilter.Scope.TOTP, "", "");
+        assertEquals(2, totpOnly.size());
+        assertEquals("GitHub", totpOnly.get(0).getIssuer());
+        assertEquals("AWS Console", totpOnly.get(1).getIssuer());
+
+        // Search matches issuer and account case-insensitively even when title is empty
+        List<VaultEntry> byIssuer = VaultFilter.filter(all, VaultFilter.Scope.ALL, "", "github");
+        assertEquals(1, byIssuer.size());
+        assertEquals("dev-ops@company.example", byIssuer.get(0).getAccount());
+
+        List<VaultEntry> byAccount = VaultFilter.filter(all, VaultFilter.Scope.TOTP, "", "root-admin@aws");
+        assertEquals(1, byAccount.size());
+        assertEquals("AWS Console", byAccount.get(0).getIssuer());
+
+        // Category scope includes categorized TOTP entries
+        List<VaultEntry> byCategory = VaultFilter.filter(all, VaultFilter.Scope.CATEGORY, "云服务", "");
+        assertEquals(1, byCategory.size());
+        assertEquals("AWS Console", byCategory.get(0).getIssuer());
+    }
 }

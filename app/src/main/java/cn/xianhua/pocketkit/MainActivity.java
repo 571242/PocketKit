@@ -69,14 +69,15 @@ public final class MainActivity extends BaseToolActivity {
         final LinearLayout card;
         final ToolIconView icon;
         final GradientDrawable iconBg;
+        final TextView labsBadge;
         final TextView star;
         final TextView name;
         final TextView detail;
         ToolRegistry.Entry entry;
         int lastTintColor;
         boolean tintInitialized;
-        CardHolder(LinearLayout card, ToolIconView icon, GradientDrawable iconBg, TextView star, TextView name, TextView detail) {
-            this.card = card; this.icon = icon; this.iconBg = iconBg; this.star = star; this.name = name; this.detail = detail;
+        CardHolder(LinearLayout card, ToolIconView icon, GradientDrawable iconBg, TextView labsBadge, TextView star, TextView name, TextView detail) {
+            this.card = card; this.icon = icon; this.iconBg = iconBg; this.labsBadge = labsBadge; this.star = star; this.name = name; this.detail = detail;
         }
     }
 
@@ -226,7 +227,7 @@ public final class MainActivity extends BaseToolActivity {
         boolean hasLabs = !ToolCatalog.ARCHIVED.isEmpty();
         updateBtn.setContentDescription(hasLabs ? "设置、实验室与更新" : "关于、设置与更新");
         updateBtn.setOnClickListener(v -> new cn.xianhua.pocketkit.update.UpdateSheet(
-                this, ink, muted, surface, accent, hasLabs ? this::openLabs : null).show());
+                this, palette, hasLabs ? this::openLabs : null).show());
         heading.addView(updateBtn, new LinearLayout.LayoutParams(dp(48), dp(48)));
         topBar.addView(heading);
 
@@ -450,7 +451,7 @@ public final class MainActivity extends BaseToolActivity {
         }
 
         reconcileChildren(results, desiredResults, null);
-        cardPool.forEachUnused(h -> h.entry = null);
+        cardPool.forEachUnused(h -> { h.entry = null; h.labsBadge.setVisibility(View.GONE); });
         hubCardPool.forEachUnused(h -> h.action = null);
         syncBackInterception();
     }
@@ -514,7 +515,8 @@ public final class MainActivity extends BaseToolActivity {
 
         List<ToolRegistry.Entry> pinnedEntries = new ArrayList<>();
         List<ToolRegistry.Entry> recentEntries = new ArrayList<>();
-        for (ToolRegistry.Entry e : visibleTools) {
+        for (ToolRegistry.Entry e : tools) {
+            if (!e.ready || ToolCatalog.isAlias(e.id)) continue;
             if (pinned.contains(e.id)) pinnedEntries.add(e);
             else if (recent.contains(e.id)) recentEntries.add(e);
         }
@@ -903,6 +905,16 @@ public final class MainActivity extends BaseToolActivity {
         top.addView(icon, new LinearLayout.LayoutParams(dp(38), dp(38)));
         View topSpacer = new View(this);
         top.addView(topSpacer, new LinearLayout.LayoutParams(0, 0, 1));
+        TextView labsBadge = text("实验室", muted, 10f, true);
+        labsBadge.setSingleLine(true);
+        labsBadge.setIncludeFontPadding(false);
+        labsBadge.setPadding(dp(5), dp(2), dp(5), dp(2));
+        labsBadge.setBackground(ToolUi.fill(tint(muted), dp(8), outline, dp(1)));
+        labsBadge.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        labsBadge.setVisibility(View.GONE);
+        LinearLayout.LayoutParams labsLp = new LinearLayout.LayoutParams(-2, -2);
+        labsLp.setMargins(dp(2), 0, 0, 0);
+        top.addView(labsBadge, labsLp);
         TextView star = text("⋯", accent, 15, false);
         star.setGravity(Gravity.CENTER);
         star.setSingleLine(true);
@@ -923,7 +935,7 @@ public final class MainActivity extends BaseToolActivity {
         detail.setEllipsize(TextUtils.TruncateAt.END);
         detail.setLineSpacing(dp(2), 1);
         card.addView(detail);
-        CardHolder holder = new CardHolder(card, icon, iconBg, star, name, detail);
+        CardHolder holder = new CardHolder(card, icon, iconBg, labsBadge, star, name, detail);
         star.setOnClickListener(v -> { if (holder.entry != null) toolOptions(holder.entry); });
         card.setOnClickListener(v -> { if (holder.entry != null) open(holder.entry); });
         card.setOnLongClickListener(v -> {
@@ -946,6 +958,8 @@ public final class MainActivity extends BaseToolActivity {
             holder.lastTintColor = tintColor;
             holder.iconBg.setColor(tintColor);
         }
+        boolean isArchived = ToolCatalog.archived(e.id);
+        holder.labsBadge.setVisibility(isArchived ? View.VISIBLE : View.GONE);
         boolean isPinned = pinned.contains(ToolCatalog.canonicalId(e.id));
         holder.star.setText(isPinned ? "★⋯" : "⋯");
         holder.star.setContentDescription(e.name + "更多操作，置顶或添加桌面快捷方式");
@@ -958,7 +972,10 @@ public final class MainActivity extends BaseToolActivity {
             }
         }
         holder.detail.setText(desc);
-        holder.card.setContentDescription(e.name + "，" + desc + (isPinned ? "，已置顶" : "") + "，长按切换置顶");
+        holder.card.setContentDescription(e.name + "，" + desc
+                + (isArchived ? "，实验室工具" : "")
+                + (isPinned ? "，已置顶" : "")
+                + "，长按切换置顶");
     }
 
     private void toolOptions(ToolRegistry.Entry entry) {
@@ -1017,7 +1034,7 @@ public final class MainActivity extends BaseToolActivity {
 
     private void openLabs() {
         if (ToolCatalog.ARCHIVED.isEmpty()) return;
-        new LabsSheet(this, prefs, tools, ink, muted, surface, accent, new LabsSheet.Listener() {
+        new LabsSheet(this, prefs, tools, palette, new LabsSheet.Listener() {
             @Override public void onOpenArchivedTool(ToolRegistry.Entry entry) { open(entry); }
             @Override public void onShowInSearchChanged(boolean enabled) { renderNow(); }
         }).show();
@@ -1030,7 +1047,70 @@ public final class MainActivity extends BaseToolActivity {
         ToolRegistry.Entry target = findEntry(launchId);
         if (target == null) target = findEntry(canonical);
         if (target != null) { open(target, canonical); return; }
+        RetiredToolNotice.Entry retired = RetiredToolNotice.get(id);
+        if (retired == null && !canonical.equals(id)) retired = RetiredToolNotice.get(canonical);
+        if (retired != null) {
+            showRetiredToolNotice(retired);
+            return;
+        }
         Toast.makeText(this, "工具暂不可用，请重新打开应用后重试", Toast.LENGTH_SHORT).show();
+    }
+
+    private void showRetiredToolNotice(RetiredToolNotice.Entry notice) {
+        if (notice == null || isFinishing() || isDestroyed()) return;
+        android.app.AlertDialog.Builder builder = new android.app.AlertDialog.Builder(this)
+                .setTitle(notice.title + "（已下线）")
+                .setMessage(notice.dialogMessage());
+        ToolRegistry.Entry suggested = notice.hasSuggestedTool() ? findEntry(notice.suggestedToolId) : null;
+        if (suggested != null) {
+            builder.setPositiveButton("打开" + suggested.name, (dialog, which) -> open(suggested));
+            builder.setNegativeButton("知道了", null);
+        } else {
+            builder.setPositiveButton("知道了", null);
+        }
+        if (hasSavedToolRef(notice.id)) {
+            builder.setNeutralButton("从首页移除记录", (dialog, which) -> removeSavedToolRef(notice.id));
+        }
+        builder.show();
+    }
+
+    private boolean hasSavedToolRef(String id) {
+        if (id == null || id.isEmpty()) return false;
+        if ((pinned != null && pinned.contains(id)) || recent.contains(id)) return true;
+        if (prefs == null) return false;
+        if (prefs.getStringSet("pinned", Collections.emptySet()).contains(id)) return true;
+        for (String item : prefs.getString("recent", "").split(",")) {
+            if (id.equals(item.trim())) return true;
+        }
+        return false;
+    }
+
+    private void removeSavedToolRef(String id) {
+        if (id == null || id.isEmpty()) return;
+        boolean removedPin = pinned != null && pinned.remove(id);
+        boolean removedRecent = recent.remove(id);
+        if (prefs != null) {
+            Set<String> savedPinned = new HashSet<>(prefs.getStringSet("pinned", Collections.emptySet()));
+            if (savedPinned.remove(id)) removedPin = true;
+            List<String> savedRecent = new ArrayList<>();
+            for (String item : prefs.getString("recent", "").split(",")) {
+                String trimmed = item.trim();
+                if (trimmed.isEmpty()) continue;
+                if (id.equals(trimmed)) {
+                    removedRecent = true;
+                } else if (!savedRecent.contains(trimmed)) {
+                    savedRecent.add(trimmed);
+                }
+            }
+            SharedPreferences.Editor editor = prefs.edit();
+            if (removedPin) editor.putStringSet("pinned", savedPinned);
+            if (removedRecent) editor.putString("recent", String.join(",", savedRecent));
+            if (removedPin || removedRecent) editor.apply();
+        }
+        if (removedPin || removedRecent) {
+            Toast.makeText(this, "已从首页常用与最近记录中移除", Toast.LENGTH_SHORT).show();
+            renderNow();
+        }
     }
     private ToolRegistry.Entry findEntry(String id) {
         for (ToolRegistry.Entry e : tools) {

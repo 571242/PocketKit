@@ -20,6 +20,7 @@ import android.view.View;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.SeekBar;
 import android.widget.Spinner;
@@ -149,8 +150,21 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
     private Spinner batchActionSpinner;
     private TextView batchQueueLabel;
 
+    /** Returns the specialized legacy AV tabs reachable from inside the unified V04 workbench. */
+    static List<ToolCatalog.TabSpec> specializedTabs() {
+        List<ToolCatalog.TabSpec> all = ToolCatalog.tabsFor("V04");
+        List<ToolCatalog.TabSpec> specialized = new ArrayList<>();
+        for (ToolCatalog.TabSpec tab : all) {
+            if (!"V04".equals(tab.id)) {
+                specialized.add(tab);
+            }
+        }
+        return java.util.Collections.unmodifiableList(specialized);
+    }
+
     @Override protected void onCreate(Bundle state) {
-        getIntent().putExtra("title", ToolCatalog.name("V01", "影音工作台"));
+        getIntent().putExtra(WorkbenchTabBar.EXTRA_HIDE_TABS, true);
+        getIntent().putExtra("title", ToolCatalog.name("V04", "影音工作台"));
         super.onCreate(state);
         if (!supports(toolId)) {
             note("这个工具暂时不可用。");
@@ -178,6 +192,7 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
         buildTimelineArea();
         buildModularDrawer();
         buildExportBar();
+        buildSpecializedSwitcher();
 
         String incomingLegacy = getIntent().getStringExtra("legacy_tool_id");
         String initialTabOverride = (incomingLegacy != null && !incomingLegacy.isEmpty())
@@ -429,6 +444,63 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
 
         cancelJobBtn = button("取消当前任务", this::cancelActiveJob);
         cancelJobBtn.setVisibility(View.GONE);
+    }
+
+    private void buildSpecializedSwitcher() {
+        List<ToolCatalog.TabSpec> tabs = specializedTabs();
+        if (tabs.isEmpty()) return;
+
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(12), dp(10), dp(12), dp(10));
+        card.setBackground(ToolUi.fill(surface, dp(16), Color.TRANSPARENT, 0));
+
+        TextView heading = new TextView(this);
+        heading.setText("专项工具（高级编辑）");
+        ToolUi.text(heading, muted, 12);
+        card.addView(heading);
+
+        HorizontalScrollView scroll = new HorizontalScrollView(this);
+        scroll.setHorizontalScrollBarEnabled(false);
+        scroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(0, dp(6), 0, 0);
+
+        for (int i = 0; i < tabs.size(); i++) {
+            final ToolCatalog.TabSpec tab = tabs.get(i);
+            TextView pill = new TextView(this);
+            pill.setText(tab.label);
+            ToolUi.text(pill, accent, 13);
+            pill.setGravity(Gravity.CENTER);
+            pill.setMinHeight(dp(48));
+            pill.setPadding(dp(12), dp(8), dp(12), dp(8));
+            pill.setFocusable(true);
+            pill.setContentDescription("打开专项工具：" + tab.label);
+            pill.setBackground(ToolUi.ripple(this, Color.TRANSPARENT, dp(12), outline, dp(1)));
+            pill.setOnClickListener(v -> openSpecializedTool(tab));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+            if (i < tabs.size() - 1) lp.rightMargin = dp(8);
+            row.addView(pill, lp);
+        }
+
+        scroll.addView(row);
+        card.addView(scroll, new LinearLayout.LayoutParams(-1, -2));
+
+        LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(-1, -2);
+        cardLp.topMargin = dp(10);
+        body.addView(card, cardLp);
+    }
+
+    private void openSpecializedTool(ToolCatalog.TabSpec tab) {
+        if (jobRunning.get() || recording.get()) {
+            show("请先等待或取消当前任务。");
+            return;
+        }
+        scheduleDraftSave();
+        WorkbenchTabBar.switchTo(this, "V04", tab);
     }
 
     private void selectDrawerTab(String key) {
