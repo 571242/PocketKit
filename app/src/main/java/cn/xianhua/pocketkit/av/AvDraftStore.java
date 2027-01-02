@@ -29,6 +29,19 @@ public final class AvDraftStore {
     public static final String TAB_CONVERT = "convert";
     public static final String TAB_BATCH = "batch";
 
+    public static final String CONVERT_WAV = "wav";
+    public static final String CONVERT_M4A = "m4a";
+    public static final String CONVERT_MP4 = "mp4";
+    private static final String[] CONVERT_FORMATS = {CONVERT_WAV, CONVERT_M4A, CONVERT_MP4};
+
+    public static final String BATCH_EXTRACT_AUDIO = "extract_audio";
+    public static final String BATCH_NORMALIZE = "normalize";
+    public static final String BATCH_COMPRESS_720P = "compress_720p";
+    public static final String BATCH_VOICE_DSP = "voice_dsp";
+    private static final String[] BATCH_ACTIONS = {
+            BATCH_EXTRACT_AUDIO, BATCH_NORMALIZE, BATCH_COMPRESS_720P, BATCH_VOICE_DSP
+    };
+
     private static final String ROOT_DIR = "av-workbench";
     private static final String SCRATCH_DIR = "scratch";
     private static final String DRAFT_FILE = "draft.json";
@@ -83,13 +96,13 @@ public final class AvDraftStore {
                 obj.put("ttsText", safe(ttsText));
                 obj.put("videoResolutionIndex", Math.max(0, Math.min(3, videoResolutionIndex)));
                 obj.put("videoBitrateIndex", Math.max(0, Math.min(4, videoBitrateIndex)));
-                obj.put("convertFormat", safe(convertFormat));
+                obj.put("convertFormat", normalizeConvertFormat(convertFormat));
                 JSONArray batch = new JSONArray();
                 for (String uri : batchUris) {
                     if (uri != null && !uri.trim().isEmpty()) batch.put(uri);
                 }
                 obj.put("batchUris", batch);
-                obj.put("batchAction", safe(batchAction));
+                obj.put("batchAction", normalizeBatchAction(batchAction));
                 obj.put("updatedAtMs", updatedAtMs);
             } catch (Exception ignored) {
                 // org.json only throws on NaN/Infinity which are already clamped.
@@ -136,7 +149,7 @@ public final class AvDraftStore {
             d.ttsText = obj.optString("ttsText", "");
             d.videoResolutionIndex = Math.max(0, Math.min(3, obj.optInt("videoResolutionIndex", 0)));
             d.videoBitrateIndex = Math.max(0, Math.min(4, obj.optInt("videoBitrateIndex", 0)));
-            d.convertFormat = obj.optString("convertFormat", "wav");
+            d.convertFormat = normalizeConvertFormat(obj.optString("convertFormat", CONVERT_WAV));
             JSONArray batch = obj.optJSONArray("batchUris");
             if (batch != null) {
                 for (int i = 0; i < batch.length(); i++) {
@@ -144,7 +157,7 @@ public final class AvDraftStore {
                     if (!u.trim().isEmpty()) d.batchUris.add(u);
                 }
             }
-            d.batchAction = obj.optString("batchAction", "extract_audio");
+            d.batchAction = normalizeBatchAction(obj.optString("batchAction", BATCH_EXTRACT_AUDIO));
             d.updatedAtMs = obj.optLong("updatedAtMs", 0L);
             return d;
         }
@@ -173,6 +186,50 @@ public final class AvDraftStore {
             return tab;
         }
         return TAB_VOICE;
+    }
+
+    public static String normalizeConvertFormat(String format) {
+        if (format != null) {
+            for (String candidate : CONVERT_FORMATS) {
+                if (candidate.equals(format)) return candidate;
+            }
+        }
+        return CONVERT_WAV;
+    }
+
+    public static String convertFormatForIndex(int index) {
+        if (index < 0 || index >= CONVERT_FORMATS.length) return CONVERT_WAV;
+        return CONVERT_FORMATS[index];
+    }
+
+    public static int convertFormatIndex(String format) {
+        String norm = normalizeConvertFormat(format);
+        for (int i = 0; i < CONVERT_FORMATS.length; i++) {
+            if (CONVERT_FORMATS[i].equals(norm)) return i;
+        }
+        return 0;
+    }
+
+    public static String normalizeBatchAction(String action) {
+        if (action != null) {
+            for (String candidate : BATCH_ACTIONS) {
+                if (candidate.equals(action)) return candidate;
+            }
+        }
+        return BATCH_EXTRACT_AUDIO;
+    }
+
+    public static String batchActionForIndex(int index) {
+        if (index < 0 || index >= BATCH_ACTIONS.length) return BATCH_EXTRACT_AUDIO;
+        return BATCH_ACTIONS[index];
+    }
+
+    public static int batchActionIndex(String action) {
+        String norm = normalizeBatchAction(action);
+        for (int i = 0; i < BATCH_ACTIONS.length; i++) {
+            if (BATCH_ACTIONS[i].equals(norm)) return i;
+        }
+        return 0;
     }
 
     public static File rootDir(File filesDir) {

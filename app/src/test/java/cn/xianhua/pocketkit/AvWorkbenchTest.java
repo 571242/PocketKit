@@ -14,7 +14,11 @@ import java.util.List;
 import cn.xianhua.pocketkit.av.AvDraftStore;
 import cn.xianhua.pocketkit.av.AvMediaEngine;
 import cn.xianhua.pocketkit.av.AvTimelineMath;
+import cn.xianhua.pocketkit.media.video.VideoEditSpec;
+import cn.xianhua.pocketkit.voice.AudioWorkbenchEngine;
+import cn.xianhua.pocketkit.voice.DspNodes;
 import cn.xianhua.pocketkit.voice.PcmFrameSource;
+import cn.xianhua.pocketkit.voice.PcmTrackStore;
 import cn.xianhua.pocketkit.voice.WavFormat;
 
 /** Pure JVM unit tests for AvWorkbenchActivity contracts, AvTimelineMath, AvDraftStore, and AvMediaEngine. */
@@ -43,6 +47,20 @@ public final class AvWorkbenchTest {
                 "AvWorkbenchActivity must integrate PR #108 AudioWorkbenchEngine");
         require(avActivity.contains("PcmTrackStore.create("),
                 "AvWorkbenchActivity must use disk-backed streaming PcmTrackStore recording");
+        require(avActivity.contains("AvTimelineMath.resolveActiveSegments("),
+                "AvWorkbenchActivity must wire AvTimelineMath segment resolution into exports");
+        require(avActivity.contains("splitAtTimelineFrame("),
+                "AvWorkbenchActivity must wire AudioWorkbenchEngine.splitAtTimelineFrame");
+        require(avActivity.contains("FLAG_GRANT_PERSISTABLE_URI_PERMISSION"),
+                "AvWorkbenchActivity must request persistable URI permission for batch/media picks");
+        require(avActivity.contains("takePersistableUriPermission("),
+                "AvWorkbenchActivity must take persistable URI permission for picked URIs");
+        require(avActivity.contains("VideoEditSpec.Builder"),
+                "AvWorkbenchActivity must delegate video segments/transforms/subtitles/merge to VideoEditSpec");
+        require(avActivity.contains("SubtitleParser.parse("),
+                "AvWorkbenchActivity must wire SRT/VTT subtitle parsing");
+        require(avActivity.contains("DspNodes.MasterSettings"),
+                "AvWorkbenchActivity must wire gain and fade controls to DspNodes.MasterSettings");
 
         String avEngine = readUtf8(root.resolve("app/src/main/java/cn/xianhua/pocketkit/av/AvMediaEngine.java"));
         require(avEngine.contains("AndroidAudioIo.exportM4a("),
@@ -209,7 +227,10 @@ public final class AvWorkbenchTest {
             draft.speed = 1.15f;
             draft.abProcessed = false;
             draft.ttsText = "你好拾用";
+            draft.convertFormat = AvDraftStore.CONVERT_M4A;
+            draft.batchAction = AvDraftStore.BATCH_COMPRESS_720P;
             draft.batchUris.add("content://example/1");
+            draft.batchUris.add("content://example/2");
 
             AvDraftStore.save(filesDir, draft);
             AvDraftStore.AvDraft restored = AvDraftStore.load(filesDir);
@@ -220,7 +241,19 @@ public final class AvWorkbenchTest {
             require(restored.voicePreset == 7 && Math.abs(restored.pitchSemitones + 3f) < 0.01f, "Voice DSP params restored");
             require(Math.abs(restored.speed - 1.15f) < 0.01f && !restored.abProcessed, "Speed & A/B restored");
             require("你好拾用".equals(restored.ttsText), "TTS text restored");
-            require(restored.batchUris.size() == 1, "Batch URIs restored");
+            require(AvDraftStore.CONVERT_M4A.equals(restored.convertFormat), "convertFormat restored");
+            require(AvDraftStore.BATCH_COMPRESS_720P.equals(restored.batchAction), "batchAction restored");
+            require(restored.batchUris.size() == 2, "Batch URIs restored");
+
+            // Bidirectional index mapping & legacy JSON backward compatibility
+            require(AvDraftStore.convertFormatIndex(AvDraftStore.CONVERT_MP4) == 2, "mp4 -> 2");
+            require(AvDraftStore.CONVERT_WAV.equals(AvDraftStore.convertFormatForIndex(99)), "out-of-range -> wav");
+            require(AvDraftStore.batchActionIndex(AvDraftStore.BATCH_VOICE_DSP) == 3, "voice_dsp -> 3");
+            require(AvDraftStore.BATCH_EXTRACT_AUDIO.equals(AvDraftStore.batchActionForIndex(-1)), "out-of-range -> extract_audio");
+            AvDraftStore.AvDraft legacy = AvDraftStore.AvDraft.fromJson(
+                    new org.json.JSONObject("{\"activeTab\":\"audio\",\"durationMs\":5000}"));
+            require(AvDraftStore.CONVERT_WAV.equals(legacy.convertFormat), "Legacy JSON defaults convertFormat to wav");
+            require(AvDraftStore.BATCH_EXTRACT_AUDIO.equals(legacy.batchAction), "Legacy JSON defaults batchAction");
 
             int cleaned = AvDraftStore.cleanupOrphanedScratch(filesDir);
             require(cleaned == 1, "Expected 1 orphaned scratch deleted, got " + cleaned);
@@ -233,6 +266,67 @@ public final class AvWorkbenchTest {
             require(AvDraftStore.TAB_VOICE.equals(fallback.activeTab), "Corrupt JSON falls back to default draft");
         } finally {
             deleteRecursively(tempRoot.toFile());
+        }
+    }
+
+    @Test
+    public void verifySplitWiringHelpersConcatCropAndEdlUndo() throws Exception {
+        // Segment resolution and non-destructive middle-segment removal
+        List<AvTimelineMath.Segment> segs = AvTimelineMath.resolveActiveSegments(
+                0L, 0L, 10_000L, Arrays.asList(3_000L, 7_000L));
+        require(segs.size() == 3, "Expected 3 segments when trimEndMs=0 falls back to durationMs");
+        List<AvTimelineMath.Segment> withoutMiddle = AvTimelineMath.excludeSegment(segs, 1);
+        require(withoutMiddle.size() == 2, "Expected 2 remaining segments after excluding middle");
+        require(withoutMiddle.get(0).startMs == 0L && withoutMiddle.get(0).endMs == 3_000L, "First segment intact");
+        require(withoutMiddle.get(1).startMs == 7_000L && withoutMiddle.get(1).endMs == 10_000L, "Last segment intact");
+
+        // Clearing splits restores single-span behavior
+        List<AvTimelineMath.Segment> single = AvTimelineMath.resolveActiveSegments(
+                1_000L, 8_000L, 10_000L, Collections.emptyList());
+        require(single.size() == 1 && single.get(0).startMs == 1_000L && single.get(0).endMs == 8_000L,
+                "Empty splits must restore single-span segment");
+
+        // Millisecond to frame conversion clamping
+        require(AvTimelineMath.msToFrame(500L, 16_000, 16_000L) == 8_000L, "500ms at 16kHz -> 8000 frames");
+        require(AvTimelineMath.msToFrame(2_000L, 16_000, 16_000L) == 16_000L, "Clamped to totalFrames");
+
+        // Crop preset resolution (including 90-degree rotation swap)
+        VideoEditSpec.CropRect full = AvMediaEngine.resolveCropPreset(new int[]{1920, 1080}, 0, 0);
+        require(full.isFullFrame(), "Preset 0 must be full frame");
+        VideoEditSpec.CropRect square = AvMediaEngine.resolveCropPreset(new int[]{1920, 1080}, 0, 3);
+        require(!square.isFullFrame() && Math.abs(square.height() - 1f) < 1e-4f, "1:1 crop on 16:9 trims width");
+        VideoEditSpec.CropRect rotated = AvMediaEngine.resolveCropPreset(new int[]{1920, 1080}, 90, 1);
+        require(!rotated.isFullFrame() && Math.abs(rotated.width() - 1f) < 1e-4f,
+                "16:9 crop on rotated portrait trims height");
+
+        // Multi-segment audio concat + AudioWorkbenchEngine splitAtTimelineFrame & undo
+        Path tmpDir = Files.createTempDirectory("av-concat-edl-test");
+        try {
+            float[] samples = new float[16_000];
+            for (int i = 0; i < samples.length; i++) samples[i] = (i < 8_000) ? 0.2f : 0.6f;
+            PcmFrameSource src = AvMediaEngine.asFrameSource(new AvMediaEngine.AudioData(samples, 16_000));
+            PcmFrameSource s1 = AvMediaEngine.sliceFrameSource(src, 0L, 250L);
+            PcmFrameSource s2 = AvMediaEngine.sliceFrameSource(src, 750L, 1_000L);
+            try (PcmTrackStore stitched = AvMediaEngine.concatFrameSources(
+                    Arrays.asList(s1, s2), tmpDir.toFile(), () -> false)) {
+                require(stitched.totalFrames() == 8_000L, "Expected 8000 concatenated frames, got " + stitched.totalFrames());
+            }
+
+            try (AudioWorkbenchEngine engine = new AudioWorkbenchEngine()) {
+                PcmTrackStore clip = AvMediaEngine.copyToTrackStore(src, tmpDir.toFile(), () -> false);
+                engine.replaceWithSingleClip(clip, "clip1");
+                require(engine.clipCount() == 1, "Initial clip count 1");
+                long splitFrame = AvTimelineMath.msToFrame(500L, engine.outputSampleRate(), engine.totalOutputFrames());
+                require(engine.splitAtTimelineFrame(splitFrame), "Expected splitAtTimelineFrame to succeed");
+                require(engine.clipCount() == 2, "Expected 2 clips after split");
+                engine.setClipGainDb(0, 6f);
+                engine.setClipFades(1, 0.1f, 0.2f, DspNodes.FadeCurve.LINEAR);
+                require(engine.canUndo(), "Expected undo available");
+                require(engine.undo() && engine.undo() && engine.undo(), "Expected 3 undo steps");
+                require(engine.clipCount() == 1, "Undo should restore single clip");
+            }
+        } finally {
+            deleteRecursively(tmpDir.toFile());
         }
     }
 

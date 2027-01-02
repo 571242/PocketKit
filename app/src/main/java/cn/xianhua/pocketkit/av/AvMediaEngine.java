@@ -113,6 +113,69 @@ public final class AvMediaEngine {
         }
     }
 
+    /**
+     * Concatenates multiple {@link PcmFrameSource} segments into a single disk-backed
+     * {@link PcmTrackStore} using bounded chunk memory.
+     */
+    public static PcmTrackStore concatFrameSources(List<PcmFrameSource> sources, File cacheDir,
+                                                   VoiceProcessor.Cancellation cancel) throws Exception {
+        if (sources == null || sources.isEmpty()) {
+            throw new IOException("没有可拼接的音频分段");
+        }
+        int sampleRate = 0;
+        int channels = 1;
+        for (PcmFrameSource s : sources) {
+            if (s != null && s.totalFrames() > 0L && s.sampleRate() > 0) {
+                sampleRate = s.sampleRate();
+                channels = Math.max(1, s.channels());
+                break;
+            }
+        }
+        if (sampleRate <= 0) {
+            throw new IOException("所选音频分段为空");
+        }
+        PcmTrackStore out = PcmTrackStore.create(cacheDir, sampleRate, channels);
+        boolean succeeded = false;
+        try {
+            float[] buf = new float[PcmTrackStore.CHUNK_FRAMES * channels];
+            for (PcmFrameSource src : sources) {
+                if (src == null || src.totalFrames() <= 0L) continue;
+                int srcCh = Math.max(1, src.channels());
+                float[] readBuf = (srcCh == channels) ? buf : new float[PcmTrackStore.CHUNK_FRAMES * srcCh];
+                long total = src.totalFrames();
+                long pos = 0L;
+                while (pos < total) {
+                    if (cancel != null) cancel.throwIfCancelled();
+                    int batch = (int) Math.min(PcmTrackStore.CHUNK_FRAMES, total - pos);
+                    int got = src.readFrames(pos, readBuf, batch);
+                    if (got <= 0) break;
+                    if (srcCh == channels) {
+                        out.appendInterleavedFloats(readBuf, got);
+                    } else if (srcCh == 1 && channels == 2) {
+                        for (int i = 0; i < got; i++) {
+                            buf[i * 2] = readBuf[i];
+                            buf[i * 2 + 1] = readBuf[i];
+                        }
+                        out.appendInterleavedFloats(buf, got);
+                    } else {
+                        for (int i = 0; i < got; i++) {
+                            buf[i] = 0.5f * (readBuf[i * 2] + readBuf[i * 2 + 1]);
+                        }
+                        out.appendInterleavedFloats(buf, got);
+                    }
+                    pos += got;
+                }
+            }
+            if (out.totalFrames() <= 0L) {
+                throw new IOException("所选音频分段为空");
+            }
+            succeeded = true;
+            return out;
+        } finally {
+            if (!succeeded) out.close();
+        }
+    }
+
     /** Decodes any Android-supported audio URI into a disk-backed {@link PcmTrackStore} with no duration cap. */
     public static PcmTrackStore decodeAudioToStore(Context context, Uri uri, File cacheDir,
                                                    VoiceProcessor.Cancellation cancel) throws Exception {
@@ -164,6 +227,45 @@ public final class AvMediaEngine {
         } finally {
             try { retriever.release(); } catch (Exception ignored) { }
         }
+    }
+
+    /** Reads display dimensions [width, height] (accounting for container rotation), or null if unavailable. */
+    public static int[] probeDisplayDimensions(Context context, Uri uri) {
+        MediaMetadataRetriever retriever = new MediaMetadataRetriever();
+        try {
+            retriever.setDataSource(context, uri);
+            String wStr = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH);
+            String hStr = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT);
+            String rStr = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION);
+            if (wStr == null || hStr == null) return null;
+            int w = Integer.parseInt(wStr);
+            int h = Integer.parseInt(hStr);
+            int rot = rStr == null ? 0 : VideoEditSpec.normalizeRotation(Integer.parseInt(rStr));
+            return (rot == 90 || rot == 270) ? new int[]{h, w} : new int[]{w, h};
+        } catch (Exception ignored) {
+            return null;
+        } finally {
+            try { retriever.release(); } catch (Exception ignored) { }
+        }
+    }
+
+    /** Pure-Java helper resolving a crop preset index against video display dimensions and user rotation. */
+    public static VideoEditSpec.CropRect resolveCropPreset(int[] dims, int userRotation, int presetIndex) {
+        if (presetIndex <= 0 || dims == null || dims.length < 2 || dims[0] <= 0 || dims[1] <= 0) {
+            return VideoEditSpec.CropRect.FULL;
+        }
+        float aspect;
+        switch (presetIndex) {
+            case 1: aspect = 16f / 9f; break;
+            case 2: aspect = 9f / 16f; break;
+            case 3: aspect = 1f; break;
+            case 4: aspect = 4f / 3f; break;
+            default: return VideoEditSpec.CropRect.FULL;
+        }
+        int rot = VideoEditSpec.normalizeRotation(userRotation);
+        int w = (rot == 90 || rot == 270) ? dims[1] : dims[0];
+        int h = (rot == 90 || rot == 270) ? dims[0] : dims[1];
+        return VideoEditSpec.CropRect.centerAspect(w, h, aspect);
     }
 
     public static boolean hasVideoTrack(Context context, Uri uri) {
@@ -522,8 +624,26 @@ public final class AvMediaEngine {
                                        long startMs, long endMs, File outFile, Cancel cancel) throws Exception {
         long safeStartMs = Math.max(0L, startMs);
         long safeEndMs = (endMs <= safeStartMs || endMs >= OPEN_END_MS) ? OPEN_END_MS : endMs;
-        VideoEditSpec spec = new VideoEditSpec.Builder()
-                .addSegment(uri, safeStartMs, safeEndMs)
+        List<AvTimelineMath.Segment> single = java.util.Collections.singletonList(
+                new AvTimelineMath.Segment(safeStartMs, safeEndMs));
+        return compressVideoSegments(context, uri, single, resolutionIndex, bitrateIndex, outFile, cancel);
+    }
+
+    /** Re-encodes one or more timeline segments into H.264/MP4 via {@link VideoTranscoder#transcode}. */
+    public static String compressVideoSegments(Context context, Uri uri, List<AvTimelineMath.Segment> segments,
+                                               int resolutionIndex, int bitrateIndex,
+                                               File outFile, Cancel cancel) throws Exception {
+        VideoEditSpec.Builder builder = new VideoEditSpec.Builder();
+        if (segments == null || segments.isEmpty()) {
+            builder.addSegment(uri, 0L, OPEN_END_MS);
+        } else {
+            for (AvTimelineMath.Segment seg : segments) {
+                long s = Math.max(0L, seg.startMs);
+                long e = (seg.endMs <= s || seg.endMs >= OPEN_END_MS) ? OPEN_END_MS : seg.endMs;
+                builder.addSegment(uri, s, e);
+            }
+        }
+        VideoEditSpec spec = builder
                 .resolutionIndex(resolutionIndex)
                 .bitrateIndex(bitrateIndex)
                 .forceReencode(true)
@@ -531,6 +651,22 @@ public final class AvMediaEngine {
         VideoTranscoder.TranscodeResult res = VideoTranscoder.transcode(context, spec, outFile, cancel, null);
         return res.srcWidth + "×" + res.srcHeight + " → " + res.outWidth + "×" + res.outHeight
                 + "（" + Math.max(1, Math.round(res.videoBitrate / 1_000_000f)) + " Mbps）";
+    }
+
+    /**
+     * Executes any {@link VideoEditSpec}, automatically using {@link LosslessRemuxer#trim} when
+     * {@link VideoEditSpec#canUseLosslessFastPath()} holds and {@link VideoTranscoder#transcode} otherwise.
+     */
+    public static String processVideoSpec(Context context, VideoEditSpec spec, File outFile, Cancel cancel) throws Exception {
+        if (spec.canUseLosslessFastPath()) {
+            VideoEditSpec.ClipSegment seg = spec.segments.get(0);
+            LosslessRemuxer.trim(context, seg.uri, outFile, seg.startMs, seg.endMs, spec.rotationDegrees, cancel, null);
+            return "无损快通道处理完成";
+        }
+        VideoTranscoder.TranscodeResult res = VideoTranscoder.transcode(context, spec, outFile, cancel, null);
+        return res.srcWidth + "×" + res.srcHeight + " → " + res.outWidth + "×" + res.outHeight
+                + "（" + Math.max(1, Math.round(res.videoBitrate / 1_000_000f)) + " Mbps，"
+                + spec.segments.size() + " 段）";
     }
 
     private static final class FloatArrayFrameSource implements PcmFrameSource {
