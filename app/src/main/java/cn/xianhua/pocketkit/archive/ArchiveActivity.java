@@ -20,6 +20,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 
 import cn.xianhua.pocketkit.BaseToolActivity;
+import cn.xianhua.pocketkit.SafGrantRegistry;
 import cn.xianhua.pocketkit.ToolUi;
 
 /**
@@ -62,6 +63,7 @@ public class ArchiveActivity extends BaseToolActivity {
         }
         if (state != null && state.getString("output") != null) {
             outputTree = Uri.parse(state.getString("output"));
+            SafGrantRegistry.setToolSlot(SafGrantRegistry.SLOT_ARCHIVE, outputTree);
         }
         render();
         if (state == null) handleIncoming(getIntent());
@@ -71,6 +73,13 @@ public class ArchiveActivity extends BaseToolActivity {
         super.onSaveInstanceState(state);
         if (archiveUri != null) state.putString("archive", archiveUri.toString());
         if (outputTree != null) state.putString("output", outputTree.toString());
+    }
+
+    @Override protected void onDestroy() {
+        if (isFinishing()) {
+            SafGrantRegistry.clearToolSlot(SafGrantRegistry.SLOT_ARCHIVE);
+        }
+        super.onDestroy();
     }
 
     @Override protected void onNewIntent(Intent intent) {
@@ -226,13 +235,10 @@ public class ArchiveActivity extends BaseToolActivity {
             Uri tree = data.getData();
             if (tree == null) return;
             Uri previous = outputTree;
+            outputTree = tree;
+            SafGrantRegistry.setToolSlot(SafGrantRegistry.SLOT_ARCHIVE, tree);
             if (previous != null && !previous.equals(tree)) {
-                try {
-                    getContentResolver().releasePersistableUriPermission(previous,
-                            Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
-                } catch (SecurityException | IllegalArgumentException ignored) {
-                    // Prior grant may already be transient or released.
-                }
+                SafGrantRegistry.releaseOrDefer(this, previous);
             }
             try {
                 // 目录授权要持久化，否则重启后写入会静默失败。
@@ -241,7 +247,6 @@ public class ArchiveActivity extends BaseToolActivity {
             } catch (SecurityException ex) {
                 note("这个目录无法长期授权，重启应用后需要重新选择。");
             }
-            outputTree = tree;
             render();
         }
     }
@@ -291,9 +296,15 @@ public class ArchiveActivity extends BaseToolActivity {
         }
         final String name = displayName(source);
         final Uri tree = outputTree;
+        final long leaseId = SafGrantRegistry.acquireLease(tree);
         background(() -> {
             cancelRequested = false;
-            ExtractResult result = runExtract(source, tree, name);
+            ExtractResult result;
+            try {
+                result = runExtract(source, tree, name);
+            } finally {
+                SafGrantRegistry.releaseLease(leaseId, getApplicationContext());
+            }
             runOnUiThread(() -> {
                 finishJob();
                 show(result.summary());
@@ -397,6 +408,7 @@ public class ArchiveActivity extends BaseToolActivity {
         final java.util.List<Uri> picked = new java.util.ArrayList<>(sources);
         final Uri tree = outputTree;
         final String name = ZipPacker.defaultName(displayName(picked.get(0)));
+        final long leaseId = SafGrantRegistry.acquireLease(tree);
         background(() -> {
             cancelRequested = false;
             String message;
@@ -404,6 +416,8 @@ public class ArchiveActivity extends BaseToolActivity {
                 message = runPack(picked, tree, name);
             } catch (Exception ex) {
                 message = "未完成：" + message(ex);
+            } finally {
+                SafGrantRegistry.releaseLease(leaseId, getApplicationContext());
             }
             String finalMessage = message;
             runOnUiThread(() -> {
