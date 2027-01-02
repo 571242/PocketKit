@@ -69,4 +69,55 @@ public class VaultDocumentTest {
         assertFalse(entryStr.contains("tok_live_secret_999"));
         assertFalse(docStr.contains("UltraSecretDbPassword!777"));
     }
+
+    @Test
+    public void totpEntryCreationWithCategoryAndUpdatePreserveMetadataAndIncrementRevision() throws Exception {
+        TotpConfig initialTotp = TotpConfig.ofDefault("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ");
+        VaultDocument doc = VaultDocument.createEmpty()
+                .withAddedTotpEntry("GitHub", "alice@example.com", "开发", initialTotp);
+
+        VaultEntry added = doc.getEntries().get(0);
+        assertEquals(VaultEntry.Type.TOTP, added.getType());
+        assertEquals("开发", added.getCategory());
+        assertEquals("开发", doc.listAuthenticatorItems().get(0).getCategory());
+
+        VaultEntry withCustom = added.toBuilder()
+                .createdAtEpochMs(1_600_000_000_000L)
+                .customField("env", "production")
+                .build();
+        VaultDocument withCustomDoc = VaultDocument.of(Arrays.asList(withCustom));
+
+        TotpConfig rotatedTotp = new TotpConfig(
+                "JBSWY3DPEHPK3PXP",
+                TotpConfig.Algorithm.SHA256,
+                8,
+                60);
+        long updateTs = 1_700_000_000_000L;
+        VaultDocument updated = withCustomDoc.withUpdatedTotpEntry(
+                withCustom.getId(),
+                "GitHub Enterprise",
+                "alice-prod@example.com",
+                "运维",
+                "已轮换密钥",
+                rotatedTotp,
+                updateTs);
+
+        VaultEntry edited = updated.findEntryById(withCustom.getId());
+        assertEquals(withCustom.getId(), edited.getId());
+        assertEquals(1_600_000_000_000L, edited.getCreatedAtEpochMs());
+        assertEquals(updateTs, edited.getUpdatedAtEpochMs());
+        assertEquals(withCustom.getRevision() + 1L, edited.getRevision());
+        assertEquals("GitHub Enterprise", edited.getTitle());
+        assertEquals("GitHub Enterprise", edited.getIssuer());
+        assertEquals("alice-prod@example.com", edited.getAccount());
+        assertEquals("运维", edited.getCategory());
+        assertEquals("已轮换密钥", edited.getNotes());
+        assertEquals("production", edited.getCustomFields().get("env"));
+        assertEquals(rotatedTotp, edited.getTotp());
+
+        // Round-trip through JSON wire format preserves category and updated TOTP fields
+        VaultDocument roundTripped = VaultDocument.fromJsonBytes(updated.toJsonBytes());
+        assertEquals(updated, roundTripped);
+        assertEquals("运维", roundTripped.listAuthenticatorItems().get(0).getCategory());
+    }
 }

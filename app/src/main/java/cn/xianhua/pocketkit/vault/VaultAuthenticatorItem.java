@@ -16,6 +16,7 @@ public final class VaultAuthenticatorItem {
     private final String issuer;
     private final String account;
     private final TotpConfig totp;
+    private final String category;
 
     public VaultAuthenticatorItem(
             String entryId,
@@ -23,11 +24,22 @@ public final class VaultAuthenticatorItem {
             String issuer,
             String account,
             TotpConfig totp) {
+        this(entryId, sourceType, issuer, account, totp, "");
+    }
+
+    public VaultAuthenticatorItem(
+            String entryId,
+            VaultEntry.Type sourceType,
+            String issuer,
+            String account,
+            TotpConfig totp,
+            String category) {
         this.entryId = Objects.requireNonNull(entryId, "entryId");
         this.sourceType = Objects.requireNonNull(sourceType, "sourceType");
         this.issuer = issuer == null ? "" : issuer;
         this.account = account == null ? "" : account;
         this.totp = Objects.requireNonNull(totp, "totp");
+        this.category = category == null ? "" : category;
     }
 
     public String getEntryId() {
@@ -52,6 +64,10 @@ public final class VaultAuthenticatorItem {
 
     public TotpConfig getTotp() {
         return totp;
+    }
+
+    public String getCategory() {
+        return category;
     }
 
     public String generateCode(long epochSeconds) throws VaultException {
@@ -82,12 +98,13 @@ public final class VaultAuthenticatorItem {
                 && sourceType == that.sourceType
                 && Objects.equals(issuer, that.issuer)
                 && Objects.equals(account, that.account)
-                && Objects.equals(totp, that.totp);
+                && Objects.equals(totp, that.totp)
+                && Objects.equals(category, that.category);
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(entryId, sourceType, issuer, account, totp);
+        return Objects.hash(entryId, sourceType, issuer, account, totp, category);
     }
 
     @Override

@@ -68,6 +68,10 @@ public final class TotpSessionState {
             return item.getAccount();
         }
 
+        public String getCategory() {
+            return item.getCategory();
+        }
+
         public String getDisplayLabel() {
             String issuer = item.getIssuer().trim();
             String account = item.getAccount().trim();
