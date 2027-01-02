@@ -7,6 +7,9 @@ import android.hardware.biometrics.BiometricPrompt;
 import android.os.Build;
 import android.os.CancellationSignal;
 
+import androidx.annotation.ChecksSdkIntAtLeast;
+import androidx.annotation.RequiresApi;
+
 import java.util.Objects;
 import java.util.concurrent.Executor;
 
@@ -51,6 +54,7 @@ public final class VaultBiometricPrompt {
     /**
      * Pure-Java API level check matching {@code BrowserHomeActivity}'s API 28 gating pattern.
      */
+    @ChecksSdkIntAtLeast(api = MIN_BIOMETRIC_API)
     public static boolean isApiSupported() {
         return isApiSupported(Build.VERSION.SDK_INT);
     }
@@ -128,6 +132,7 @@ public final class VaultBiometricPrompt {
         }
     }
 
+    @RequiresApi(29)
     private static final class Api29Manager {
         @SuppressWarnings("deprecation")
         static Availability check(Context context) {
@@ -139,6 +144,7 @@ public final class VaultBiometricPrompt {
         }
     }
 
+    @RequiresApi(30)
     private static final class Api30Manager {
         static Availability check(Context context) {
             BiometricManager bm = context.getSystemService(BiometricManager.class);
@@ -162,6 +168,7 @@ public final class VaultBiometricPrompt {
         }
     }
 
+    @RequiresApi(28)
     private static final class Api28Prompt {
         static CancellationSignal authenticate(
                 Context context,

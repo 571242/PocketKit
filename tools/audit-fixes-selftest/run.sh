@@ -27,7 +27,12 @@ if [ -n "$EXIF_AAR" ] && [ ! -f "$EXIF_JAR" ]; then
 fi
 # core/PinyinTool 用 icu4j
 ICU="$(find_gradle_artifact "com.ibm.icu" "icu4j-*.jar")"
-CP="$(join_cp "$ANDROID_JAR" "$([ -f "$EXIF_JAR" ] && echo "$EXIF_JAR" || true)" "$ICU")"
+# vault/SensitiveClipboardHelper 等依赖 androidx.annotation（如 @RequiresApi）
+ANNOTATION_JAR="$(find_gradle_artifact "androidx.annotation/annotation-jvm" "annotation-jvm-*.jar")"
+if [ -z "$ANNOTATION_JAR" ]; then
+  ANNOTATION_JAR="$(find_gradle_artifact "androidx.annotation/annotation" "annotation-*.jar")"
+fi
+CP="$(join_cp "$ANDROID_JAR" "$([ -f "$EXIF_JAR" ] && echo "$EXIF_JAR" || true)" "$ICU" "$ANNOTATION_JAR")"
 
 echo "=== 1/3 编译被测源码（真实编译检查，50+ 个 core 文件一并编）==="
 FILES=()
