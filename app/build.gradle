@@ -89,6 +89,12 @@ android {
             }
         }
     }
+    lint {
+        baseline = file('lint-baseline.xml')
+        abortOnError = true
+        htmlReport = true
+        xmlReport = true
+    }
 }
 
 dependencies {
