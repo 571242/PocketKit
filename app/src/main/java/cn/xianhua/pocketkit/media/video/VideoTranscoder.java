@@ -37,7 +37,7 @@ public final class VideoTranscoder {
     private static final long CODEC_TIMEOUT_US = 10_000L;
     static final long B_FRAME_REORDER_MARGIN_US = 500_000L;
 
-    static long reorderLimitUs(long segEndUs) {
+    public static long reorderLimitUs(long segEndUs) {
         if (segEndUs >= Long.MAX_VALUE - B_FRAME_REORDER_MARGIN_US) {
             return Long.MAX_VALUE;
         }

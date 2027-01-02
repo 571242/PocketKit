@@ -1,6 +1,7 @@
 package cn.xianhua.pocketkit.device;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import cn.xianhua.pocketkit.device.RulerTool.ScaleMode;
@@ -134,5 +135,138 @@ public final class RulerToolLogicTest {
         assertTrue("Card should stay within usable bounds", wideCy >= clearance && wideCy <= usable - clearance);
         assertTrue("Card should avoid y1 in wide span", Math.abs(wideCy - 100f) >= clearance);
         assertTrue("Card should avoid y2 in wide span", Math.abs(wideCy - 900f) >= clearance);
+    }
+
+    @Test
+    public void pickOverlayTopRespectsSafeTopInsetAndRelocatesWhenCursorOverlaps() {
+        float safeTop = 80f;
+        float usable = 1000f;
+        float hudH = 200f;
+        float topMargin = 24f;
+        float bottomReserve = 76f;
+        float cursorPad = 32f;
+
+        // Cursor far from top -> HUD stays below safeTopInset
+        float topSlot = RulerTool.pickOverlayTop(
+                safeTop, usable, hudH, topMargin, bottomReserve, cursorPad, false, 600f, 600f);
+        assertEquals(safeTop + topMargin, topSlot, 0.001f);
+
+        // Single cursor overlapping top HUD -> relocates above bottom reserve
+        float bottomSlot = RulerTool.pickOverlayTop(
+                safeTop, usable, hudH, topMargin, bottomReserve, cursorPad, false, 180f, 180f);
+        assertEquals(usable - hudH - bottomReserve, bottomSlot, 0.001f);
+
+        // Caliper cursor y2 overlapping top HUD -> relocates above bottom reserve
+        float caliperBottomSlot = RulerTool.pickOverlayTop(
+                safeTop, usable, hudH, topMargin, bottomReserve, cursorPad, true, 700f, 220f);
+        assertEquals(usable - hudH - bottomReserve, caliperBottomSlot, 0.001f);
+
+        // Very short split-screen height where bottom slot is not below top slot -> stays at top
+        float tightSlot = RulerTool.pickOverlayTop(
+                safeTop, 300f, hudH, topMargin, bottomReserve, cursorPad, false, 150f, 150f);
+        assertEquals(safeTop + topMargin, tightSlot, 0.001f);
+    }
+
+    @Test
+    public void cardCenterYRespectsSafeTopInset() {
+        float usable = 1000f;
+        float cardH = 160f;
+        float margin = 20f;
+        float topInset = 120f;
+        float minCenter = topInset + cardH / 2f + margin;
+
+        // Single cursor near bottom-middle pushing card upward must not cross safeTopInset
+        float singleCy = RulerTool.pickCardCenterY(
+                usable, cardH, margin, topInset, Float.NaN, Float.NaN, false, 480f, 480f);
+        assertTrue("Card top must clear safeTopInset + margin", singleCy >= minCenter);
+
+        // Caliper lines near bottom pushing card to minCenter must still clear safeTopInset
+        float caliperCy = RulerTool.pickCardCenterY(
+                usable, cardH, margin, topInset, Float.NaN, Float.NaN, true, 500f, 800f);
+        assertTrue("Caliper card top must clear safeTopInset + margin", caliperCy >= minCenter);
+    }
+
+    @Test
+    public void cardCenterYAvoidsTopAndBottomLevelHud() {
+        float usable = 1200f;
+        float cardH = 176f;
+        float margin = 28f;
+        float topInset = 90f;
+        float hudH = 220f;
+        float clearance = cardH / 2f + margin;
+
+        // Top HUD [114, 334] with single cursor at 560 -> card should avoid both HUD and cursor
+        float topHudTop = RulerTool.pickOverlayTop(
+                topInset, usable, hudH, 24f, 76f, 32f, false, 560f, 560f);
+        float topHudBottom = topHudTop + hudH;
+        float singleCy = RulerTool.pickCardCenterY(
+                usable, cardH, margin, topInset, topHudTop, topHudBottom, false, 560f, 560f);
+        assertTrue("Card should clear single cursor", Math.abs(singleCy - 560f) >= clearance);
+        assertTrue("Card should not overlap top HUD",
+                singleCy + cardH / 2f <= topHudTop || singleCy - cardH / 2f >= topHudBottom);
+
+        // Cursor near top (180) moves HUD to bottom [904, 1124]; caliper y2 at 720 -> card clears both
+        float bottomHudTop = RulerTool.pickOverlayTop(
+                topInset, usable, hudH, 24f, 76f, 32f, true, 180f, 720f);
+        float bottomHudBottom = bottomHudTop + hudH;
+        assertTrue("HUD should relocate to bottom", bottomHudTop > topInset + 24f);
+        float caliperCy = RulerTool.pickCardCenterY(
+                usable, cardH, margin, topInset, bottomHudTop, bottomHudBottom, true, 180f, 720f);
+        assertTrue("Card should clear caliper y1", Math.abs(caliperCy - 180f) >= clearance);
+        assertTrue("Card should clear caliper y2", Math.abs(caliperCy - 720f) >= clearance);
+        assertTrue("Card should not overlap bottom HUD",
+                caliperCy + cardH / 2f <= bottomHudTop || caliperCy - cardH / 2f >= bottomHudBottom);
+    }
+
+    @Test
+    public void cardCenterYAvoidsSensorNotice() {
+        float usable = 900f;
+        float cardH = 176f;
+        float margin = 28f;
+        float topInset = 80f;
+        float noticeH = 68f;
+        float clearance = cardH / 2f + margin;
+
+        // Sensor notice stays at top [104, 172], cursor near 430 -> card avoids both
+        float noticeTop = RulerTool.pickOverlayTop(
+                topInset, usable, noticeH, 24f, 76f, 24f, false, 430f, 430f);
+        float noticeBottom = noticeTop + noticeH;
+        float cy = RulerTool.pickCardCenterY(
+                usable, cardH, margin, topInset, noticeTop, noticeBottom, false, 430f, 430f);
+        assertTrue("Card should clear cursor", Math.abs(cy - 430f) >= clearance);
+        assertTrue("Card should clear sensor notice",
+                cy + cardH / 2f <= noticeTop || cy - cardH / 2f >= noticeBottom);
+    }
+
+    @Test
+    public void cardCenterYTightHeightPrefersZeroOverlayOverlapAndClampsSafely() {
+        // Space fits HUD + card without overlap, though cursor cannot also be cleared
+        float usable = 520f;
+        float cardH = 160f;
+        float margin = 20f;
+        float topInset = 40f;
+        float hudTop = 60f;
+        float hudBottom = 260f;
+        float cy = RulerTool.pickCardCenterY(
+                usable, cardH, margin, topInset, hudTop, hudBottom, false, 360f, 360f);
+        assertTrue("Card should stay within safe vertical bounds",
+                cy >= topInset + cardH / 2f + margin && cy <= usable - cardH / 2f - margin);
+        assertTrue("Card should prefer zero overlap with HUD in tight height",
+                cy - cardH / 2f >= hudBottom || cy + cardH / 2f <= hudTop);
+
+        // Extreme split-screen where minCenter >= maxCenter -> centers inside [topInset, usable]
+        float extremeCy = RulerTool.pickCardCenterY(
+                220f, 160f, 20f, 60f, 80f, 180f, false, 140f, 140f);
+        assertEquals((60f + 220f) * 0.5f, extremeCy, 0.001f);
+    }
+
+    @Test
+    public void horizontalSpansOverlapDetectsIntersectionOnly() {
+        assertTrue(RulerTool.horizontalSpansOverlap(100f, 300f, 200f, 400f));
+        assertTrue(RulerTool.horizontalSpansOverlap(100f, 300f, 120f, 280f));
+        // Touching edges or separated on wide screens do not overlap
+        assertFalse(RulerTool.horizontalSpansOverlap(100f, 300f, 300f, 500f));
+        assertFalse(RulerTool.horizontalSpansOverlap(500f, 700f, 100f, 300f));
+        assertFalse(RulerTool.horizontalSpansOverlap(Float.NaN, 300f, 100f, 400f));
     }
 }

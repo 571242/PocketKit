@@ -18,6 +18,7 @@ public final class VaultFilter {
         ALL,
         CREDENTIALS,
         SECURE_NOTES,
+        TOTP,
         CATEGORY
     }
 
@@ -80,6 +81,8 @@ public final class VaultFilter {
                 return entry.getType() == VaultEntry.Type.CREDENTIAL;
             case SECURE_NOTES:
                 return entry.getType() == VaultEntry.Type.SECURE_NOTE;
+            case TOTP:
+                return entry.getType() == VaultEntry.Type.TOTP;
             case CATEGORY:
                 if (catTarget.isEmpty()) return true;
                 String cat = normalizeCategory(entry.getCategory());
@@ -96,6 +99,8 @@ public final class VaultFilter {
     private static boolean matchesQuery(VaultEntry entry, String lowerQuery) {
         if (containsIgnoreCase(entry.getTitle(), lowerQuery)) return true;
         if (containsIgnoreCase(entry.getUsername(), lowerQuery)) return true;
+        if (containsIgnoreCase(entry.getIssuer(), lowerQuery)) return true;
+        if (containsIgnoreCase(entry.getAccount(), lowerQuery)) return true;
         if (containsIgnoreCase(entry.getUrl(), lowerQuery)) return true;
         if (containsIgnoreCase(entry.getCategory(), lowerQuery)) return true;
         if (containsIgnoreCase(entry.getNotes(), lowerQuery)) return true;

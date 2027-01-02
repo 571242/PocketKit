@@ -8,6 +8,8 @@ import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
 import cn.xianhua.pocketkit.LocalToolsActivity;
+import cn.xianhua.pocketkit.TestPaths;
+import cn.xianhua.pocketkit.ToolUi;
 import cn.xianhua.pocketkit.local.AiApiChatTool;
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
@@ -287,6 +289,77 @@ public final class AiApiChatTest {
         assertTrue(html.contains("<code>code</code>"));
         assertFalse("Raw script tag must be escaped", html.contains("<script>"));
         assertTrue(html.contains("&lt;script&gt;"));
+    }
+
+    @Test
+    public void testDangerColorsMeetWcagAaInDarkAndLightThemes() {
+        int darkSurface = 0xFF1B293E;
+        int darkBase = 0xFF101B2B;
+        int darkInk = 0xFFE7EEFC;
+        int lightSurface = 0xFFFFFFFF;
+        int lightBase = 0xFFF3F6FB;
+        int lightInk = 0xFF172D4D;
+
+        int darkDanger = AiApiChatTool.dangerForegroundColor(darkSurface);
+        int lightDanger = AiApiChatTool.dangerForegroundColor(lightSurface);
+        assertEquals(0xFFF2B8B5, darkDanger);
+        assertEquals(0xFFB3261E, lightDanger);
+
+        assertTrue("Dark destructive button contrast must be >= 4.5:1",
+                ToolUi.contrastRatio(darkDanger, darkSurface) >= 4.5);
+        assertTrue("Light destructive button contrast must be >= 4.5:1",
+                ToolUi.contrastRatio(lightDanger, lightSurface) >= 4.5);
+
+        int darkErrorTint = AiApiChatTool.errorCardTintColor(darkSurface);
+        int lightErrorTint = AiApiChatTool.errorCardTintColor(lightSurface);
+        assertEquals(0x1AF2B8B5, darkErrorTint);
+        assertEquals(0x1AB3261E, lightErrorTint);
+
+        int darkErrorCardBg = compositeOver(darkErrorTint, darkBase);
+        int lightErrorCardBg = compositeOver(lightErrorTint, lightBase);
+        assertTrue("Dark error header contrast over tinted error card must be >= 4.5:1",
+                ToolUi.contrastRatio(darkDanger, darkErrorCardBg) >= 4.5);
+        assertTrue("Dark error body contrast over tinted error card must be >= 4.5:1",
+                ToolUi.contrastRatio(darkInk, darkErrorCardBg) >= 4.5);
+        assertTrue("Light error header contrast over tinted error card must be >= 4.5:1",
+                ToolUi.contrastRatio(lightDanger, lightErrorCardBg) >= 4.5);
+        assertTrue("Light error body contrast over tinted error card must be >= 4.5:1",
+                ToolUi.contrastRatio(lightInk, lightErrorCardBg) >= 4.5);
+    }
+
+    @Test
+    public void testDialogLifecycleAndCopyTargetContractsInSource() throws Exception {
+        String source = TestPaths.readRepoFile(
+                "app/src/main/java/cn/xianhua/pocketkit/local/AiApiChatTool.java");
+
+        assertTrue("AiApiChatTool must track activeDialog", source.contains("private AlertDialog activeDialog;"));
+        assertTrue("AiApiChatTool must guard dialog display with isFinishing()", source.contains("host.isFinishing()"));
+        assertTrue("AiApiChatTool must guard dialog display with isDestroyed()", source.contains("host.isDestroyed()"));
+        assertTrue("AiApiChatTool must dismiss active dialog before showing another", source.contains("dismissActiveDialog();"));
+        assertTrue("AiApiChatTool must clear activeDialog on dismiss", source.contains("setOnDismissListener("));
+        assertTrue("AiApiChatTool must catch detached window exceptions on dismiss",
+                source.contains("IllegalArgumentException"));
+
+        int releaseIdx = source.indexOf("public void release()");
+        assertTrue("release() must exist", releaseIdx >= 0);
+        int releaseEnd = source.indexOf("\n    }", releaseIdx);
+        assertTrue("release() body must be well-formed", releaseEnd > releaseIdx);
+        String releaseBody = source.substring(releaseIdx, releaseEnd);
+        assertTrue("release() must call dismissActiveDialog()", releaseBody.contains("dismissActiveDialog();"));
+
+        assertTrue("copyBtn must enforce 48dp height via ToolUi.touch", source.contains("ToolUi.touch(copyBtn,"));
+        assertTrue("copyBtn must enforce 48dp minWidth", source.contains("copyBtn.setMinWidth("));
+        assertTrue("copyBtn must enforce 48dp minimumWidth", source.contains("copyBtn.setMinimumWidth("));
+        assertTrue("copyBtn must set descriptive Chinese contentDescription",
+                source.contains("copyBtn.setContentDescription(msg.isUser() ? \"复制用户消息\" : \"复制助手回复\")"));
+    }
+
+    private static int compositeOver(int fgArgb, int bgRgb) {
+        double alpha = ((fgArgb >>> 24) & 0xFF) / 255.0;
+        int r = (int) Math.round(alpha * ((fgArgb >> 16) & 0xFF) + (1.0 - alpha) * ((bgRgb >> 16) & 0xFF));
+        int g = (int) Math.round(alpha * ((fgArgb >> 8) & 0xFF) + (1.0 - alpha) * ((bgRgb >> 8) & 0xFF));
+        int b = (int) Math.round(alpha * (fgArgb & 0xFF) + (1.0 - alpha) * (bgRgb & 0xFF));
+        return 0xFF000000 | (r << 16) | (g << 8) | b;
     }
 
     @Test

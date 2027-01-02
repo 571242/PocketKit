@@ -30,18 +30,36 @@ public final class LabsSheet {
     private final Activity activity;
     private final SharedPreferences prefs;
     private final List<ToolRegistry.Entry> allTools;
-    private final int ink, muted, surface, accent;
+    private final int ink, muted, surface, surfaceTonal, accent, outline;
     private final Listener listener;
 
     public LabsSheet(Activity activity, SharedPreferences prefs, List<ToolRegistry.Entry> allTools,
+                     ToolUi.Palette palette, Listener listener) {
+        this.activity = activity;
+        this.prefs = prefs;
+        this.allTools = allTools;
+        ToolUi.Palette p = palette != null ? palette : ToolUi.Palette.from(activity.getResources().getConfiguration());
+        this.ink = p.ink;
+        this.muted = p.muted;
+        this.surface = p.surface;
+        this.surfaceTonal = p.surfaceTonal;
+        this.accent = p.accent;
+        this.outline = p.outline;
+        this.listener = listener;
+    }
+
+    public LabsSheet(Activity activity, SharedPreferences prefs, List<ToolRegistry.Entry> allTools,
                      int ink, int muted, int surface, int accent, Listener listener) {
+        ToolUi.Palette p = ToolUi.Palette.of(ToolUi.relativeLuminance(surface) < 0.30);
         this.activity = activity;
         this.prefs = prefs;
         this.allTools = allTools;
         this.ink = ink;
         this.muted = muted;
         this.surface = surface;
+        this.surfaceTonal = p.surfaceTonal;
         this.accent = accent;
+        this.outline = p.outline;
         this.listener = listener;
     }
 
@@ -69,7 +87,7 @@ public final class LabsSheet {
         toggleRow.setOrientation(LinearLayout.HORIZONTAL);
         toggleRow.setGravity(Gravity.CENTER_VERTICAL);
         toggleRow.setPadding(dp(12), dp(10), dp(12), dp(10));
-        toggleRow.setBackground(ToolUi.fill(surface, dp(12), Color.TRANSPARENT, 0));
+        toggleRow.setBackground(ToolUi.fill(surfaceTonal, dp(12), outline, dp(1)));
 
         LinearLayout toggleCopy = new LinearLayout(activity);
         toggleCopy.setOrientation(LinearLayout.VERTICAL);
@@ -102,7 +120,7 @@ public final class LabsSheet {
                 row.setOrientation(LinearLayout.VERTICAL);
                 row.setPadding(dp(14), dp(12), dp(14), dp(12));
                 row.setFocusable(true);
-                row.setBackground(ToolUi.ripple(activity, surface, dp(12), Color.TRANSPARENT, 0));
+                row.setBackground(ToolUi.ripple(activity, surfaceTonal, dp(12), outline, dp(1)));
 
                 TextView title = caption(entry.name + "  ·  " + entry.id, ink, 15, true);
                 row.addView(title);
