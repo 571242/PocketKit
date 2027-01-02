@@ -185,7 +185,7 @@ public final class ManagerActivity extends BaseToolActivity {
         filter.setHint("即时筛选激活窗口文件名…");
         ToolUi.text(filter, ink, 13.5f);
         filter.setSingleLine(true);
-        filterRow.addView(filter, new LinearLayout.LayoutParams(0, dp(42), 1f));
+        filterRow.addView(filter, new LinearLayout.LayoutParams(0, dp(48), 1f));
         Button clearFilterBtn = new Button(this);
         clearFilterBtn.setText("收起");
         clearFilterBtn.setAllCaps(false);
@@ -275,8 +275,8 @@ public final class ManagerActivity extends BaseToolActivity {
         b.setAllCaps(false);
         b.setMinWidth(0);
         b.setMinimumWidth(0);
-        b.setMinHeight(dp(42));
-        b.setMinimumHeight(dp(42));
+        b.setMinHeight(dp(48));
+        b.setMinimumHeight(dp(48));
         b.setPadding(dp(9), dp(2), dp(9), dp(2));
         b.setStateListAnimator(null);
         b.setBackground(ToolUi.ripple(this, Color.TRANSPARENT, dp(8), Color.TRANSPARENT, 0));

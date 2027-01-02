@@ -240,7 +240,7 @@ public final class MtHexEditor {
                     int nibble = row * 8 + col;
                     Button key = theme.chipButton(host, hex, () -> onHexNibblePressed(nibble));
                     key.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-                    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, MtTheme.dp(host, 38), 1f);
+                    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, MtTheme.dp(host, 48), 1f);
                     if (col > 0) lp.leftMargin = MtTheme.dp(host, 4);
                     line.addView(key, lp);
                 }
@@ -258,12 +258,12 @@ public final class MtHexEditor {
             Button asciiBtn = theme.chipButton(host, "填 ASCII 字符", this::showAsciiInput);
             Button hideBtn = theme.chipButton(host, "收起键盘", this::toggleEditMode);
 
-            LinearLayout.LayoutParams itemLp = new LinearLayout.LayoutParams(0, MtTheme.dp(host, 36), 1f);
+            LinearLayout.LayoutParams itemLp = new LinearLayout.LayoutParams(0, MtTheme.dp(host, 48), 1f);
             itemLp.rightMargin = MtTheme.dp(host, 4);
             navRow.addView(prev, itemLp);
             navRow.addView(next, new LinearLayout.LayoutParams(itemLp));
             navRow.addView(asciiBtn, new LinearLayout.LayoutParams(itemLp));
-            navRow.addView(hideBtn, new LinearLayout.LayoutParams(0, MtTheme.dp(host, 36), 1f));
+            navRow.addView(hideBtn, new LinearLayout.LayoutParams(0, MtTheme.dp(host, 48), 1f));
             panel.addView(navRow, navLp);
             return panel;
         }

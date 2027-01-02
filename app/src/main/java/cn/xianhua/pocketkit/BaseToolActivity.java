@@ -1,17 +1,24 @@
 package cn.xianhua.pocketkit;
 
 import android.app.Activity;
+import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.ClipboardManager;
+import android.content.Intent;
+import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.os.Build;
 import android.os.Bundle;
+import android.text.TextUtils;
+import android.text.method.LinkMovementMethod;
+import android.text.util.Linkify;
 import android.view.View;
 import android.view.WindowInsets;
 import android.widget.*;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicLong;
 
 /** 工具页面共享原生界面骨架，统一负责深浅色配色、状态栏与输入法边距及结果输出。 */
 public abstract class BaseToolActivity extends Activity {
@@ -22,7 +29,11 @@ public abstract class BaseToolActivity extends Activity {
     protected boolean dark;
     protected int ink, muted, surface, accent, outline;
     private TextView output;
+    private ScrollView scrollView;
+    private ProgressBar progressBar;
     private Button copyOutputBtn;
+    private Button shareOutputBtn;
+    private final AtomicLong activeJobToken = new AtomicLong(0L);
     private int nextFieldId = 1100;
 
     public interface Work { void run() throws Exception; }
@@ -69,6 +80,8 @@ public abstract class BaseToolActivity extends Activity {
         title.setText(pageTitle);
         ToolUi.text(title, ink, 21);
         title.setTypeface(null, android.graphics.Typeface.BOLD);
+        title.setMaxLines(1);
+        title.setEllipsize(TextUtils.TruncateAt.END);
         header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
 
         copyOutputBtn = new Button(this);
@@ -77,13 +90,34 @@ public abstract class BaseToolActivity extends Activity {
         ToolUi.text(copyOutputBtn, accent, 13);
         ToolUi.touch(copyOutputBtn, dp(48));
         copyOutputBtn.setMinHeight(dp(48));
-        copyOutputBtn.setPadding(dp(12), 0, dp(12), 0);
+        copyOutputBtn.setPadding(dp(10), 0, dp(10), 0);
         copyOutputBtn.setBackground(ToolUi.ripple(this, Color.TRANSPARENT, dp(12), outline, dp(1)));
         copyOutputBtn.setVisibility(View.GONE);
         copyOutputBtn.setOnClickListener(v -> copyOutputToClipboard());
         header.addView(copyOutputBtn, new LinearLayout.LayoutParams(-2, dp(48)));
 
+        shareOutputBtn = new Button(this);
+        shareOutputBtn.setText("分享");
+        shareOutputBtn.setAllCaps(false);
+        ToolUi.text(shareOutputBtn, accent, 13);
+        ToolUi.touch(shareOutputBtn, dp(48));
+        shareOutputBtn.setMinHeight(dp(48));
+        shareOutputBtn.setMinWidth(dp(48));
+        shareOutputBtn.setPadding(dp(10), 0, dp(10), 0);
+        shareOutputBtn.setBackground(ToolUi.ripple(this, Color.TRANSPARENT, dp(12), outline, dp(1)));
+        shareOutputBtn.setVisibility(View.GONE);
+        shareOutputBtn.setOnClickListener(v -> shareOutput());
+        LinearLayout.LayoutParams shareLp = new LinearLayout.LayoutParams(-2, dp(48));
+        shareLp.leftMargin = dp(6);
+        header.addView(shareOutputBtn, shareLp);
+
         root.addView(header);
+
+        progressBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        progressBar.setIndeterminate(true);
+        progressBar.setIndeterminateTintList(ColorStateList.valueOf(accent));
+        progressBar.setVisibility(View.GONE);
+        root.addView(progressBar, new LinearLayout.LayoutParams(-1, dp(4)));
         if (!"MainActivity".equals(getClass().getSimpleName())
                 && !getIntent().getBooleanExtra(WorkbenchTabBar.EXTRA_HIDE_TABS, false)) {
             HorizontalScrollView tabBar = WorkbenchTabBar.create(this, toolId, surface, accent, muted);
@@ -93,17 +127,21 @@ public abstract class BaseToolActivity extends Activity {
                 root.addView(tabBar, tabLp);
             }
         }
-        ScrollView scroll = new ScrollView(this);
-        scroll.setFillViewport(true);
+        scrollView = new ScrollView(this);
+        scrollView.setFillViewport(true);
         body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
         body.setPadding(0, dp(12), 0, dp(24));
-        scroll.addView(body);
-        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        scrollView.addView(body);
+        root.addView(scrollView, new LinearLayout.LayoutParams(-1, 0, 1));
 
         output = new TextView(this);
         ToolUi.text(output, ink, 16);
         output.setTextIsSelectable(true);
+        output.setAutoLinkMask(Linkify.WEB_URLS);
+        output.setLinksClickable(true);
+        output.setLinkTextColor(accent);
+        output.setMovementMethod(LinkMovementMethod.getInstance());
         output.setPadding(dp(14), dp(14), dp(14), dp(14));
         output.setBackground(ToolUi.fill(surface, dp(14), outline, dp(1)));
         setContentView(root);
@@ -122,6 +160,38 @@ public abstract class BaseToolActivity extends Activity {
             cm.setPrimaryClip(ClipData.newPlainText("拾用结果", content));
             Toast.makeText(this, "已复制结果到剪贴板", Toast.LENGTH_SHORT).show();
         }
+    }
+
+    private void shareOutput() {
+        CharSequence content = output == null ? null : output.getText();
+        String text = buildShareText(content);
+        if (text.isEmpty()) return;
+        Intent send = new Intent(Intent.ACTION_SEND);
+        send.setType("text/plain");
+        send.putExtra(Intent.EXTRA_TEXT, text);
+        try {
+            startActivity(Intent.createChooser(send, "分享结果"));
+        } catch (ActivityNotFoundException ex) {
+            Toast.makeText(this, "未找到可用的分享应用", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    static boolean isActionableOutput(CharSequence text) {
+        if (text == null) return false;
+        String trimmed = text.toString().trim();
+        return !trimmed.isEmpty() && !"正在处理…".equals(trimmed);
+    }
+
+    static boolean shouldAutoScrollOutput(CharSequence text) {
+        return isActionableOutput(text);
+    }
+
+    static boolean shouldHideProgress(long currentToken, long finishedToken) {
+        return currentToken == finishedToken;
+    }
+
+    static String buildShareText(CharSequence text) {
+        return isActionableOutput(text) ? text.toString().trim() : "";
     }
 
     protected int dp(float n) { return Math.round(n * getResources().getDisplayMetrics().density); }
@@ -168,9 +238,21 @@ public abstract class BaseToolActivity extends Activity {
             body.addView(output, lp);
         }
         output.setText(safe);
+        Linkify.addLinks(output, Linkify.WEB_URLS);
+        output.setMovementMethod(LinkMovementMethod.getInstance());
+        boolean actionable = isActionableOutput(safe);
         if (copyOutputBtn != null) {
-            boolean canCopy = !safe.trim().isEmpty() && !"正在处理…".equals(safe.trim());
-            copyOutputBtn.setVisibility(canCopy ? View.VISIBLE : View.GONE);
+            copyOutputBtn.setVisibility(actionable ? View.VISIBLE : View.GONE);
+        }
+        if (shareOutputBtn != null) {
+            shareOutputBtn.setVisibility(actionable ? View.VISIBLE : View.GONE);
+        }
+        if (shouldAutoScrollOutput(safe) && scrollView != null) {
+            scrollView.post(() -> {
+                if (isFinishing() || isDestroyed() || scrollView == null || output == null) return;
+                int targetY = Math.max(0, output.getTop() - dp(12));
+                scrollView.smoothScrollTo(0, targetY);
+            });
         }
     }
 
@@ -178,9 +260,40 @@ public abstract class BaseToolActivity extends Activity {
         String message = ex.getMessage(); show("未完成：" + (message == null || message.trim().isEmpty() ? ex.getClass().getSimpleName() : message));
     }
 
+    private void setProgressVisible(boolean visible) {
+        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+            UiLifecycle.runIfAlive(this, () -> setProgressVisible(visible));
+            return;
+        }
+        if (!UiLifecycle.isAlive(this) || progressBar == null) return;
+        progressBar.setVisibility(visible ? View.VISIBLE : View.GONE);
+    }
+
+    private void finishBackgroundJob(long token) {
+        if (!UiLifecycle.isAlive(this)) return;
+        if (shouldHideProgress(activeJobToken.get(), token)) {
+            setProgressVisible(false);
+        }
+    }
+
     protected void background(Work job) {
+        long token = activeJobToken.incrementAndGet();
+        setProgressVisible(true);
         show("正在处理…");
-        workers.execute(() -> { try { job.run(); } catch (Exception | LinkageError ex) { UiLifecycle.runIfAlive(this, () -> fail(ex)); } });
+        try {
+            workers.execute(() -> {
+                try {
+                    job.run();
+                } catch (Exception | LinkageError ex) {
+                    UiLifecycle.runIfAlive(this, () -> fail(ex));
+                } finally {
+                    UiLifecycle.runIfAlive(this, () -> finishBackgroundJob(token));
+                }
+            });
+        } catch (RuntimeException ex) {
+            finishBackgroundJob(token);
+            fail(ex);
+        }
     }
 
     @Override protected void onDestroy() { workers.shutdownNow(); super.onDestroy(); }

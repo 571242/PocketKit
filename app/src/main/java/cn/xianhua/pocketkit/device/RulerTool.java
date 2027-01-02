@@ -292,7 +292,7 @@ public final class RulerTool {
                 applyManualChange.run();
             }
         });
-        ui.body().addView(bar, new LinearLayout.LayoutParams(-1, ui.dp(36)));
+        ui.body().addView(bar, new LinearLayout.LayoutParams(-1, ui.dp(48)));
 
         // 微调按钮行
         LinearLayout adjustRow = new LinearLayout(act);
@@ -323,11 +323,11 @@ public final class RulerTool {
         });
 
         int btnMargin = ui.dp(4);
-        LinearLayout.LayoutParams p1 = new LinearLayout.LayoutParams(0, ui.dp(40), 1f);
+        LinearLayout.LayoutParams p1 = new LinearLayout.LayoutParams(0, ui.dp(48), 1f);
         p1.setMargins(btnMargin, 0, btnMargin, 0);
         adjustRow.addView(btnMinus, p1);
         adjustRow.addView(btnPlus, p1);
-        LinearLayout.LayoutParams p2 = new LinearLayout.LayoutParams(0, ui.dp(40), 1.2f);
+        LinearLayout.LayoutParams p2 = new LinearLayout.LayoutParams(0, ui.dp(48), 1.2f);
         p2.setMargins(btnMargin, 0, btnMargin, 0);
         adjustRow.addView(btnReset, p2);
         ui.body().addView(adjustRow, new LinearLayout.LayoutParams(-1, -2));
@@ -956,8 +956,8 @@ public final class RulerTool {
             b.setSingleLine(true);
             b.setMinWidth(0);
             b.setMinimumWidth(0);
-            b.setMinHeight(dpInt(36));
-            b.setMinimumHeight(dpInt(36));
+            b.setMinHeight(dpInt(48));
+            b.setMinimumHeight(dpInt(48));
             int padH = dpInt(10);
             int padV = dpInt(6);
             b.setPadding(padH, padV, padH, padV);
@@ -2408,7 +2408,7 @@ public final class RulerTool {
                 chip.setMinWidth(0);
                 chip.setMinimumWidth(0);
                 chip.setOnClickListener(v -> selectPreset(preset));
-                LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-2, dp(context, 36));
+                LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-2, dp(context, 48));
                 if (i > 0) clp.leftMargin = chipGap;
                 presetStrip.addView(chip, clp);
                 presetButtons[i] = chip;
@@ -2452,12 +2452,12 @@ public final class RulerTool {
             Button applyCustomBtn = createSmallButton(context, "应用", Color.parseColor("#26383B"),
                     () -> applyCustomInputText(customInput.getText() == null ? "" : customInput.getText().toString()));
 
-            LinearLayout.LayoutParams inputLp = new LinearLayout.LayoutParams(dp(context, 108), dp(context, 36));
+            LinearLayout.LayoutParams inputLp = new LinearLayout.LayoutParams(dp(context, 108), dp(context, 48));
             customRow.addView(customInput, inputLp);
             LinearLayout.LayoutParams hintLp = new LinearLayout.LayoutParams(0, -2, 1f);
             hintLp.leftMargin = dp(context, 8);
             customRow.addView(customHint, hintLp);
-            LinearLayout.LayoutParams applyLp = new LinearLayout.LayoutParams(-2, dp(context, 36));
+            LinearLayout.LayoutParams applyLp = new LinearLayout.LayoutParams(-2, dp(context, 48));
             applyLp.leftMargin = dp(context, 6);
             customRow.addView(applyCustomBtn, applyLp);
 
@@ -2496,7 +2496,7 @@ public final class RulerTool {
                     applyCalibration(pxPerMm[0]);
                 }
             });
-            addView(bar, new LinearLayout.LayoutParams(-1, dp(context, 40)));
+            addView(bar, new LinearLayout.LayoutParams(-1, dp(context, 48)));
 
             LinearLayout row = new LinearLayout(context);
             row.setOrientation(HORIZONTAL);

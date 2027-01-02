@@ -118,7 +118,7 @@ public final class TicketRecorderService extends Service {
         closeButton = button("取消", v -> closeBar());
         closeButton.setContentDescription("取消取点，或取消本次录制并关闭悬浮栏");
         closeButton.setTextColor(WARN);
-        header.addView(closeButton, new LinearLayout.LayoutParams(dp(72), dp(40)));
+        header.addView(closeButton, new LinearLayout.LayoutParams(dp(72), dp(48)));
         statusText = label("", 11, INK);
         statusText.setMaxLines(4);
         header.addView(statusText, new LinearLayout.LayoutParams(0, CHILD, 1));
@@ -391,7 +391,7 @@ public final class TicketRecorderService extends Service {
     private LinearLayout buttonRow(Button left, Button right) {
         LinearLayout container = new LinearLayout(this);
         container.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout.LayoutParams first = new LinearLayout.LayoutParams(0, dp(44), 1);
+        LinearLayout.LayoutParams first = new LinearLayout.LayoutParams(0, dp(48), 1);
         first.setMargins(dp(3), dp(4), dp(3), 0);
         container.addView(left, first);
         container.addView(right, new LinearLayout.LayoutParams(first));

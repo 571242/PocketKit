@@ -42,9 +42,20 @@ public final class AnimeSearchTool {
     }
 
     /** 单张图片上传上限，避免把巨大相册原图直接推给第三方。 */
-    private static final int MAX_UPLOAD_BYTES = 8 * 1024 * 1024;
+    static final int MAX_UPLOAD_BYTES = 8 * 1024 * 1024;
 
     private static final String ENDPOINT = "https://api.trace.moe/search?anilistInfo";
+
+    static final class ImageTooLargeException extends java.io.IOException {
+        final long actualBytes;
+        final long maxBytes;
+
+        ImageTooLargeException(long actualBytes, long maxBytes) {
+            super(formatSizeLimitMessage(actualBytes, maxBytes));
+            this.actualBytes = actualBytes;
+            this.maxBytes = maxBytes;
+        }
+    }
 
     public static void build(Ui ui) {
         ui.note("选一张动画截图，本工具会把它上传到第三方服务 trace.moe 做画面检索。");
@@ -57,6 +68,9 @@ public final class AnimeSearchTool {
 
         final android.widget.TextView pickedLabel = (android.widget.TextView)
                 ui.note("已选图片：尚未选择");
+
+        final android.widget.TextView statusLabel = (android.widget.TextView)
+                ui.note("状态：尚未选择图片。");
 
         final Uri[] picked = {null};
         final String[] pickedName = {null};
@@ -88,7 +102,7 @@ public final class AnimeSearchTool {
             pick.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
             ui.requestActivityResult(pick, (resultCode, data) -> {
                 if (resultCode != android.app.Activity.RESULT_OK || data == null || data.getData() == null) {
-                    ui.note("已取消选择。");
+                    statusLabel.setText("状态：已取消选择。");
                     return;
                 }
                 Uri uri = data.getData();
@@ -96,7 +110,7 @@ public final class AnimeSearchTool {
                 picked[0] = uri;
                 pickedName[0] = name;
                 pickedLabel.setText("已选图片：" + name + "\n（尚未上传。点下面的按钮才会弹确认框）");
-                ui.note("已选中图片，但还没有上传。按「上传并搜索」才会出现确认框。");
+                statusLabel.setText("状态：已选中图片，尚未上传。按「上传并搜索」才会出现确认框。");
             });
         });
 
@@ -108,31 +122,37 @@ public final class AnimeSearchTool {
             // 先读字节与大小，用于在确认框里如实告知要上传多少数据。
             ui.background(() -> {
                 final byte[] bytes;
-                final String error;
+                final String mimeType;
                 try {
-                    bytes = readBytes(ui.activity().getContentResolver(), picked[0]);
-                    error = null;
+                    ContentResolver resolver = ui.activity().getContentResolver();
+                    bytes = readBytes(resolver, picked[0]);
+                    mimeType = detectImageMime(bytes, resolver.getType(picked[0]));
+                } catch (ImageTooLargeException ex) {
+                    final String msg = formatSizeLimitMessage(ex.actualBytes, ex.maxBytes);
+                    UiLifecycle.runIfAlive(ui.activity(), () -> ui.fail(new IllegalStateException(msg)));
+                    return;
                 } catch (Exception ex) {
                     UiLifecycle.runIfAlive(ui.activity(), () -> ui.fail(new IllegalStateException(
                             "读取图片失败：" + ex.getMessage())));
                     return;
                 }
-                if (error == null && bytes.length > MAX_UPLOAD_BYTES) {
-                    UiLifecycle.runIfAlive(ui.activity(), () -> ui.fail(new IllegalStateException(String.format(
-                            Locale.US, "图片太大（%s），超过单次上传上限 %s。请先裁剪或压缩后再试。",
-                            cn.xianhua.pocketkit.core.SizeFmt.bytes(bytes.length),
-                            cn.xianhua.pocketkit.core.SizeFmt.bytes(MAX_UPLOAD_BYTES)))));
-                    return;
-                }
-                UiLifecycle.runIfAlive(ui.activity(), () -> confirmAndUpload(ui, bytes, pickedName[0]));
+                UiLifecycle.runIfAlive(ui.activity(), () -> confirmAndUpload(ui, bytes, pickedName[0], mimeType));
             });
         });
 
         ui.show("先选图片，再按「上传并搜索」；确认框里点同意才会真正上传。");
     }
 
+    private static boolean isActivityUnavailable(android.app.Activity activity) {
+        return activity == null || activity.isFinishing() || activity.isDestroyed();
+    }
+
     /** 上传前的确认框。这是唯一的触发 POST 的入口。 */
-    private static void confirmAndUpload(Ui ui, byte[] bytes, String name) {
+    private static void confirmAndUpload(Ui ui, byte[] bytes, String name, String mimeType) {
+        android.app.Activity activity = ui.activity();
+        if (isActivityUnavailable(activity)) {
+            return;
+        }
         String message = "即将把这张图片上传到第三方服务器，用于画面检索（以图搜番）。\n\n"
                 + "上传目标：trace.moe（api.trace.moe），第三方服务，非本应用服务器\n"
                 + "上传内容：图片本身（" + cn.xianhua.pocketkit.core.SizeFmt.bytes(bytes.length) + "）\n"
@@ -141,49 +161,54 @@ public final class AnimeSearchTool {
                 + "配额：该服务每天约 100 次匿名额度，本次会占用 1 次\n\n"
                 + "请确认这张图片不含你不希望外传的内容（人脸、证件、私人聊天记录等）。";
 
-        new android.app.AlertDialog.Builder(ui.activity())
+        new android.app.AlertDialog.Builder(activity)
                 .setTitle("确认上传到第三方？")
                 .setMessage(message)
                 .setNegativeButton("取消（不上传）", (dialog, which) ->
                         ui.show("已取消，图片没有上传。"))
-                .setPositiveButton("同意并上传", (dialog, which) -> upload(ui, bytes))
+                .setPositiveButton("同意并上传", (dialog, which) -> upload(ui, bytes, mimeType))
                 .show();
     }
 
-    private static void upload(Ui ui, byte[] bytes) {
+    private static void upload(Ui ui, byte[] bytes, String mimeType) {
         ui.background(() -> {
-            Http.Response response = postImage(bytes);
+            Http.Response response = postImage(bytes, mimeType);
             UiLifecycle.runIfAlive(ui.activity(), () -> ui.show(render(response)));
         });
     }
 
     /** POST 原始图片字节。trace.moe 接受 body 直接为图片内容。 */
     static Http.Response postImage(byte[] bytes) {
+        return postImage(bytes, detectImageMime(bytes, null));
+    }
+
+    static Http.Response postImage(byte[] bytes, String mimeType) {
         java.net.HttpURLConnection connection = null;
         try {
+            String resolvedMime = detectImageMime(bytes, mimeType);
             connection = (java.net.HttpURLConnection) new java.net.URL(ENDPOINT).openConnection();
             connection.setRequestMethod("POST");
             connection.setConnectTimeout(10_000);
             connection.setReadTimeout(60_000);
             connection.setDoOutput(true);
             connection.setRequestProperty("User-Agent", Http.USER_AGENT);
-            connection.setRequestProperty("Content-Type", "image/jpeg");
+            connection.setRequestProperty("Content-Type", resolvedMime);
             connection.setFixedLengthStreamingMode(bytes.length);
             try (java.io.OutputStream out = connection.getOutputStream()) {
                 out.write(bytes);
             }
             int status = connection.getResponseCode();
-            InputStream in = status >= 400 ? connection.getErrorStream() : connection.getInputStream();
             ByteArrayOutputStream buffer = new ByteArrayOutputStream();
-            if (in != null) {
-                byte[] chunk = new byte[16 * 1024];
-                int read;
-                int total = 0;
-                while ((read = in.read(chunk)) > 0 && total < 2 * 1024 * 1024) {
-                    buffer.write(chunk, 0, read);
-                    total += read;
+            try (InputStream in = status >= 400 ? connection.getErrorStream() : connection.getInputStream()) {
+                if (in != null) {
+                    byte[] chunk = new byte[16 * 1024];
+                    int read;
+                    int total = 0;
+                    while ((read = in.read(chunk)) > 0 && total < 2 * 1024 * 1024) {
+                        buffer.write(chunk, 0, read);
+                        total += read;
+                    }
                 }
-                in.close();
             }
             return new Http.Response(status, new String(buffer.toByteArray(),
                     java.nio.charset.StandardCharsets.UTF_8), connection.getContentType(), null);
@@ -287,25 +312,119 @@ public final class AnimeSearchTool {
         return String.format(Locale.US, "%02d:%02d", total / 60, total % 60);
     }
 
-    private static byte[] readBytes(ContentResolver resolver, Uri uri) throws Exception {
-        try (InputStream in = resolver.openInputStream(uri);
-             ByteArrayOutputStream out = new ByteArrayOutputStream()) {
-            if (in == null) {
-                throw new java.io.IOException("无法打开所选图片");
+    static String formatSizeLimitMessage(long actualBytes, long maxBytes) {
+        if (actualBytes > maxBytes) {
+            return String.format(Locale.US,
+                    "图片太大（%s），超过单次上传上限 %s。请先裁剪或压缩后再试。",
+                    cn.xianhua.pocketkit.core.SizeFmt.bytes(actualBytes),
+                    cn.xianhua.pocketkit.core.SizeFmt.bytes(maxBytes));
+        }
+        return String.format(Locale.US,
+                "图片太大，超过单次上传上限 %s。请先裁剪或压缩后再试。",
+                cn.xianhua.pocketkit.core.SizeFmt.bytes(maxBytes));
+    }
+
+    /** 根据文件魔数或 URI MIME 类型识别图片格式，未知或截断时安全回退为 image/jpeg。 */
+    static String detectImageMime(byte[] bytes, String uriMimeType) {
+        if (bytes != null) {
+            if (bytes.length >= 8
+                    && (bytes[0] & 0xFF) == 0x89
+                    && bytes[1] == 0x50
+                    && bytes[2] == 0x4E
+                    && bytes[3] == 0x47
+                    && bytes[4] == 0x0D
+                    && bytes[5] == 0x0A
+                    && bytes[6] == 0x1A
+                    && bytes[7] == 0x0A) {
+                return "image/png";
             }
+            if (bytes.length >= 3
+                    && (bytes[0] & 0xFF) == 0xFF
+                    && (bytes[1] & 0xFF) == 0xD8
+                    && (bytes[2] & 0xFF) == 0xFF) {
+                return "image/jpeg";
+            }
+            if (bytes.length >= 6
+                    && bytes[0] == 'G'
+                    && bytes[1] == 'I'
+                    && bytes[2] == 'F'
+                    && bytes[3] == '8'
+                    && (bytes[4] == '7' || bytes[4] == '9')
+                    && bytes[5] == 'a') {
+                return "image/gif";
+            }
+            if (bytes.length >= 12
+                    && bytes[0] == 'R'
+                    && bytes[1] == 'I'
+                    && bytes[2] == 'F'
+                    && bytes[3] == 'F'
+                    && bytes[8] == 'W'
+                    && bytes[9] == 'E'
+                    && bytes[10] == 'B'
+                    && bytes[11] == 'P') {
+                return "image/webp";
+            }
+        }
+        if (uriMimeType != null) {
+            String normalized = uriMimeType.trim().toLowerCase(Locale.US);
+            if (normalized.startsWith("image/") && !normalized.equals("image/*")) {
+                return normalized;
+            }
+        }
+        return "image/jpeg";
+    }
+
+    static byte[] readBytesBounded(InputStream in, int maxBytes, long declaredSize) throws java.io.IOException {
+        if (in == null) {
+            throw new java.io.IOException("无法打开所选图片");
+        }
+        if (declaredSize > maxBytes) {
+            throw new ImageTooLargeException(declaredSize, maxBytes);
+        }
+        try (ByteArrayOutputStream out = new ByteArrayOutputStream()) {
             byte[] chunk = new byte[64 * 1024];
             int read;
-            int total = 0;
+            long total = 0;
             while ((read = in.read(chunk)) > 0) {
                 total += read;
                 // 超限时立刻停止读取，不把整个大图读进内存。
-                if (total > MAX_UPLOAD_BYTES) {
-                    throw new java.io.IOException("图片超过上限");
+                if (total > maxBytes) {
+                    throw new ImageTooLargeException(declaredSize > maxBytes ? declaredSize : -1L, maxBytes);
                 }
                 out.write(chunk, 0, read);
             }
             return out.toByteArray();
         }
+    }
+
+    private static byte[] readBytes(ContentResolver resolver, Uri uri) throws Exception {
+        long declaredSize = querySize(resolver, uri);
+        if (declaredSize > MAX_UPLOAD_BYTES) {
+            throw new ImageTooLargeException(declaredSize, MAX_UPLOAD_BYTES);
+        }
+        try (InputStream in = resolver.openInputStream(uri)) {
+            return readBytesBounded(in, MAX_UPLOAD_BYTES, declaredSize);
+        }
+    }
+
+    private static long querySize(ContentResolver resolver, Uri uri) {
+        Cursor cursor = null;
+        try {
+            cursor = resolver.query(uri, new String[]{OpenableColumns.SIZE}, null, null, null);
+            if (cursor != null && cursor.moveToFirst()) {
+                int index = cursor.getColumnIndex(OpenableColumns.SIZE);
+                if (index >= 0 && !cursor.isNull(index)) {
+                    return cursor.getLong(index);
+                }
+            }
+        } catch (Exception ignored) {
+            // 未知大小时在流读取阶段做上限拦截
+        } finally {
+            if (cursor != null) {
+                cursor.close();
+            }
+        }
+        return -1L;
     }
 
     private static String displayName(ContentResolver resolver, Uri uri) {

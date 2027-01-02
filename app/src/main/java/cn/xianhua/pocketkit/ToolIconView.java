@@ -89,6 +89,7 @@ public final class ToolIconView extends View {
                 case "A04": return "mosaic";
                 case "D03": return "key";
                 case "D06": return "vault";
+                case "D07": return "totp";
                 case "N02": return "incognito";
 
                 // 开发与文本
@@ -115,6 +116,7 @@ public final class ToolIconView extends View {
                 // 影音工作台
                 case "V01": case "048": case "V02": case "080": return "影音工作台";
                 case "V03": return "mic";
+                case "V04": return "timeline";
                 case "A08": return "anime";
                 default: break;
             }
@@ -133,6 +135,10 @@ public final class ToolIconView extends View {
                 line(c,5,13,5,19); line(c,10,8,10,24); line(c,16,4,16,28); line(c,22,10,22,22); line(c,27,13,27,19); break;
             case "mic":
                 c.drawRoundRect(11,4,21,18,5,5,paint); c.drawArc(7,10,25,24,0,180,false,paint); line(c,16,24,16,28); line(c,11,28,21,28); break;
+            case "timeline":
+                c.drawRoundRect(4,10,15,16,2,2,paint); c.drawRoundRect(18,10,28,16,2,2,paint);
+                c.drawRoundRect(8,20,24,26,2,2,paint); line(c,16,4,16,28);
+                path(c,13,4,19,4,16,8,13,4); break;
             case "图片处理": case "图片编辑":
                 c.drawRoundRect(4,5,28,27,4,4,paint); c.drawCircle(21,12,2,paint);
                 path(c,5,23,12,15,18,21,22,17,28,23); break;
@@ -248,6 +254,10 @@ public final class ToolIconView extends View {
                 c.drawCircle(11,16,5.5f,paint); line(c,16.5f,16,27,16); line(c,23,16,23,20); line(c,27,16,27,20); break;
             case "vault":
                 c.drawRoundRect(6,13,26,27,3,3,paint); c.drawArc(10,5,22,19,180,180,false,paint); c.drawCircle(16,20,2,paint); break;
+            case "totp":
+                c.drawArc(5,5,27,27,-90,270,false,paint); path(c,16,2,19,5,16,8);
+                c.drawRoundRect(11,13,21,22,2,2,paint); c.drawArc(13,9,19,15,180,180,false,paint);
+                c.drawCircle(16,17.5f,1.2f,paint); break;
             case "incognito":
                 line(c,4,15,28,15); path(c,8,15,11,7,21,7,24,15); c.drawCircle(11,21,3,paint); c.drawCircle(21,21,3,paint); line(c,14,21,18,21); break;
             case "scroll":

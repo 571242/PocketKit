@@ -63,7 +63,7 @@ public final class VibrateTool {
             @Override public void onStopTrackingTouch(SeekBar seekBar) {
             }
         });
-        ui.body().addView(bar, new android.widget.LinearLayout.LayoutParams(-1, ui.dp(40)));
+        ui.body().addView(bar, new android.widget.LinearLayout.LayoutParams(-1, ui.dp(48)));
 
         ui.button("振动一次", () -> {
             if (!v.hasVibrator()) {
@@ -105,7 +105,7 @@ public final class VibrateTool {
                 @Override public void onStopTrackingTouch(SeekBar seekBar) {
                 }
             });
-            ui.body().addView(amp, new android.widget.LinearLayout.LayoutParams(-1, ui.dp(40)));
+            ui.body().addView(amp, new android.widget.LinearLayout.LayoutParams(-1, ui.dp(48)));
             ui.button("用该振幅振动一次", () -> {
                 v.vibrate(VibrationEffect.createOneShot(duration[0], amplitude[0]));
                 ui.show(String.format(Locale.US, "已用振幅 %d 振动 %d 毫秒。", amplitude[0], duration[0]));

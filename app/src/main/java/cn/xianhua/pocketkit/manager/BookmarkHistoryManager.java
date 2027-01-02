@@ -162,7 +162,7 @@ public final class BookmarkHistoryManager {
         Button tabStorage = createTabButton("存储与常用");
         Button tabBookmarks = createTabButton("★ 书签收藏");
         Button tabHistory = createTabButton("🕒 访问历史");
-        LinearLayout.LayoutParams tabLp = new LinearLayout.LayoutParams(0, ToolUi.dp(activity, 40), 1);
+        LinearLayout.LayoutParams tabLp = new LinearLayout.LayoutParams(0, ToolUi.dp(activity, 48), 1);
         tabLp.setMargins(dp8 / 2, 0, dp8 / 2, 0);
         tabRow.addView(tabStorage, tabLp);
         tabRow.addView(tabBookmarks, tabLp);

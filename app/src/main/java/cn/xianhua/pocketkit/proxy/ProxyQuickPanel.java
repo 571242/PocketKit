@@ -117,6 +117,7 @@ public final class ProxyQuickPanel extends LinearLayout implements ProxyState.St
         headerRow.addView(expandBtn, new LinearLayout.LayoutParams(dp(48), dp(48)));
 
         toggleSwitch = new Switch(activity);
+        toggleSwitch.setContentDescription("代理总开关");
         toggleSwitch.setMinWidth(dp(48));
         toggleSwitch.setMinHeight(dp(48));
         toggleSwitch.setChecked(ProxyState.get().getStatus() == ProxyState.Status.CONNECTED);

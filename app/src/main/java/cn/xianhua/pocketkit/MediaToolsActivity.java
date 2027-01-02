@@ -295,7 +295,7 @@ public class MediaToolsActivity extends BaseToolActivity implements Host {
     @Override public CheckBox checkbox(String label, boolean checkedByDefault) {
         super.note(label);
         android.widget.CheckBox box = new android.widget.CheckBox(this);
-        box.setText("启用"); box.setTextColor(ink); box.setChecked(checkedByDefault); box.setMinHeight(dp(44));
+        box.setText("启用"); box.setTextColor(ink); box.setChecked(checkedByDefault); box.setMinHeight(dp(48));
         body.addView(box, new LinearLayout.LayoutParams(-1, -2));
         return box;
     }

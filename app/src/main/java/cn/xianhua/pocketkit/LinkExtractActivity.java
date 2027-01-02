@@ -22,6 +22,7 @@ import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.TextView;
+import android.widget.Toast;
 import cn.xianhua.pocketkit.media.MediaIo;
 import cn.xianhua.pocketkit.media.VideoTool;
 import java.io.File;
@@ -386,7 +387,14 @@ public final class LinkExtractActivity extends BaseToolActivity {
 
     private void copy(String label, String text) {
         ClipboardManager clipboard = getSystemService(ClipboardManager.class);
-        if (clipboard != null) clipboard.setPrimaryClip(ClipData.newPlainText(label, text));
+        if (clipboard != null) {
+            clipboard.setPrimaryClip(ClipData.newPlainText(label, text));
+            Toast.makeText(this, copyFeedbackMessage(label), Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    static String copyFeedbackMessage(String label) {
+        return (label == null || label.trim().isEmpty()) ? "已复制到剪贴板" : "已复制" + label.trim();
     }
 
     private static String fileName(String title, String fallback, String ext) {

@@ -142,7 +142,7 @@ public final class IdPhotoActivity extends Activity {
         header.setPadding(dp(8), dp(2), dp(8), dp(2));
         Button back = btn("返回", false);
         back.setOnClickListener(v -> finish());
-        header.addView(back, new LinearLayout.LayoutParams(dp(60), dp(44)));
+        header.addView(back, new LinearLayout.LayoutParams(dp(60), dp(48)));
 
         TextView title = new TextView(this);
         ToolUi.text(title, ink, 18);
@@ -153,8 +153,8 @@ public final class IdPhotoActivity extends Activity {
 
         Button pick = btn("选择照片", true);
         pick.setOnClickListener(v -> pickPhoto());
-        header.addView(pick, new LinearLayout.LayoutParams(dp(84), dp(42)));
-        root.addView(header, new LinearLayout.LayoutParams(-1, dp(50)));
+        header.addView(pick, new LinearLayout.LayoutParams(dp(84), dp(48)));
+        root.addView(header, new LinearLayout.LayoutParams(-1, dp(52)));
 
         // Tabs
         LinearLayout tabs = row();
@@ -164,7 +164,7 @@ public final class IdPhotoActivity extends Activity {
             final int idx = i;
             Button b = btn(tabNames[i], false);
             b.setOnClickListener(v -> switchTab(idx));
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(40), 1);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(48), 1);
             if (i > 0) lp.leftMargin = dp(6);
             tabs.addView(b, lp);
             tabBtns[i] = b;
@@ -230,7 +230,7 @@ public final class IdPhotoActivity extends Activity {
                 }
             }
         }));
-        presetRow.addView(presetSpinner, new LinearLayout.LayoutParams(0, dp(38), 1));
+        presetRow.addView(presetSpinner, new LinearLayout.LayoutParams(0, dp(48), 1));
         panel.addView(presetRow);
 
         // Guide toggle & reset row
@@ -240,7 +240,7 @@ public final class IdPhotoActivity extends Activity {
         guideRow.addView(guideBox, new LinearLayout.LayoutParams(0, -2, 1));
         Button resetBtn = btn("重置构图", false);
         resetBtn.setOnClickListener(v -> cropView.resetCrop());
-        guideRow.addView(resetBtn, new LinearLayout.LayoutParams(dp(84), dp(34)));
+        guideRow.addView(resetBtn, new LinearLayout.LayoutParams(dp(84), dp(48)));
         panel.addView(guideRow);
 
         // Background replacement chips
@@ -253,7 +253,7 @@ public final class IdPhotoActivity extends Activity {
             final int mode = i;
             Button b = btn(bgNames[i], mode == bgMode);
             b.setOnClickListener(v -> selectBgMode(mode));
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(34), 1);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(48), 1);
             if (i > 0) lp.leftMargin = dp(4);
             bgRow.addView(b, lp);
             bgBtns[i] = b;
@@ -836,7 +836,7 @@ public final class IdPhotoActivity extends Activity {
     private Button weighted(LinearLayout parent, String text, boolean primary, Runnable action) {
         Button b = btn(text, primary);
         b.setOnClickListener(v -> action.run());
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(38), 1);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(48), 1);
         lp.setMargins(dp(3), 0, dp(3), 0);
         parent.addView(b, lp);
         return b;
@@ -878,7 +878,7 @@ public final class IdPhotoActivity extends Activity {
             @Override public void onStartTrackingTouch(SeekBar seekBar) { }
             @Override public void onStopTrackingTouch(SeekBar seekBar) { }
         });
-        r.addView(bar, new LinearLayout.LayoutParams(0, dp(32), 1));
+        r.addView(bar, new LinearLayout.LayoutParams(0, dp(48), 1));
         return r;
     }
 

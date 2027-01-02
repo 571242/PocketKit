@@ -347,14 +347,14 @@ public final class VaultActivity extends Activity {
         lockBtn = makeOutlineButton("锁定");
         lockBtn.setVisibility(View.GONE);
         lockBtn.setOnClickListener(v -> sessionManager.lock(VaultSessionManager.LockReason.MANUAL));
-        LinearLayout.LayoutParams lockLp = new LinearLayout.LayoutParams(-2, dp(38));
+        LinearLayout.LayoutParams lockLp = new LinearLayout.LayoutParams(-2, dp(48));
         lockLp.rightMargin = dp(6);
         header.addView(lockBtn, lockLp);
 
         settingsBtn = makeOutlineButton("设置/同步");
         settingsBtn.setVisibility(View.GONE);
         settingsBtn.setOnClickListener(v -> openSettingsSheet());
-        header.addView(settingsBtn, new LinearLayout.LayoutParams(-2, dp(38)));
+        header.addView(settingsBtn, new LinearLayout.LayoutParams(-2, dp(48)));
 
         return header;
     }
@@ -379,7 +379,7 @@ public final class VaultActivity extends Activity {
         searchInput.setSaveEnabled(false);
         searchInput.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
         ToolUi.text(searchInput, ink, 15);
-        searchInput.setMinHeight(dp(44));
+        searchInput.setMinHeight(dp(48));
         searchInput.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) { }
@@ -396,7 +396,7 @@ public final class VaultActivity extends Activity {
         clearSearchBtn = makeOutlineButton("清除");
         clearSearchBtn.setVisibility(View.GONE);
         clearSearchBtn.setOnClickListener(v -> searchInput.setText(""));
-        searchRow.addView(clearSearchBtn, new LinearLayout.LayoutParams(-2, dp(34)));
+        searchRow.addView(clearSearchBtn, new LinearLayout.LayoutParams(-2, dp(48)));
 
         LinearLayout.LayoutParams searchLp = new LinearLayout.LayoutParams(-1, -2);
         searchLp.bottomMargin = dp(8);
@@ -549,7 +549,7 @@ public final class VaultActivity extends Activity {
             if (VaultBiometricPrompt.isApiSupported()) {
                 if (biometricKeyStore.isBiometricEnrolledForVault()) {
                     Button bioBtn = makeOutlineButton("使用生物识别解锁");
-                    bioBtn.setMinHeight(dp(46));
+                    bioBtn.setMinHeight(dp(48));
                     bioBtn.setOnClickListener(v -> handleBiometricUnlock());
                     card.addView(bioBtn, marginTop(10));
                 }
@@ -788,7 +788,7 @@ public final class VaultActivity extends Activity {
             }
             refreshTabsAndList();
         });
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, dp(36));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, dp(48));
         lp.rightMargin = dp(8);
         scopeTabRow.addView(pill, lp);
     }
@@ -815,7 +815,7 @@ public final class VaultActivity extends Activity {
                 renderCategoryChips();
                 refreshEntryList();
             });
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, dp(32));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, dp(48));
             lp.rightMargin = dp(6);
             categoryChipRow.addView(chip, lp);
         }
@@ -903,13 +903,13 @@ public final class VaultActivity extends Activity {
                     copyToClipboard("保险库密码", entry.getPassword(), true);
                 }
             });
-            LinearLayout.LayoutParams copyLp = new LinearLayout.LayoutParams(-2, dp(36));
+            LinearLayout.LayoutParams copyLp = new LinearLayout.LayoutParams(-2, dp(48));
             copyLp.leftMargin = dp(8);
             card.addView(copyBtn, copyLp);
         } else if (entry.getType() == VaultEntry.Type.SECURE_NOTE) {
             Button extractBtn = makeOutlineButton("逐行提取");
             extractBtn.setOnClickListener(v -> openSecureNoteLineExtractor(entry));
-            LinearLayout.LayoutParams extLp = new LinearLayout.LayoutParams(-2, dp(36));
+            LinearLayout.LayoutParams extLp = new LinearLayout.LayoutParams(-2, dp(48));
             extLp.leftMargin = dp(8);
             card.addView(extractBtn, extLp);
         }
@@ -1018,7 +1018,7 @@ public final class VaultActivity extends Activity {
         if (copyable) {
             Button copy = makeOutlineButton("复制");
             copy.setOnClickListener(v -> copyToClipboard(label, value, sensitive));
-            top.addView(copy, new LinearLayout.LayoutParams(-2, dp(32)));
+            top.addView(copy, new LinearLayout.LayoutParams(-2, dp(48)));
         }
         row.addView(top);
 
@@ -1062,13 +1062,13 @@ public final class VaultActivity extends Activity {
             val.setText(revealed[0] ? password : "••••••••••••");
             toggleBtn.setText(revealed[0] ? "隐藏" : "显示");
         });
-        LinearLayout.LayoutParams toggleLp = new LinearLayout.LayoutParams(-2, dp(32));
+        LinearLayout.LayoutParams toggleLp = new LinearLayout.LayoutParams(-2, dp(48));
         toggleLp.rightMargin = dp(6);
         top.addView(toggleBtn, toggleLp);
 
         Button copyBtn = makeOutlineButton("复制");
         copyBtn.setOnClickListener(v -> copyToClipboard("密码", password, true));
-        top.addView(copyBtn, new LinearLayout.LayoutParams(-2, dp(32)));
+        top.addView(copyBtn, new LinearLayout.LayoutParams(-2, dp(48)));
 
         row.addView(top);
         row.addView(val);
@@ -1406,7 +1406,7 @@ public final class VaultActivity extends Activity {
             row.setOrientation(LinearLayout.HORIZONTAL);
             row.setGravity(Gravity.TOP);
             row.setPadding(dp(8), dp(7), dp(8), dp(7));
-            ToolUi.touch(row, dp(36));
+            ToolUi.touch(row, dp(48));
 
             TextView numView = new TextView(this);
             numView.setText(String.format(Locale.US, "%3d", i + 1));
@@ -1657,8 +1657,8 @@ public final class VaultActivity extends Activity {
         typeRow.setOrientation(LinearLayout.HORIZONTAL);
         Button credTab = makePillButton("账号密码", selectedType[0] == VaultEntry.Type.CREDENTIAL);
         Button noteTab = makePillButton("安全笔记", selectedType[0] == VaultEntry.Type.SECURE_NOTE);
-        typeRow.addView(credTab, new LinearLayout.LayoutParams(0, dp(38), 1));
-        LinearLayout.LayoutParams noteLp = new LinearLayout.LayoutParams(0, dp(38), 1);
+        typeRow.addView(credTab, new LinearLayout.LayoutParams(0, dp(48), 1));
+        LinearLayout.LayoutParams noteLp = new LinearLayout.LayoutParams(0, dp(48), 1);
         noteLp.leftMargin = dp(8);
         typeRow.addView(noteTab, noteLp);
         form.addView(typeRow, marginBottom(10));
@@ -1689,7 +1689,7 @@ public final class VaultActivity extends Activity {
             setPasswordVisible(pwdInput, pwdShown[0]);
             togglePwdBtn.setText(pwdShown[0] ? "隐藏" : "显示");
         });
-        LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(-2, dp(42));
+        LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(-2, dp(48));
         tLp.leftMargin = dp(6);
         pwdRow.addView(togglePwdBtn, tLp);
         credSection.addView(pwdRow, marginBottom(6));
@@ -1729,7 +1729,7 @@ public final class VaultActivity extends Activity {
                 for (String c : realCats) {
                     Button chip = makePillButton(c, false);
                     chip.setOnClickListener(v -> categoryInput.setText(c));
-                    LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-2, dp(30));
+                    LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-2, dp(48));
                     clp.rightMargin = dp(6);
                     row.addView(chip, clp);
                 }
@@ -1894,6 +1894,7 @@ public final class VaultActivity extends Activity {
         EditText keyInput = makeTextField("字段名", key);
         EditText valInput = makeTextField("字段值", value);
         Button removeBtn = makeOutlineButton("×");
+        removeBtn.setContentDescription("移除自定义字段");
 
         LinearLayout.LayoutParams kLp = new LinearLayout.LayoutParams(0, -2, 0.42f);
         kLp.rightMargin = dp(6);
@@ -1901,7 +1902,7 @@ public final class VaultActivity extends Activity {
         vLp.rightMargin = dp(6);
         row.addView(keyInput, kLp);
         row.addView(valInput, vLp);
-        row.addView(removeBtn, new LinearLayout.LayoutParams(dp(42), dp(42)));
+        row.addView(removeBtn, new LinearLayout.LayoutParams(dp(48), dp(48)));
 
         CustomFieldRow holder = new CustomFieldRow(row, keyInput, valInput);
         rows.add(holder);
@@ -2621,7 +2622,7 @@ public final class VaultActivity extends Activity {
                     : VaultEntry.Type.CREDENTIAL;
             typeToggle.setText(candidate.type == VaultEntry.Type.CREDENTIAL ? "类型：账号密码" : "类型：安全笔记");
         });
-        header.addView(typeToggle, new LinearLayout.LayoutParams(-2, dp(34)));
+        header.addView(typeToggle, new LinearLayout.LayoutParams(-2, dp(48)));
         card.addView(header, marginBottom(6));
 
         EditText titleIn = makeTextField("标题", candidate.title);
@@ -2821,7 +2822,7 @@ public final class VaultActivity extends Activity {
         et.setSingleLine(true);
         et.setSaveEnabled(false);
         et.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
-        et.setMinHeight(dp(46));
+        et.setMinHeight(dp(48));
         et.setPadding(dp(12), dp(10), dp(12), dp(10));
         et.setBackground(ToolUi.fill(surface, dp(12), outline, dp(1)));
         return et;
@@ -2878,7 +2879,7 @@ public final class VaultActivity extends Activity {
         b.setText(label);
         b.setAllCaps(false);
         ToolUi.text(b, accent, 13);
-        ToolUi.touch(b, dp(36));
+        ToolUi.touch(b, dp(48));
         b.setPadding(dp(10), dp(4), dp(10), dp(4));
         b.setStateListAnimator(null);
         b.setBackground(ToolUi.ripple(this, Color.TRANSPARENT, dp(12), outline, dp(1)));

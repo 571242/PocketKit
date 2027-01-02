@@ -307,7 +307,7 @@ public final class AutomationEditor extends LinearLayout {
     }
     private TextWatcher watch(Consumer<String> c){return new TextWatcher(){public void beforeTextChanged(CharSequence s,int a,int b,int d){}public void onTextChanged(CharSequence s,int a,int b,int d){c.accept(s.toString());}public void afterTextChanged(Editable e){}};}
     private TextView label(String s){TextView t=new TextView(activity);t.setText(s);ToolUi.text(t,activity.muted,13);t.setPadding(0,activity.dp(8),0,activity.dp(3));return t;}private void labelInto(LinearLayout p,String s){p.addView(label(s));}
-    private Button small(String s){Button b=new Button(activity);b.setText(s);b.setAllCaps(false);ToolUi.text(b,activity.accent,14);ToolUi.touch(b,activity.dp(44));b.setBackground(ToolUi.ripple(activity,activity.surface,activity.dp(8),Color.TRANSPARENT,0));return b;}
+    private Button small(String s){Button b=new Button(activity);b.setText(s);b.setAllCaps(false);ToolUi.text(b,activity.accent,14);ToolUi.touch(b,activity.dp(48));b.setBackground(ToolUi.ripple(activity,activity.surface,activity.dp(8),Color.TRANSPARENT,0));return b;}
     private Button smallButton(String s){Button b=small(s);b.setPadding(0,0,0,0);return b;}
     private LinearLayout row(){LinearLayout row=new LinearLayout(activity);row.setGravity(Gravity.CENTER_VERTICAL);row.setOrientation(HORIZONTAL);return row;}
     private int[] parse(String s,int n){String[] a=s.split(",");if(a.length!=n){invalid="区域需要四个整数";return null;}int[] out=new int[n];try{for(int i=0;i<n;i++)out[i]=Integer.parseInt(a[i].trim());invalid=null;return out;}catch(Exception e){invalid="区域必须是整数";return null;}}

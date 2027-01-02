@@ -283,7 +283,7 @@ public final class ScreenTestActivity extends Activity {
         restoreHudPill = hudButton("菜单", Color.parseColor("#88000000"), Color.parseColor("#66FFFFFF"));
         restoreHudPill.setContentDescription("显示顶部模式切换栏");
         restoreHudPill.setOnClickListener(v -> setHudVisible(true));
-        FrameLayout.LayoutParams pillLp = new FrameLayout.LayoutParams(-2, dp(38), Gravity.TOP | Gravity.END);
+        FrameLayout.LayoutParams pillLp = new FrameLayout.LayoutParams(-2, dp(48), Gravity.TOP | Gravity.END);
         pillLp.setMargins(dp(12), dp(12), dp(12), dp(12));
         root.addView(restoreHudPill, pillLp);
 
@@ -1214,14 +1214,14 @@ public final class ScreenTestActivity extends Activity {
         b.setAllCaps(false);
         ToolUi.text(b, Color.WHITE, 12.5f);
         b.setPadding(dp(11), dp(4), dp(11), dp(4));
-        b.setMinWidth(dp(44));
-        b.setMinHeight(dp(38));
+        b.setMinWidth(dp(48));
+        b.setMinHeight(dp(48));
         b.setBackground(ToolUi.ripple(this, fillColor, dp(10), borderColor, dp(1)));
         return b;
     }
 
     private LinearLayout.LayoutParams chipParams() {
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, dp(38));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, dp(48));
         lp.setMargins(dp(3), 0, dp(3), 0);
         return lp;
     }

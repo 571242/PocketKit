@@ -135,7 +135,7 @@ public final class TotpQrScannerActivity extends Activity {
 
         Button backBtn = createActionButton("返回", 0x33FFFFFF, Color.WHITE);
         backBtn.setOnClickListener(v -> finish());
-        topBar.addView(backBtn, new LinearLayout.LayoutParams(-2, dp(42)));
+        topBar.addView(backBtn, new LinearLayout.LayoutParams(-2, dp(48)));
 
         TextView titleView = new TextView(this);
         titleView.setText("离线扫描 TOTP 二维码");
@@ -164,13 +164,13 @@ public final class TotpQrScannerActivity extends Activity {
 
         Button importImgBtn = createActionButton("导入二维码图片", 0xFF2264DC, Color.WHITE);
         importImgBtn.setOnClickListener(v -> finishWithFallback(FALLBACK_IMPORT_IMAGE));
-        LinearLayout.LayoutParams lpLeft = new LinearLayout.LayoutParams(0, dp(44), 1);
+        LinearLayout.LayoutParams lpLeft = new LinearLayout.LayoutParams(0, dp(48), 1);
         lpLeft.rightMargin = dp(8);
         quickRow.addView(importImgBtn, lpLeft);
 
         Button manualBtn = createActionButton("改用手动/链接", 0x33FFFFFF, Color.WHITE);
         manualBtn.setOnClickListener(v -> finishWithFallback(FALLBACK_MANUAL));
-        quickRow.addView(manualBtn, new LinearLayout.LayoutParams(0, dp(44), 1));
+        quickRow.addView(manualBtn, new LinearLayout.LayoutParams(0, dp(48), 1));
 
         bottomBar.addView(quickRow, new LinearLayout.LayoutParams(-1, -2));
         root.addView(bottomBar, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));

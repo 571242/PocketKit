@@ -121,6 +121,7 @@
         <activity android:name=".PatchEditorActivity" android:label="拾用·图片修字" android:exported="false"
             android:configChanges="orientation|screenSize|keyboardHidden|uiMode" />
         <activity android:name=".StampStudioActivity" android:label="拾用·透明抠章与盖章" android:exported="false"
+            android:windowSoftInputMode="adjustResize"
             android:configChanges="orientation|screenSize|keyboardHidden|uiMode" />
         <activity android:name=".IdPhotoActivity" android:label="拾用·证件照制作" android:exported="false"
             android:configChanges="orientation|screenSize|keyboardHidden|uiMode" />
