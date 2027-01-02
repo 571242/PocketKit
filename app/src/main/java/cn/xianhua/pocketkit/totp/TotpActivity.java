@@ -46,8 +46,11 @@ import cn.xianhua.pocketkit.vault.totp.TotpSpec;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -88,7 +91,36 @@ public final class TotpActivity extends Activity {
     private static final int COLOR_LIGHT_OUTLINE = 0xFFD7E0ED;
     private static final int COLOR_DANGER = 0xFFB3261E;
 
+    private static final class AccountCardHolder {
+        final LinearLayout card;
+        final TextView labelView;
+        final TextView timerView;
+        final TextView codeView;
+        final TextView categoryView;
+        final TextView hintView;
+        TotpSessionState.SessionAuthenticatorItem item;
+        String currentCode;
+
+        AccountCardHolder(
+                LinearLayout card,
+                TextView labelView,
+                TextView timerView,
+                TextView codeView,
+                TextView categoryView,
+                TextView hintView,
+                TotpSessionState.SessionAuthenticatorItem item) {
+            this.card = card;
+            this.labelView = labelView;
+            this.timerView = timerView;
+            this.codeView = codeView;
+            this.categoryView = categoryView;
+            this.hintView = hintView;
+            this.item = item;
+        }
+    }
+
     private final List<TotpSessionState.SessionAuthenticatorItem> renderedItems = new ArrayList<>();
+    private final LinkedHashMap<String, AccountCardHolder> cardHolders = new LinkedHashMap<>();
     private final ExecutorService workers = Executors.newSingleThreadExecutor();
     private Handler mainHandler;
     private VaultSessionManager sessionManager;
@@ -122,7 +154,7 @@ public final class TotpActivity extends Activity {
             if (isDestroyed() || isFinishing() || sessionManager == null || !sessionManager.isUnlocked()) {
                 return;
             }
-            renderAccountCards();
+            updateAccountCardTicks();
             if (mainHandler != null) {
                 mainHandler.postDelayed(this, TICK_INTERVAL_MS);
             }
@@ -252,6 +284,7 @@ public final class TotpActivity extends Activity {
             sessionManager.removeListener(vaultListener);
         }
         wipeRenderedAccounts();
+        clearCardHolders();
         clearPasswordInputs();
         workers.shutdownNow();
         super.onDestroy();
@@ -597,7 +630,16 @@ public final class TotpActivity extends Activity {
         }
     }
 
+    private void clearCardHolders() {
+        for (AccountCardHolder holder : cardHolders.values()) {
+            holder.item = null;
+            holder.currentCode = null;
+        }
+        cardHolders.clear();
+    }
+
     private void clearSensitiveViewsAndLockUi(String message) {
+        clearCardHolders();
         if (accountListContainer != null) {
             accountListContainer.removeAllViews();
         }
@@ -652,16 +694,79 @@ public final class TotpActivity extends Activity {
         }
     }
 
-    private void renderAccountCards() {
-        accountListContainer.removeAllViews();
-        if (sessionManager == null || !sessionManager.isUnlocked()) {
+    static boolean hasSameEntryOrder(
+            Collection<String> existingEntryIds,
+            List<String> nextEntryIds) {
+        if (existingEntryIds == null || nextEntryIds == null) {
+            return false;
+        }
+        if (existingEntryIds.size() != nextEntryIds.size()) {
+            return false;
+        }
+        int index = 0;
+        for (String existingId : existingEntryIds) {
+            if (!Objects.equals(existingId, nextEntryIds.get(index++))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    static boolean shouldUpdateText(CharSequence currentText, String nextText) {
+        if (nextText == null) {
+            return currentText != null && currentText.length() > 0;
+        }
+        return currentText == null || !nextText.contentEquals(currentText);
+    }
+
+    private static String hintTextFor(TotpSessionState.SessionAuthenticatorItem item) {
+        return item.isStandaloneTotp() ? "点击复制 · 长按编辑或删除" : "点击复制 · 长按编辑或移除 2FA";
+    }
+
+    private static void bindCategoryView(TextView categoryView, String category) {
+        if (category == null || category.isEmpty()) {
+            if (categoryView.getVisibility() != View.GONE) {
+                categoryView.setVisibility(View.GONE);
+            }
+            if (shouldUpdateText(categoryView.getText(), "")) {
+                categoryView.setText("");
+            }
             return;
         }
-        List<TotpSessionState.SessionAuthenticatorItem> items;
-        synchronized (renderedItems) {
-            items = new ArrayList<>(renderedItems);
+        String text = "分类：" + category;
+        if (shouldUpdateText(categoryView.getText(), text)) {
+            categoryView.setText(text);
         }
-        if (items.isEmpty()) {
+        if (categoryView.getVisibility() != View.VISIBLE) {
+            categoryView.setVisibility(View.VISIBLE);
+        }
+    }
+
+    private void renderAccountCards() {
+        if (accountListContainer == null) {
+            return;
+        }
+        if (sessionManager == null || !sessionManager.isUnlocked()) {
+            clearCardHolders();
+            accountListContainer.removeAllViews();
+            return;
+        }
+        List<TotpSessionState.SessionAuthenticatorItem> snapshot;
+        synchronized (renderedItems) {
+            snapshot = new ArrayList<>(renderedItems);
+        }
+        List<TotpSessionState.SessionAuthenticatorItem> activeItems = new ArrayList<>(snapshot.size());
+        List<String> nextEntryIds = new ArrayList<>(snapshot.size());
+        for (TotpSessionState.SessionAuthenticatorItem item : snapshot) {
+            if (item == null || item.isWiped()) {
+                continue;
+            }
+            activeItems.add(item);
+            nextEntryIds.add(item.getEntryId());
+        }
+        if (activeItems.isEmpty()) {
+            clearCardHolders();
+            accountListContainer.removeAllViews();
             TextView empty = new TextView(this);
             empty.setText("暂无动态口令账号，点击右上角「+ 添加」录入 otpauth:// 链接或 Base32 密钥。");
             ToolUi.text(empty, muted, 14);
@@ -671,68 +776,135 @@ public final class TotpActivity extends Activity {
             return;
         }
 
+        boolean canReuse = !cardHolders.isEmpty()
+                && accountListContainer.getChildCount() == activeItems.size()
+                && hasSameEntryOrder(cardHolders.keySet(), nextEntryIds);
+
+        if (canReuse) {
+            for (TotpSessionState.SessionAuthenticatorItem item : activeItems) {
+                AccountCardHolder holder = cardHolders.get(item.getEntryId());
+                if (holder == null) {
+                    continue;
+                }
+                holder.item = item;
+                String label = item.getDisplayLabel();
+                if (shouldUpdateText(holder.labelView.getText(), label)) {
+                    holder.labelView.setText(label);
+                }
+                bindCategoryView(holder.categoryView, item.getCategory());
+                String hint = hintTextFor(item);
+                if (shouldUpdateText(holder.hintView.getText(), hint)) {
+                    holder.hintView.setText(hint);
+                }
+            }
+        } else {
+            clearCardHolders();
+            accountListContainer.removeAllViews();
+            for (TotpSessionState.SessionAuthenticatorItem item : activeItems) {
+                AccountCardHolder holder = createAccountCardHolder(item);
+                cardHolders.put(item.getEntryId(), holder);
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+                lp.setMargins(0, 0, 0, dp(10));
+                accountListContainer.addView(holder.card, lp);
+            }
+        }
+
+        updateAccountCardTicks();
+    }
+
+    private AccountCardHolder createAccountCardHolder(TotpSessionState.SessionAuthenticatorItem item) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(16), dp(14), dp(16), dp(14));
+        card.setBackground(ToolUi.ripple(this, surface, dp(14), outline, dp(1)));
+        card.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
+        card.setSaveFromParentEnabled(false);
+
+        LinearLayout topRow = new LinearLayout(this);
+        topRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView labelView = new TextView(this);
+        labelView.setText(item.getDisplayLabel());
+        ToolUi.text(labelView, ink, 15);
+        labelView.setTypeface(null, Typeface.BOLD);
+        topRow.addView(labelView, new LinearLayout.LayoutParams(0, -2, 1));
+
+        TextView timerView = new TextView(this);
+        ToolUi.text(timerView, muted, 13);
+        topRow.addView(timerView);
+
+        card.addView(topRow);
+
+        TextView codeView = new TextView(this);
+        ToolUi.text(codeView, accent, 28);
+        codeView.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        codeView.setPadding(0, dp(6), 0, dp(2));
+        card.addView(codeView);
+
+        TextView categoryView = new TextView(this);
+        ToolUi.text(categoryView, muted, 12);
+        categoryView.setPadding(0, 0, 0, dp(2));
+        bindCategoryView(categoryView, item.getCategory());
+        card.addView(categoryView);
+
+        TextView hintView = new TextView(this);
+        hintView.setText(hintTextFor(item));
+        ToolUi.text(hintView, muted, 12);
+        card.addView(hintView);
+
+        AccountCardHolder holder = new AccountCardHolder(
+                card, labelView, timerView, codeView, categoryView, hintView, item);
+
+        card.setOnClickListener(v -> {
+            TotpSessionState.SessionAuthenticatorItem current = holder.item;
+            if (current == null || current.isWiped() || sessionManager == null || !sessionManager.isUnlocked()) {
+                return;
+            }
+            String latestCode = current.generateCode(System.currentTimeMillis() / 1000L);
+            holder.currentCode = latestCode;
+            copyTotpCode(latestCode);
+        });
+        card.setOnLongClickListener(v -> {
+            TotpSessionState.SessionAuthenticatorItem current = holder.item;
+            if (current == null || current.isWiped()) {
+                return true;
+            }
+            showAccountActionsDialog(current);
+            return true;
+        });
+
+        return holder;
+    }
+
+    private void updateAccountCardTicks() {
+        if (sessionManager == null || !sessionManager.isUnlocked() || cardHolders.isEmpty()) {
+            return;
+        }
         long epochSeconds = System.currentTimeMillis() / 1000L;
-        for (TotpSessionState.SessionAuthenticatorItem item : items) {
-            if (item.isWiped()) {
+        for (AccountCardHolder holder : cardHolders.values()) {
+            TotpSessionState.SessionAuthenticatorItem item = holder.item;
+            if (item == null || item.isWiped()) {
                 continue;
             }
             String code = item.generateCode(epochSeconds);
             int remaining = cn.xianhua.pocketkit.vault.totp.TotpGenerator.remainingSeconds(
                     epochSeconds, item.getPeriodSeconds());
+            holder.currentCode = code;
 
-            LinearLayout card = new LinearLayout(this);
-            card.setOrientation(LinearLayout.VERTICAL);
-            card.setPadding(dp(16), dp(14), dp(16), dp(14));
-            card.setBackground(ToolUi.ripple(this, surface, dp(14), outline, dp(1)));
-            card.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
-            card.setSaveFromParentEnabled(false);
-
-            LinearLayout topRow = new LinearLayout(this);
-            topRow.setGravity(Gravity.CENTER_VERTICAL);
-
-            TextView labelView = new TextView(this);
-            labelView.setText(item.getDisplayLabel());
-            ToolUi.text(labelView, ink, 15);
-            labelView.setTypeface(null, Typeface.BOLD);
-            topRow.addView(labelView, new LinearLayout.LayoutParams(0, -2, 1));
-
-            TextView timerView = new TextView(this);
-            timerView.setText(String.format(Locale.ROOT, "%ds", remaining));
-            ToolUi.text(timerView, remaining <= 5 ? COLOR_DANGER : muted, 13);
-            topRow.addView(timerView);
-
-            card.addView(topRow);
-
-            TextView codeView = new TextView(this);
-            codeView.setText(formatCode(code));
-            ToolUi.text(codeView, accent, 28);
-            codeView.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-            codeView.setPadding(0, dp(6), 0, dp(2));
-            card.addView(codeView);
-
-            if (!item.getCategory().isEmpty()) {
-                TextView catView = new TextView(this);
-                catView.setText("分类：" + item.getCategory());
-                ToolUi.text(catView, muted, 12);
-                catView.setPadding(0, 0, 0, dp(2));
-                card.addView(catView);
+            String formattedCode = formatCode(code);
+            if (shouldUpdateText(holder.codeView.getText(), formattedCode)) {
+                holder.codeView.setText(formattedCode);
             }
 
-            TextView hintView = new TextView(this);
-            hintView.setText(item.isStandaloneTotp() ? "点击复制 · 长按编辑或删除" : "点击复制 · 长按编辑或移除 2FA");
-            ToolUi.text(hintView, muted, 12);
-            card.addView(hintView);
+            String timerText = String.format(Locale.ROOT, "%ds", remaining);
+            if (shouldUpdateText(holder.timerView.getText(), timerText)) {
+                holder.timerView.setText(timerText);
+            }
 
-            final String codeToCopy = code;
-            card.setOnClickListener(v -> copyTotpCode(codeToCopy));
-            card.setOnLongClickListener(v -> {
-                showAccountActionsDialog(item);
-                return true;
-            });
-
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
-            lp.setMargins(0, 0, 0, dp(10));
-            accountListContainer.addView(card, lp);
+            int timerColor = remaining <= 5 ? COLOR_DANGER : muted;
+            if (holder.timerView.getCurrentTextColor() != timerColor) {
+                holder.timerView.setTextColor(timerColor);
+            }
         }
     }
 
