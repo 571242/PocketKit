@@ -322,7 +322,6 @@ public final class ToolCatalog {
     public static String resolveLaunchToolId(String requestedId) {
         if (requestedId == null) return "";
         if ("023".equals(requestedId)) return "011";
-        if ("015".equals(requestedId)) return "I03";
         return requestedId;
     }
 
