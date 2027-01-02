@@ -264,7 +264,7 @@ public final class ToolCatalogTest {
         require(ToolCatalog.canonicalId("073").equals("D04") && ToolCatalog.canonicalId("077").equals("D04"), "hardware test aliases");
         require(ToolCatalog.canonicalId("072").equals("067") && ToolCatalog.resolveLaunchToolId("072").equals("072"), "ruler workbench alias");
         require(ToolCatalog.resolveLaunchToolId("A02").equals("A02") && ToolCatalog.resolveLaunchToolId("074").equals("074")
-                && ToolCatalog.resolveLaunchToolId("023").equals("011") && ToolCatalog.resolveLaunchToolId("015").equals("I03"), "legacy deep-link resolution");
+                && ToolCatalog.resolveLaunchToolId("023").equals("011") && ToolCatalog.resolveLaunchToolId("015").equals("015"), "legacy deep-link resolution");
         require(ToolCatalog.tabKeyFor("048").equals("V01") && ToolCatalog.tabKeyFor("023").equals("011")
                 && ToolCatalog.tabKeyFor("A02").equals("A02"), "workbench tab key resolution");
         String[] anchors = {"V01", "011", "013", "002", "A01", "A03", "N04", "N01", "M01", "F03",
@@ -300,6 +300,7 @@ public final class ToolCatalogTest {
         require(!json.contains("OpenVoice"), "catalog names no AI engine");
         require(AiVoiceToolsActivity.class.getSuperclass() == VoiceToolsActivity.class, "legacy voice route aliases VoiceToolsActivity");
         Set<String> voiceRouted = new HashSet<>();
+        boolean watermarkRouted = false;
         for (int i = 0; i < array.length(); i++) {
             ToolRegistry.Entry entry = new ToolRegistry.Entry(array.getJSONObject(i));
             if ("048".equals(entry.id) || "V01".equals(entry.id) || "V02".equals(entry.id)) {
@@ -311,8 +312,17 @@ public final class ToolCatalogTest {
                 require(!VoiceToolsActivity.limitation(entry.id).isEmpty(), "VoiceToolsActivity must describe " + entry.id);
                 voiceRouted.add(entry.id);
             }
+            if ("015".equals(entry.id)) {
+                require("StampStudioActivity".equals(entry.module),
+                        "expected 015 to route to StampStudioActivity, got " + entry.module);
+                require(entry.activityClass() == StampStudioActivity.class,
+                        "expected 015 activityClass to be StampStudioActivity");
+                require(StampStudioActivity.supports(entry.id), "StampStudioActivity must support 015");
+                watermarkRouted = true;
+            }
         }
         require(voiceRouted.size() == 3, "expected 048, V01, and V02 in catalog, found " + voiceRouted);
+        require(watermarkRouted, "expected 015 in catalog routed to StampStudioActivity");
         require(!LocalToolsActivity.supports("048"), "dead 048 TTS code must be removed from LocalToolsActivity");
         require(ToolCatalog.keywords("D04").contains("坏点") && ToolCatalog.keywords("D04").contains("gamepad"), "screen and input test searchable");
         require(found.contains("I02") && ToolCatalog.category("I02", "").equals("图片处理"), "picture text repair entry");
