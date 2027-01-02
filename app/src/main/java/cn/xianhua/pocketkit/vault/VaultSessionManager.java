@@ -586,12 +586,9 @@ public final class VaultSessionManager {
         boolean transitionedToBackground = false;
         long leaseDurationMs = 0L;
         synchronized (this) {
-            if (changingConfigurations) {
-                return false;
-            }
             if (activityToken != null) {
                 boolean wasPresent = startedActivities.remove(activityToken);
-                if (wasPresent && startedActivities.isEmpty()) {
+                if (!changingConfigurations && wasPresent && startedActivities.isEmpty()) {
                     transitionedToBackground = true;
                     Object leasedToken = externalFlowToken != null ? externalFlowToken.get() : null;
                     if (leasedToken == activityToken && externalFlowMaxDurationMs > 0L) {
@@ -605,6 +602,18 @@ public final class VaultSessionManager {
             return onAppBackgroundedWithLease(leaseDurationMs);
         }
         return false;
+    }
+
+    /**
+     * Safety fallback invoked when an Activity is destroyed without a prior matching stop.
+     * Removes the destroyed token from {@code startedActivities} without triggering background lock.
+     */
+    void onForegroundActivityDestroyed(Object activityToken) {
+        if (activityToken != null) {
+            synchronized (this) {
+                startedActivities.remove(activityToken);
+            }
+        }
     }
 
     /**
@@ -809,7 +818,9 @@ public final class VaultSessionManager {
 
         @Override
         public void onActivityDestroyed(Activity activity) {
-            // No-op.
+            for (VaultSessionManager manager : snapshotCanonicalManagers()) {
+                manager.onForegroundActivityDestroyed(activity);
+            }
         }
     }
 

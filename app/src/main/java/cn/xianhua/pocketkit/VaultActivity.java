@@ -5,6 +5,7 @@ import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.res.Configuration;
@@ -23,7 +24,6 @@ import android.text.InputType;
 import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.View;
-import android.view.Window;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.CheckBox;
@@ -61,6 +61,7 @@ import javax.crypto.Cipher;
 import cn.xianhua.pocketkit.vault.CredentialFieldSuggester;
 import cn.xianhua.pocketkit.vault.PasswordGenerator;
 import cn.xianhua.pocketkit.vault.Pkv1Header;
+import cn.xianhua.pocketkit.vault.SecureDialogTracker;
 import cn.xianhua.pocketkit.vault.SecureNoteLineEditor;
 import cn.xianhua.pocketkit.vault.SensitiveClipboardHelper;
 import cn.xianhua.pocketkit.vault.TotpConfig;
@@ -135,6 +136,7 @@ public final class VaultActivity extends Activity {
     };
 
     private final ExecutorService workers = Executors.newSingleThreadExecutor();
+    private final SecureDialogTracker dialogTracker = new SecureDialogTracker();
     private Handler mainHandler;
     private Runnable activeDetailTotpTicker;
     private AlertDialog activeDetailDialog;
@@ -283,9 +285,8 @@ public final class VaultActivity extends Activity {
 
     @Override
     protected void onStart() {
-        super.onStart();
         sessionManager.addListener(sessionListener);
-        sessionManager.onForegroundActivityStarted(this);
+        super.onStart();
         syncUiWithSession();
     }
 
@@ -300,9 +301,8 @@ public final class VaultActivity extends Activity {
     @Override
     protected void onStop() {
         cancelActiveBiometric();
-        sessionManager.removeListener(sessionListener);
-        sessionManager.onForegroundActivityStopped(this, isChangingConfigurations());
         super.onStop();
+        sessionManager.removeListener(sessionListener);
     }
 
     @Override
@@ -318,6 +318,7 @@ public final class VaultActivity extends Activity {
         }
         activeDetailDialog = null;
         cancelActiveBiometric();
+        dialogTracker.dismissAll();
         sessionManager.endExternalFlow(this);
         sessionManager.removeListener(sessionListener);
         pendingStagedDocument = null;
@@ -776,6 +777,7 @@ public final class VaultActivity extends Activity {
         }
         activeDetailDialog = null;
         cancelActiveBiometric();
+        dialogTracker.dismissAll();
         pendingStagedDocument = null;
         currentDocument = null;
         searchQuery = "";
@@ -1094,13 +1096,12 @@ public final class VaultActivity extends Activity {
         AlertDialog dialog = builder.create();
         detailRef[0] = dialog;
         activeDetailDialog = dialog;
-        dialog.setOnDismissListener(d -> {
+        showSecureDialog(dialog, d -> {
             stopActiveDetailTotpTicker();
             if (activeDetailDialog == dialog) {
                 activeDetailDialog = null;
             }
         });
-        showSecureDialog(dialog);
         if (detailTickerRef[0] != null && mainHandler != null) {
             activeDetailTotpTicker = detailTickerRef[0];
             mainHandler.postDelayed(activeDetailTotpTicker, 1_000L);
@@ -2167,8 +2168,7 @@ public final class VaultActivity extends Activity {
                 .setPositiveButton("保存", null)
                 .setNegativeButton("取消", null)
                 .create();
-        dialog.setOnDismissListener(d -> clearFields(secretInput));
-        showSecureDialog(dialog);
+        showSecureDialog(dialog, d -> clearFields(secretInput));
 
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
             String issuer = textInputOf(issuerInput);
@@ -2932,8 +2932,7 @@ public final class VaultActivity extends Activity {
                 selected.set(null);
                 latch.countDown();
             });
-            dialog.setOnDismissListener(d -> latch.countDown());
-            showSecureDialog(dialog);
+            showSecureDialog(dialog, d -> latch.countDown());
         });
         try {
             latch.await();
@@ -3785,15 +3784,11 @@ public final class VaultActivity extends Activity {
     }
 
     private void showSecureDialog(AlertDialog dialog) {
-        Window preWindow = dialog.getWindow();
-        if (preWindow != null) {
-            preWindow.addFlags(WindowManager.LayoutParams.FLAG_SECURE);
-        }
-        dialog.show();
-        Window postWindow = dialog.getWindow();
-        if (postWindow != null) {
-            postWindow.addFlags(WindowManager.LayoutParams.FLAG_SECURE);
-        }
+        dialogTracker.show(dialog);
+    }
+
+    private void showSecureDialog(AlertDialog dialog, DialogInterface.OnDismissListener onDismiss) {
+        dialogTracker.show(dialog, onDismiss);
     }
 
     private int dp(float n) {
