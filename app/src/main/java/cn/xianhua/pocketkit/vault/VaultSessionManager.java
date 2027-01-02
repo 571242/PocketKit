@@ -304,6 +304,18 @@ public final class VaultSessionManager {
         return requireUnlockedSession().copyMasterKey();
     }
 
+    public char[] copyMasterPassword() throws VaultException {
+        return requireUnlockedSession().copyMasterPassword();
+    }
+
+    /**
+     * Synchronizes the active unlocked session with the encrypted vault file on disk after a
+     * coordinator pull, merge, or rollback, broadcasting the updated document to all listeners.
+     */
+    public VaultDocument reloadFromStore() throws VaultException {
+        return requireUnlockedSession().reloadFromStore();
+    }
+
     public void attachMasterPassword(char[] masterPassword) throws VaultException {
         requireUnlockedSession().attachMasterPassword(masterPassword);
     }
