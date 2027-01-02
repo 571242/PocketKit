@@ -9,6 +9,8 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.PersistableBundle;
 
+import androidx.annotation.RequiresApi;
+
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -211,7 +213,7 @@ public final class SensitiveClipboardHelper {
         @Override
         public void setPrimaryClip(String label, CharSequence text, boolean markSensitive) {
             ClipData clip = ClipData.newPlainText(label, text);
-            if (markSensitive && sdkInt >= 33) {
+            if (markSensitive && sdkInt >= 33 && Build.VERSION.SDK_INT >= 33) {
                 Api33Clip.markSensitive(clip);
             }
             clipboardManager.setPrimaryClip(clip);
@@ -232,7 +234,7 @@ public final class SensitiveClipboardHelper {
 
         @Override
         public void clearPrimaryClip() {
-            if (sdkInt >= 28) {
+            if (sdkInt >= 28 && Build.VERSION.SDK_INT >= 28) {
                 Api28Clip.clear(clipboardManager);
             } else {
                 overwriteWithEmptyClip();
@@ -245,12 +247,14 @@ public final class SensitiveClipboardHelper {
         }
     }
 
+    @RequiresApi(28)
     private static final class Api28Clip {
         static void clear(ClipboardManager cm) {
             cm.clearPrimaryClip();
         }
     }
 
+    @RequiresApi(33)
     private static final class Api33Clip {
         static void markSensitive(ClipData clip) {
             PersistableBundle extras = new PersistableBundle();

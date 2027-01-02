@@ -159,6 +159,12 @@ jobs:
           set -euo pipefail
           ./gradlew --console=plain :app:testDebugUnitTest
 
+      - name: Run Android Lint
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./gradlew --console=plain :app:lintDebug
+
       - name: Run host self-tests
         shell: bash
         run: |

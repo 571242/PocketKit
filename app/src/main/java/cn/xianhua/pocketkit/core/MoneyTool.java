@@ -21,8 +21,18 @@ public final class MoneyTool {
     /** 金额统一保留 2 位，四舍五入。 */
     public static final int SCALE = 2;
     private static final MathContext MC = new MathContext(20, RoundingMode.HALF_UP);
+    private static final BigInteger INT_MIN = BigInteger.valueOf(Integer.MIN_VALUE);
+    private static final BigInteger INT_MAX = BigInteger.valueOf(Integer.MAX_VALUE);
 
     private MoneyTool() {
+    }
+
+    /** API 26 安全的 int 精确转换，替代 API 31 才引入的 BigInteger#intValueExact()。 */
+    public static int toIntExact(BigInteger value) {
+        if (value.compareTo(INT_MIN) < 0 || value.compareTo(INT_MAX) > 0) {
+            throw new ArithmeticException("BigInteger out of int range");
+        }
+        return value.intValue();
     }
 
     /** 解析金额文本，给出可操作错误。接受千分位与全角逗号。 */
@@ -247,7 +257,7 @@ public final class MoneyTool {
             remainders[i] = qr[1];
             allocated = allocated.add(qr[0]);
         }
-        int leftover = totalCents.subtract(allocated).intValueExact();
+        int leftover = toIntExact(totalCents.subtract(allocated));
         List<Integer> order = new ArrayList<>(n);
         for (int i = 0; i < n; i++) {
             order.add(i);

@@ -6,6 +6,8 @@ import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyPermanentlyInvalidatedException;
 import android.security.keystore.KeyProperties;
 
+import androidx.annotation.RequiresApi;
+
 import java.io.File;
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -372,6 +374,7 @@ public final class VaultBiometricKeyStore {
         }
     }
 
+    @RequiresApi(30)
     private static final class Api30KeySpec {
         static void requirePerUseBiometricStrong(KeyGenParameterSpec.Builder builder) {
             builder.setUserAuthenticationParameters(0, KeyProperties.AUTH_BIOMETRIC_STRONG);

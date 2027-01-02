@@ -3,6 +3,7 @@ package cn.xianhua.pocketkit;
 import org.junit.Test;
 
 import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
@@ -24,6 +25,31 @@ import static org.junit.Assert.fail;
  * personal ledger search/filter/charts/budgets, and home search keyword discovery.
  */
 public final class MoneyToolSplitAndLedgerTest {
+
+    @Test
+    public void toIntExactHandlesBoundaryValuesAndThrowsOnOverflow() {
+        assertEquals(0, MoneyTool.toIntExact(BigInteger.ZERO));
+        assertEquals(1, MoneyTool.toIntExact(BigInteger.ONE));
+        assertEquals(-1, MoneyTool.toIntExact(BigInteger.valueOf(-1)));
+        assertEquals(Integer.MIN_VALUE, MoneyTool.toIntExact(BigInteger.valueOf(Integer.MIN_VALUE)));
+        assertEquals(Integer.MAX_VALUE, MoneyTool.toIntExact(BigInteger.valueOf(Integer.MAX_VALUE)));
+
+        BigInteger aboveMax = BigInteger.valueOf(Integer.MAX_VALUE).add(BigInteger.ONE);
+        try {
+            MoneyTool.toIntExact(aboveMax);
+            fail("Expected ArithmeticException for Integer.MAX_VALUE + 1");
+        } catch (ArithmeticException expected) {
+            // Expected overflow behavior matching BigInteger#intValueExact().
+        }
+
+        BigInteger belowMin = BigInteger.valueOf(Integer.MIN_VALUE).subtract(BigInteger.ONE);
+        try {
+            MoneyTool.toIntExact(belowMin);
+            fail("Expected ArithmeticException for Integer.MIN_VALUE - 1");
+        } catch (ArithmeticException expected) {
+            // Expected overflow behavior matching BigInteger#intValueExact().
+        }
+    }
 
     @Test
     public void equalSplitConservesExactCents() throws Exception {
