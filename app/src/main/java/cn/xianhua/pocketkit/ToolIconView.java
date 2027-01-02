@@ -68,6 +68,7 @@ public final class ToolIconView extends View {
                 case "020": return "qrcode";
                 case "A01": case "A02": return "文档与 PDF";
                 case "A03": case "031": case "034": return "scan";
+                case "A06": return "id_photo";
                 case "R01": return "book";
 
                 // 网络与代理

@@ -168,14 +168,14 @@ public final class ToolCatalogTest {
             require(!ToolCatalog.visibleInSearch(archivedId, false), "archived id must be hidden in default search: " + archivedId);
             require(ToolCatalog.visibleInSearch(archivedId, true), "archived id must appear in Labs-enabled search: " + archivedId);
         }
-        require(found.size() == 123, "catalog did not load expected 123 tools, got " + found.size());
+        require(found.size() == 124, "catalog did not load expected 124 tools, got " + found.size());
         require(aliases == 56, "expected 3 legacy aliases + 53 consolidated tools = 56 aliases, got " + aliases);
         require(archived == 16, "expected 16 Tier B archived tools in Labs, got " + archived);
         require(hidden == aliases + archived && hidden == 72,
                 "expected 56 aliases + 16 archived = 72 hidden in main grid, got " + hidden);
-        require(found.size() - hidden == 51, "expected 51 visible tools in main grid, got " + (found.size() - hidden));
-        require(searchIdsFalse.size() == 107 && searchIdsTrue.size() == 123,
-                "expected 107 default searchable (51 canonical + 56 sub-tools) and 123 Labs-enabled searchable tools, got "
+        require(found.size() - hidden == 52, "expected 52 visible tools in main grid, got " + (found.size() - hidden));
+        require(searchIdsFalse.size() == 108 && searchIdsTrue.size() == 124,
+                "expected 108 default searchable (52 canonical + 56 sub-tools) and 124 Labs-enabled searchable tools, got "
                         + searchIdsFalse.size() + " / " + searchIdsTrue.size());
         require(ToolCatalog.canonicalId("072").equals("067"), "ruler tool 072 belongs to sensor workbench 067");
         require(ToolCatalog.visibleInSearch("010", false) && ToolCatalog.visibleInSearch("010", true),
@@ -288,6 +288,14 @@ public final class ToolCatalogTest {
         require(ToolCatalog.category("C01", "").equals("设备与系统"), "autoclicker demoted to device & system");
         require(ToolCatalog.category("A08", "").equals("影音工作台"), "video purpose");
         require(ToolCatalog.category("034", "").equals("文档与 PDF"), "OCR purpose");
+        require(found.contains("A06") && ToolCatalog.category("A06", "").equals("文档与 PDF"), "ID card A4 copy in document category");
+        require(ToolCatalog.visible("A06") && !ToolCatalog.isAlias("A06") && ToolCatalog.canonicalId("A06").equals("A06"),
+                "A06 must be standalone and visible in 文档与 PDF");
+        require(MediaToolsActivity.supports("A06") && !MediaToolsActivity.limitation("A06").isEmpty(),
+                "MediaToolsActivity must support and describe A06");
+        require(ToolCatalog.keywords("A06").contains("身份证") && ToolCatalog.keywords("A06").contains("复印件")
+                        && ToolCatalog.keywords("A06").contains("正反面") && ToolCatalog.keywords("A06").contains("id card"),
+                "A06 must expose Chinese and English search keywords");
         require(ToolCatalog.category("A04", "").equals("安全与隐私"), "privacy redaction in security category");
         require(ToolCatalog.category("D03", "").equals("安全与隐私"), "secret generator in security category");
         require(ToolCatalog.category("N02", "").equals("安全与隐私"), "private browser in security category");

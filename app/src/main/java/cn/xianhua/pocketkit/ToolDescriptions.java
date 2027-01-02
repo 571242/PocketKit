@@ -124,6 +124,7 @@ public final class ToolDescriptions {
         COPY.put("A02", "在图片与 PDF 页面之间转换");
         COPY.put("A03", "文档扫描切边去阴影、离线 OCR 识字与图片表格识别");
         COPY.put("A04", "识别人脸和敏感文本并自动打码");
+        COPY.put("A06", "身份证与证件正反面 A4 等比排版、防盗用斜向水印与 PDF/图片离线导出");
         COPY.put("A08", "压缩视频并裁剪片段");
         COPY.put("B02", "按单位价格比较商品成本");
         COPY.put("B05", "离线记账、预算统计、周期付款与多人 AA 分账结算");

@@ -602,6 +602,15 @@
     "enhancements": []
   },
   {
+    "id": "A06",
+    "name": "证件 A4 复印件",
+    "category": "文档与 PDF",
+    "module": "MediaToolsActivity",
+    "enhancements": [
+      "离线身份证/证件正反面 A4 1:1 排版、自动找边拉正、黑白复印风格与防盗用斜向水印，支持导出 A4 PDF / JPEG / PNG"
+    ]
+  },
+  {
     "id": "A08",
     "name": "视频压缩与裁剪",
     "category": "影音工作台",

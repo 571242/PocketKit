@@ -116,6 +116,8 @@ public class MediaToolsActivity extends BaseToolActivity implements Host {
                 return new cn.xianhua.pocketkit.media.ScanTool(this);
             case "A04":
                 return new cn.xianhua.pocketkit.media.RedactTool(this);
+            case "A06":
+                return new cn.xianhua.pocketkit.media.IdCardCopyTool(this);
             case "A08":
             case "080":
                 // 080 shares the video screen; VideoTool picks the audio-extraction panel by tool_id.
@@ -130,7 +132,7 @@ public class MediaToolsActivity extends BaseToolActivity implements Host {
     private static final String[] IMPLEMENTED = {
             "004", "005", "007", "008", "010", "011", "012", "013", "014", "018", "019",
             "020", "022", "023", "024", "025", "026", "027", "029", "030", "031", "032", "033", "034",
-            "080", "A01", "A02", "A03", "A04", "A08"};
+            "080", "A01", "A02", "A03", "A04", "A06", "A08"};
 
     public static boolean supports(String id) {
         if (id == null) {
@@ -175,6 +177,11 @@ public class MediaToolsActivity extends BaseToolActivity implements Host {
             case "A04":
                 return "文本脱敏（电话 / 邮箱 / 卡号，正则定位）与图片打码（对识别到的文字区域涂黑），"
                         + "人脸打码使用人脸检测。";
+            case "A06":
+                return "离线把身份证（ISO ID-1 85.6×53.98 mm）、驾驶证或自定义尺寸证件正反面居中排在一张 A4 纸上，"
+                        + "支持竖拍自动横置、可选自动找边拉正与去阴影、灰度/高对比黑白复印风格、防盗用斜向平铺水印，"
+                        + "导出单页 A4 PDF（1:1 物理尺寸）或 A4 JPEG / PNG。浅色桌面自动找边未检出时会如实提示"
+                        + "并按整幅自适应放入，也可切换手动指定四角百分比兜底；不提供实时相机取景与拖拽角点交互。";
             case "A08":
                 return "纯本机 MediaCodec + OpenGL ES 2.0 离线视频编辑：支持快速无损裁剪/改方向、"
                         + "帧精确裁剪、多段分割拼接、多视频合并、画面裁切、旋转翻转、0.5x~2.0x 音画同步变速、"

@@ -46,7 +46,7 @@ public final class ToolCatalog {
     static {
         group("影音工作台", "048 080 A08 V01 V02 V03 V04");
         group("图片处理", "002 003 004 005 007 008 010 011 012 013 014 015 018 019 022 023 024 025 026 027 029 030 032 033 I01 I02 I03 I04");
-        group("文档与 PDF", "020 031 034 A01 A02 A03 R01");
+        group("文档与 PDF", "020 031 034 A01 A02 A03 A06 R01");
         group("网络与代理", "081 083 084 086 088 089 N01 N03 N04 N05 N06 P01");
         group("文件与存储", "074 075 076 078 079 M01 M02 M03 M04 M05 M06 F01 F02 F03");
         group("安全与隐私", "A04 D03 D06 D07 N02");
@@ -346,6 +346,7 @@ public final class ToolCatalog {
             case "A02": return "图片与 PDF 互转";
             case "A03": return "文档扫描与识字";
             case "A04": return "隐私打码";
+            case "A06": return "证件 A4 复印件";
             case "B05": return "记账与报销";
             case "M01": return "双窗口管理器";
             case "M02": return "压缩包浏览";
@@ -502,6 +503,7 @@ public final class ToolCatalog {
             case "A02": return "图片转PDF PDF转图片";
             case "A03": return "扫描 切边 透视 畸变 去阴影";
             case "A04": return "打码 马赛克 脱敏 人脸 手机号 隐私";
+            case "A06": return "身份证 复印件 正反面 A4 证件 驾照 驾驶证 医保卡 银行卡 水印 防盗用 仅用于 打印 扫描 PDF id card copy photocopy watermark front back";
             case "A08": return "视频 压缩 裁剪 剪辑 mp4";
             case "B02": return "比价 单价 性价比 购物";
             case "B05": return "记账 账本 报销 收据 周期账单 AA 分账 均摊 聚餐 结算 多人垫付 预算 账户 统计 图表 split bill";
