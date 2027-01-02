@@ -89,9 +89,19 @@ public final class StampStudioActivity extends Activity {
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final AtomicInteger cutoutSeq = new AtomicInteger();
 
+    private ToolUi.Palette palette;
+    private int lastNightMode;
     private int ink, muted, accent, surface, base, outline;
     private boolean dark;
     private boolean syncingSliders;
+    private LinearLayout root;
+    private final List<View> surfacePanels = new ArrayList<>();
+    private final List<View> surfaceCards = new ArrayList<>();
+    private final List<TextView> inkTexts = new ArrayList<>();
+    private final List<TextView> mutedTexts = new ArrayList<>();
+    private final List<EditText> themedInputs = new ArrayList<>();
+    private final java.util.LinkedHashMap<Button, Boolean> buttonPrimaryStates = new java.util.LinkedHashMap<>();
+    private final List<Spinner> themedSpinners = new ArrayList<>();
 
     private final Button[] tabBtns = new Button[4];
     private final View[] tabPanels = new View[4];
@@ -165,21 +175,68 @@ public final class StampStudioActivity extends Activity {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
-        dark = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
-                == Configuration.UI_MODE_NIGHT_YES;
-        ink = Color.parseColor(dark ? "#E7EEFC" : "#172D4D");
-        muted = Color.parseColor(dark ? "#A8B8D1" : "#61718A");
-        accent = Color.parseColor(dark ? "#9BBCFF" : "#2264DC");
-        surface = Color.parseColor(dark ? "#1B293E" : "#FFFFFF");
-        base = Color.parseColor(dark ? "#101B2B" : "#F3F6FB");
-        outline = Color.parseColor(dark ? "#40516C" : "#D7E0ED");
+        Configuration config = getResources().getConfiguration();
+        lastNightMode = config.uiMode & Configuration.UI_MODE_NIGHT_MASK;
+        applyPaletteTokens(ToolUi.Palette.from(config));
         buildUi();
         String launchedId = getIntent() != null ? getIntent().getStringExtra("tool_id") : null;
         switchTab("015".equals(launchedId) ? TAB_COMPOSE : TAB_CUTOUT);
     }
 
+    private void applyPaletteTokens(ToolUi.Palette next) {
+        palette = next;
+        dark = next.dark;
+        ink = next.ink;
+        muted = next.muted;
+        accent = next.accent;
+        surface = next.surface;
+        base = next.base;
+        outline = next.outline;
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        if (newConfig == null) return;
+        int nightMode = newConfig.uiMode & Configuration.UI_MODE_NIGHT_MASK;
+        if (nightMode == lastNightMode) return;
+        lastNightMode = nightMode;
+        applyPaletteTokens(ToolUi.Palette.from(newConfig));
+        applyThemeToViews();
+        if (Build.VERSION.SDK_INT >= 30) {
+            WindowInsetsHelper.applySystemBarAppearance(getWindow().getInsetsController(), !palette.dark);
+        }
+    }
+
+    private void applyThemeToViews() {
+        if (root != null) root.setBackgroundColor(base);
+        for (View panel : surfacePanels) panel.setBackgroundColor(surface);
+        for (View card : surfaceCards) card.setBackground(ToolUi.fill(surface, dp(12), outline, dp(1)));
+        for (TextView tv : inkTexts) tv.setTextColor(ink);
+        for (TextView tv : mutedTexts) tv.setTextColor(muted);
+        for (EditText et : themedInputs) {
+            et.setTextColor(ink);
+            et.setHintTextColor(muted);
+        }
+        for (java.util.Map.Entry<Button, Boolean> entry : buttonPrimaryStates.entrySet()) {
+            applyButtonStyle(entry.getKey(), Boolean.TRUE.equals(entry.getValue()));
+        }
+        for (Spinner spinner : themedSpinners) {
+            spinner.setBackground(ToolUi.ripple(this, surface, dp(10), outline, dp(1)));
+            if (spinner.getAdapter() instanceof ArrayAdapter<?>) {
+                ((ArrayAdapter<?>) spinner.getAdapter()).notifyDataSetChanged();
+            }
+        }
+        if (signPad != null) {
+            signPad.setBackground(ToolUi.fill(Color.WHITE, dp(14), outline, dp(1)));
+        }
+        if (inspectReportView != null) {
+            inspectReportView.setBackground(ToolUi.fill(base, dp(10), outline, dp(1)));
+        }
+    }
+
     private void buildUi() {
-        LinearLayout root = new LinearLayout(this);
+        root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(base);
         root.setOnApplyWindowInsetsListener((v, insets) -> {
@@ -196,6 +253,7 @@ public final class StampStudioActivity extends Activity {
         header.addView(back, new LinearLayout.LayoutParams(dp(60), dp(48)));
         TextView title = new TextView(this);
         ToolUi.text(title, ink, 17);
+        inkTexts.add(title);
         title.setTypeface(null, android.graphics.Typeface.BOLD);
         title.setText("签章水印与 PDF 安全");
         header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
@@ -270,6 +328,7 @@ public final class StampStudioActivity extends Activity {
         // Scrollable compact controls below canvas.
         ScrollView ctrlScroll = new ScrollView(this);
         ctrlScroll.setBackgroundColor(surface);
+        surfacePanels.add(ctrlScroll);
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
         panel.setPadding(dp(10), dp(6), dp(10), dp(10));
@@ -725,6 +784,7 @@ public final class StampStudioActivity extends Activity {
         stampInspector.setOrientation(LinearLayout.VERTICAL);
         stampInspector.setPadding(dp(10), dp(6), dp(10), dp(10));
         stampInspector.setBackgroundColor(surface);
+        surfacePanels.add(stampInspector);
         stampInspector.setVisibility(View.GONE);
 
         LinearLayout opRow = sliderRow("不透明", 96, 100, val -> {
@@ -2026,6 +2086,7 @@ public final class StampStudioActivity extends Activity {
         c.setOrientation(LinearLayout.VERTICAL);
         c.setPadding(dp(12), dp(12), dp(12), dp(12));
         c.setBackground(ToolUi.fill(surface, dp(12), outline, dp(1)));
+        surfaceCards.add(c);
         return c;
     }
 
@@ -2037,6 +2098,7 @@ public final class StampStudioActivity extends Activity {
         et.setTextSize(13.5f);
         et.setSingleLine(true);
         et.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        themedInputs.add(et);
         return et;
     }
 
@@ -2044,6 +2106,8 @@ public final class StampStudioActivity extends Activity {
         TextView tv = new TextView(this);
         tv.setText(text);
         ToolUi.text(tv, color, sp);
+        if (color == ink) inkTexts.add(tv);
+        else if (color == muted) mutedTexts.add(tv);
         return tv;
     }
 
@@ -2062,7 +2126,12 @@ public final class StampStudioActivity extends Activity {
     }
 
     private void styleButton(Button b, boolean primary) {
-        ToolUi.text(b, primary ? (dark ? base : Color.WHITE) : ink, 12.5f);
+        buttonPrimaryStates.put(b, primary);
+        applyButtonStyle(b, primary);
+    }
+
+    private void applyButtonStyle(Button b, boolean primary) {
+        ToolUi.text(b, primary ? palette.onAccent : ink, 12.5f);
         b.setBackground(ToolUi.ripple(this, primary ? accent : surface, dp(10),
                 primary ? Color.TRANSPARENT : outline, primary ? 0 : dp(1)));
     }
@@ -2090,6 +2159,7 @@ public final class StampStudioActivity extends Activity {
         s.setAdapter(adapter);
         s.setBackground(ToolUi.ripple(this, surface, dp(10), outline, dp(1)));
         s.setPadding(dp(6), 0, dp(6), 0);
+        themedSpinners.add(s);
         return s;
     }
 

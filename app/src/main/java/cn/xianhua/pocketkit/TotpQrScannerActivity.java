@@ -30,8 +30,10 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import cn.xianhua.pocketkit.vault.SecureDialogTracker;
+import cn.xianhua.pocketkit.vault.TotpConfig;
 import cn.xianhua.pocketkit.vault.TotpQrDecoder;
 import cn.xianhua.pocketkit.vault.VaultDocument;
+import cn.xianhua.pocketkit.vault.VaultException;
 import cn.xianhua.pocketkit.vault.VaultSessionManager;
 import cn.xianhua.pocketkit.vault.totp.Base32Codec;
 import cn.xianhua.pocketkit.vault.totp.OtpAuthUriParser;
@@ -50,10 +52,6 @@ public final class TotpQrScannerActivity extends Activity {
 
     public static final String EXTRA_ISSUER = "totp_issuer";
     public static final String EXTRA_ACCOUNT = "totp_account";
-    public static final String EXTRA_SECRET = "totp_secret";
-    public static final String EXTRA_ALGORITHM = "totp_algorithm";
-    public static final String EXTRA_DIGITS = "totp_digits";
-    public static final String EXTRA_PERIOD = "totp_period";
     public static final String EXTRA_FALLBACK_ACTION = "totp_fallback_action";
 
     public static final String FALLBACK_IMPORT_IMAGE = "import_image";
@@ -94,7 +92,7 @@ public final class TotpQrScannerActivity extends Activity {
             new VaultSessionManager.SessionListener() {
                 @Override
                 public void onDocumentUpdated(VaultDocument document) {
-                    // Scanner only returns parsed otpauth payload to TotpActivity.
+                    // Scanner persists scanned entries directly into VaultSessionManager and returns status metadata.
                 }
 
                 @Override
@@ -520,28 +518,34 @@ public final class TotpQrScannerActivity extends Activity {
     private void handleDecodedPayload(String decodedText) {
         try {
             TotpSpec parsed = OtpAuthUriParser.parse(decodedText);
-            if (decodedOnce.compareAndSet(false, true)) {
-                cameraActive = false;
-                byte[] secretBytes = parsed.getSecret();
-                String base32Secret;
-                try {
-                    base32Secret = Base32Codec.encode(secretBytes, false);
-                } finally {
-                    Base32Codec.wipe(secretBytes);
-                }
-                runOnUiThread(() -> {
-                    releaseCamera();
+            if (!decodedOnce.compareAndSet(false, true)) {
+                return;
+            }
+            cameraActive = false;
+            byte[] secretBytes = parsed.getSecret();
+            final TotpConfig config;
+            try {
+                String base32Secret = Base32Codec.encode(secretBytes, false);
+                config = new TotpConfig(
+                        base32Secret,
+                        TotpConfig.Algorithm.fromTotpAlgorithm(parsed.getAlgorithm()),
+                        parsed.getDigits(),
+                        parsed.getPeriodSeconds());
+            } finally {
+                Base32Codec.wipe(secretBytes);
+            }
+            sessionManager.mutate(current -> current.withAddedTotpEntry(
+                    parsed.getIssuer(), parsed.getAccountName(), config));
+            runOnUiThread(() -> {
+                releaseCamera();
+                if (!isFinishing() && !isDestroyed()) {
                     Intent result = new Intent();
                     result.putExtra(EXTRA_ISSUER, parsed.getIssuer());
                     result.putExtra(EXTRA_ACCOUNT, parsed.getAccountName());
-                    result.putExtra(EXTRA_SECRET, base32Secret);
-                    result.putExtra(EXTRA_ALGORITHM, parsed.getAlgorithm().getUriName());
-                    result.putExtra(EXTRA_DIGITS, parsed.getDigits());
-                    result.putExtra(EXTRA_PERIOD, parsed.getPeriodSeconds());
                     setResult(RESULT_OK, result);
                     finish();
-                });
-            }
+                }
+            });
         } catch (IllegalArgumentException ex) {
             long now = System.currentTimeMillis();
             if (now - lastInvalidFeedbackAtMs >= INVALID_FEEDBACK_COOLDOWN_MS) {
@@ -554,6 +558,25 @@ public final class TotpQrScannerActivity extends Activity {
                     }
                 });
             }
+        } catch (VaultException ex) {
+            boolean locked = !sessionManager.isUnlocked()
+                    || ex.getErrorCode() == VaultException.ErrorCode.AUTHENTICATION_FAILED;
+            String msg = ex.getMessage();
+            runOnUiThread(() -> {
+                releaseCamera();
+                if (isFinishing() || isDestroyed()) {
+                    return;
+                }
+                if (locked) {
+                    setResult(RESULT_CANCELED);
+                    finish();
+                } else if (statusBanner != null) {
+                    statusBanner.setTextColor(0xFFFFD6A5);
+                    statusBanner.setText(msg != null && !msg.trim().isEmpty()
+                            ? "保存失败：" + msg
+                            : "保存失败，请重试");
+                }
+            });
         }
     }
 

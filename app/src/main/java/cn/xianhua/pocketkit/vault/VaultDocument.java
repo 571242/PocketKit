@@ -172,9 +172,78 @@ public final class VaultDocument {
      * Adds a canonical standalone {@link VaultEntry.Type#TOTP} entry to this vault document.
      */
     public VaultDocument withAddedTotpEntry(String issuer, String account, TotpConfig totp) {
+        return withAddedTotpEntry(issuer, account, "", totp);
+    }
+
+    /**
+     * Adds a canonical standalone {@link VaultEntry.Type#TOTP} entry with an optional vault category.
+     */
+    public VaultDocument withAddedTotpEntry(String issuer, String account, String category, TotpConfig totp) {
         Objects.requireNonNull(totp, "totp");
-        VaultEntry entry = VaultEntry.newTotp(issuer, account, totp).build();
+        VaultEntry entry = VaultEntry.newTotp(issuer, account, totp)
+                .category(category == null ? "" : category.trim())
+                .build();
         return withAddedEntry(entry);
+    }
+
+    /**
+     * Updates an active TOTP entry (standalone {@link VaultEntry.Type#TOTP} or a
+     * {@link VaultEntry.Type#CREDENTIAL} with an attached {@link TotpConfig}) while preserving
+     * entry ID, creation timestamp, and custom fields, and incrementing the entry {@code revision}.
+     *
+     * <p>Returns {@code this} unchanged if no active matching entry is found.
+     */
+    public VaultDocument withUpdatedTotpEntry(
+            String entryId,
+            String issuer,
+            String account,
+            String category,
+            String notes,
+            TotpConfig totp,
+            long updatedAtEpochMs) {
+        Objects.requireNonNull(entryId, "entryId");
+        Objects.requireNonNull(totp, "totp");
+        String safeIssuer = issuer == null ? "" : issuer.trim();
+        String safeAccount = account == null ? "" : account.trim();
+        String safeCategory = category == null ? "" : category.trim();
+        List<VaultEntry> next = new ArrayList<>(entries.size());
+        boolean changed = false;
+        for (VaultEntry existing : entries) {
+            if (existing.getId().equals(entryId) && !existing.isDeleted()) {
+                if (existing.getType() == VaultEntry.Type.TOTP) {
+                    String resolvedTitle = !safeIssuer.isEmpty()
+                            ? safeIssuer
+                            : (!safeAccount.isEmpty() ? safeAccount : existing.getTitle());
+                    next.add(existing.toBuilder()
+                            .title(resolvedTitle)
+                            .issuer(safeIssuer)
+                            .account(safeAccount)
+                            .category(safeCategory)
+                            .notes(notes == null ? existing.getNotes() : notes)
+                            .totp(totp)
+                            .updatedAtEpochMs(updatedAtEpochMs)
+                            .revision(existing.getRevision() + 1L)
+                            .build());
+                    changed = true;
+                    continue;
+                }
+                if (existing.getType() == VaultEntry.Type.CREDENTIAL && existing.hasTotp()) {
+                    next.add(existing.toBuilder()
+                            .issuer(safeIssuer)
+                            .account(safeAccount)
+                            .category(safeCategory)
+                            .notes(notes == null ? existing.getNotes() : notes)
+                            .totp(totp)
+                            .updatedAtEpochMs(updatedAtEpochMs)
+                            .revision(existing.getRevision() + 1L)
+                            .build());
+                    changed = true;
+                    continue;
+                }
+            }
+            next.add(existing);
+        }
+        return changed ? withEntries(next) : this;
     }
 
     /**
@@ -409,7 +478,8 @@ public final class VaultDocument {
                     entry.getType(),
                     issuer,
                     account,
-                    entry.getTotp()));
+                    entry.getTotp(),
+                    entry.getCategory()));
         }
         return Collections.unmodifiableList(items);
     }

@@ -275,11 +275,13 @@ public class TotpSessionStateTest {
                         "alice@example.com",
                         TotpConfig.ofDefault("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"))
                 .id("totp-standalone")
+                .category("开发")
                 .build();
         VaultEntry credWith2fa = VaultEntry.newCredential("Cloudflare")
                 .id("cred-with-2fa")
                 .username("ops@example.com")
                 .password("CfPass!2026")
+                .category("基础设施")
                 .totp(new TotpConfig(
                         "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZA====",
                         TotpConfig.Algorithm.SHA256,
@@ -299,8 +301,10 @@ public class TotpSessionStateTest {
         TotpSessionState.SessionAuthenticatorItem item1 = items.get(1);
         assertEquals("287082", item0.generateCode(59L));
         assertTrue(item0.isStandaloneTotp());
+        assertEquals("开发", item0.getCategory());
         assertEquals("46119246", item1.generateCode(59L));
         assertFalse(item1.isStandaloneTotp());
+        assertEquals("基础设施", item1.getCategory());
 
         byte[] buf0 = item0.secretBufferForTest();
         byte[] buf1 = item1.secretBufferForTest();

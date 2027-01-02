@@ -37,12 +37,12 @@ import cn.xianhua.pocketkit.vault.TotpConfig;
 import cn.xianhua.pocketkit.vault.TotpQrDecoder;
 import cn.xianhua.pocketkit.vault.VaultAuthenticatorItem;
 import cn.xianhua.pocketkit.vault.VaultDocument;
+import cn.xianhua.pocketkit.vault.VaultEntry;
 import cn.xianhua.pocketkit.vault.VaultException;
 import cn.xianhua.pocketkit.vault.VaultSessionManager;
 import cn.xianhua.pocketkit.vault.VaultStore;
 import cn.xianhua.pocketkit.vault.totp.Base32Codec;
 import cn.xianhua.pocketkit.vault.totp.OtpAuthUriParser;
-import cn.xianhua.pocketkit.vault.totp.TotpAlgorithm;
 import cn.xianhua.pocketkit.vault.totp.TotpSpec;
 
 import java.util.ArrayList;
@@ -711,15 +711,23 @@ public final class TotpActivity extends Activity {
             codeView.setPadding(0, dp(6), 0, dp(2));
             card.addView(codeView);
 
+            if (!item.getCategory().isEmpty()) {
+                TextView catView = new TextView(this);
+                catView.setText("分类：" + item.getCategory());
+                ToolUi.text(catView, muted, 12);
+                catView.setPadding(0, 0, 0, dp(2));
+                card.addView(catView);
+            }
+
             TextView hintView = new TextView(this);
-            hintView.setText(item.isStandaloneTotp() ? "点击复制 · 长按删除" : "点击复制 · 长按移除 2FA");
+            hintView.setText(item.isStandaloneTotp() ? "点击复制 · 长按编辑或删除" : "点击复制 · 长按编辑或移除 2FA");
             ToolUi.text(hintView, muted, 12);
             card.addView(hintView);
 
             final String codeToCopy = code;
             card.setOnClickListener(v -> copyTotpCode(codeToCopy));
             card.setOnLongClickListener(v -> {
-                showDeleteAccountDialog(item);
+                showAccountActionsDialog(item);
                 return true;
             });
 
@@ -834,25 +842,11 @@ public final class TotpActivity extends Activity {
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == REQ_SCAN_TOTP_QR) {
-            if (resultCode == RESULT_OK && data != null) {
-                String issuer = data.getStringExtra(TotpQrScannerActivity.EXTRA_ISSUER);
-                String account = data.getStringExtra(TotpQrScannerActivity.EXTRA_ACCOUNT);
-                String secret = data.getStringExtra(TotpQrScannerActivity.EXTRA_SECRET);
-                String algoName = data.getStringExtra(TotpQrScannerActivity.EXTRA_ALGORITHM);
-                int digits = data.getIntExtra(TotpQrScannerActivity.EXTRA_DIGITS, TotpSpec.DEFAULT_DIGITS);
-                int period = data.getIntExtra(TotpQrScannerActivity.EXTRA_PERIOD, TotpSpec.DEFAULT_PERIOD_SECONDS);
-                try {
-                    TotpAlgorithm alg = algoName == null || algoName.isEmpty()
-                            ? TotpAlgorithm.SHA1
-                            : TotpAlgorithm.fromUriName(algoName);
-                    TotpConfig config = new TotpConfig(
-                            secret,
-                            TotpConfig.Algorithm.fromTotpAlgorithm(alg),
-                            digits,
-                            period);
-                    persistAddedTotp(issuer == null ? "" : issuer, account == null ? "" : account, config);
-                } catch (IllegalArgumentException | VaultException ex) {
-                    Toast.makeText(this, "二维码参数无效：" + ex.getMessage(), Toast.LENGTH_SHORT).show();
+            if (resultCode == RESULT_OK) {
+                if (sessionManager != null && sessionManager.isUnlocked()) {
+                    syncAccountsFromSharedSession();
+                    renderAccountCards();
+                    Toast.makeText(this, "已加密保存到保险库", Toast.LENGTH_SHORT).show();
                 }
             } else if (data != null) {
                 String fallback = data.getStringExtra(TotpQrScannerActivity.EXTRA_FALLBACK_ACTION);
@@ -952,6 +946,12 @@ public final class TotpActivity extends Activity {
         applyInputHardening(accountInput);
         form.addView(accountInput);
 
+        EditText categoryInput = new EditText(this);
+        categoryInput.setHint("分类 / 文件夹（可选，如 工作、金融）");
+        categoryInput.setSingleLine(true);
+        applyInputHardening(categoryInput);
+        form.addView(categoryInput);
+
         EditText secretInput = new EditText(this);
         secretInput.setHint("Base32 密钥");
         secretInput.setSingleLine(true);
@@ -993,10 +993,11 @@ public final class TotpActivity extends Activity {
                     String secret = secretInput.getText().toString().trim();
                     config = TotpConfig.ofDefault(secret);
                 }
+                String category = categoryInput.getText().toString().trim();
                 uriInput.getText().clear();
                 secretInput.getText().clear();
                 dialog.dismiss();
-                persistAddedTotp(issuer, accountName, config);
+                persistAddedTotp(issuer, accountName, category, config);
             } catch (IllegalArgumentException | VaultException ex) {
                 secretInput.setError(ex.getMessage());
             }
@@ -1008,6 +1009,10 @@ public final class TotpActivity extends Activity {
     }
 
     private void persistAddedTotp(String issuer, String accountName, TotpConfig config) {
+        persistAddedTotp(issuer, accountName, "", config);
+    }
+
+    private void persistAddedTotp(String issuer, String accountName, String category, TotpConfig config) {
         if (sessionManager == null || !sessionManager.isUnlocked() || busy) {
             return;
         }
@@ -1016,7 +1021,7 @@ public final class TotpActivity extends Activity {
         workers.execute(() -> {
             String error = null;
             try {
-                sessionManager.mutate(current -> current.withAddedTotpEntry(issuer, accountName, config));
+                sessionManager.mutate(current -> current.withAddedTotpEntry(issuer, accountName, category, config));
             } catch (Exception ex) {
                 error = ex.getMessage();
             }
@@ -1033,6 +1038,239 @@ public final class TotpActivity extends Activity {
                 syncAccountsFromSharedSession();
                 renderAccountCards();
                 Toast.makeText(this, "已加密保存到保险库", Toast.LENGTH_SHORT).show();
+            });
+        });
+    }
+
+    private void showAccountActionsDialog(TotpSessionState.SessionAuthenticatorItem target) {
+        if (sessionManager == null || !sessionManager.isUnlocked() || busy) {
+            return;
+        }
+        String removeAction = target.isStandaloneTotp() ? "删除动态口令" : "移除 2FA";
+        String[] actions = new String[] { "编辑动态口令", removeAction };
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle(target.getDisplayLabel())
+                .setItems(actions, (d, which) -> {
+                    if (which == 0) {
+                        showEditAccountDialog(target);
+                    } else {
+                        showDeleteAccountDialog(target);
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .create();
+        showSecureDialog(dialog);
+    }
+
+    private void showEditAccountDialog(TotpSessionState.SessionAuthenticatorItem target) {
+        if (sessionManager == null || !sessionManager.isUnlocked() || busy) {
+            return;
+        }
+        VaultEntry backingEntry = null;
+        try {
+            VaultDocument doc = sessionManager.getDocument();
+            if (doc != null) {
+                backingEntry = doc.findEntryById(target.getEntryId());
+            }
+        } catch (VaultException ignored) {
+            // Fall back to SessionAuthenticatorItem fields.
+        }
+        TotpConfig existingTotp = target.getItem().getTotp();
+
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        form.setPadding(dp(20), dp(8), dp(20), dp(8));
+        form.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
+        form.setSaveFromParentEnabled(false);
+
+        EditText issuerInput = new EditText(this);
+        issuerInput.setHint("服务名称（如 GitHub）");
+        issuerInput.setSingleLine(true);
+        issuerInput.setText(target.getIssuer());
+        applyInputHardening(issuerInput);
+        form.addView(issuerInput);
+
+        EditText accountInput = new EditText(this);
+        accountInput.setHint("账号名（如 user@example.com）");
+        accountInput.setSingleLine(true);
+        accountInput.setText(target.getAccount());
+        applyInputHardening(accountInput);
+        form.addView(accountInput);
+
+        EditText categoryInput = new EditText(this);
+        categoryInput.setHint("分类 / 文件夹（可选，如 工作、金融）");
+        categoryInput.setSingleLine(true);
+        categoryInput.setText(target.getCategory());
+        applyInputHardening(categoryInput);
+        form.addView(categoryInput);
+
+        EditText notesInput = new EditText(this);
+        notesInput.setHint("备注（可选）");
+        notesInput.setMinLines(2);
+        notesInput.setText(backingEntry != null ? backingEntry.getNotes() : "");
+        applyInputHardening(notesInput);
+        form.addView(notesInput);
+
+        EditText secretInput = new EditText(this);
+        secretInput.setHint("Base32 密钥（留空保持原密钥不变）");
+        secretInput.setSingleLine(true);
+        secretInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        applyInputHardening(secretInput);
+        form.addView(secretInput);
+
+        TextView algoLabel = new TextView(this);
+        algoLabel.setText("算法");
+        ToolUi.text(algoLabel, muted, 12);
+        algoLabel.setPadding(0, dp(8), 0, dp(4));
+        form.addView(algoLabel);
+
+        final TotpConfig.Algorithm[] selectedAlgo = {existingTotp.getAlgorithm()};
+        LinearLayout algoRow = new LinearLayout(this);
+        algoRow.setOrientation(LinearLayout.HORIZONTAL);
+        Button sha1Btn = makeOptionPill("SHA1", selectedAlgo[0] == TotpConfig.Algorithm.SHA1);
+        Button sha256Btn = makeOptionPill("SHA256", selectedAlgo[0] == TotpConfig.Algorithm.SHA256);
+        Button sha512Btn = makeOptionPill("SHA512", selectedAlgo[0] == TotpConfig.Algorithm.SHA512);
+        Runnable syncAlgo = () -> {
+            styleOptionPill(sha1Btn, selectedAlgo[0] == TotpConfig.Algorithm.SHA1);
+            styleOptionPill(sha256Btn, selectedAlgo[0] == TotpConfig.Algorithm.SHA256);
+            styleOptionPill(sha512Btn, selectedAlgo[0] == TotpConfig.Algorithm.SHA512);
+        };
+        sha1Btn.setOnClickListener(v -> { selectedAlgo[0] = TotpConfig.Algorithm.SHA1; syncAlgo.run(); });
+        sha256Btn.setOnClickListener(v -> { selectedAlgo[0] = TotpConfig.Algorithm.SHA256; syncAlgo.run(); });
+        sha512Btn.setOnClickListener(v -> { selectedAlgo[0] = TotpConfig.Algorithm.SHA512; syncAlgo.run(); });
+        algoRow.addView(sha1Btn, new LinearLayout.LayoutParams(0, dp(48), 1));
+        LinearLayout.LayoutParams a2Lp = new LinearLayout.LayoutParams(0, dp(48), 1);
+        a2Lp.leftMargin = dp(6);
+        algoRow.addView(sha256Btn, a2Lp);
+        LinearLayout.LayoutParams a3Lp = new LinearLayout.LayoutParams(0, dp(48), 1);
+        a3Lp.leftMargin = dp(6);
+        algoRow.addView(sha512Btn, a3Lp);
+        form.addView(algoRow);
+
+        TextView digitsLabel = new TextView(this);
+        digitsLabel.setText("位数");
+        ToolUi.text(digitsLabel, muted, 12);
+        digitsLabel.setPadding(0, dp(8), 0, dp(4));
+        form.addView(digitsLabel);
+
+        final int[] selectedDigits = {existingTotp.getDigits()};
+        LinearLayout digitsRow = new LinearLayout(this);
+        digitsRow.setOrientation(LinearLayout.HORIZONTAL);
+        Button d6Btn = makeOptionPill("6 位", selectedDigits[0] == 6);
+        Button d8Btn = makeOptionPill("8 位", selectedDigits[0] == 8);
+        Runnable syncDigits = () -> {
+            styleOptionPill(d6Btn, selectedDigits[0] == 6);
+            styleOptionPill(d8Btn, selectedDigits[0] == 8);
+        };
+        d6Btn.setOnClickListener(v -> { selectedDigits[0] = 6; syncDigits.run(); });
+        d8Btn.setOnClickListener(v -> { selectedDigits[0] = 8; syncDigits.run(); });
+        digitsRow.addView(d6Btn, new LinearLayout.LayoutParams(0, dp(48), 1));
+        LinearLayout.LayoutParams d8Lp = new LinearLayout.LayoutParams(0, dp(48), 1);
+        d8Lp.leftMargin = dp(8);
+        digitsRow.addView(d8Btn, d8Lp);
+        form.addView(digitsRow);
+
+        EditText periodInput = new EditText(this);
+        periodInput.setHint("刷新周期（秒，1~300）");
+        periodInput.setSingleLine(true);
+        periodInput.setInputType(InputType.TYPE_CLASS_NUMBER);
+        periodInput.setText(String.valueOf(existingTotp.getPeriod()));
+        applyInputHardening(periodInput);
+        form.addView(periodInput);
+
+        scroll.addView(form);
+
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("编辑动态口令")
+                .setView(scroll)
+                .setPositiveButton("保存", null)
+                .setNegativeButton("取消", null)
+                .create();
+        dialog.setOnShowListener(d -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String issuer = issuerInput.getText().toString().trim();
+            String accountName = accountInput.getText().toString().trim();
+            if (issuer.isEmpty() && accountName.isEmpty()) {
+                issuerInput.setError("请至少填写服务名称或账号名");
+                return;
+            }
+            String category = categoryInput.getText().toString().trim();
+            String notes = notesInput.getText().toString();
+            String rawSecret = secretInput.getText().toString().trim();
+            String effectiveSecret = rawSecret.isEmpty() ? existingTotp.getSecret() : rawSecret;
+            int period;
+            try {
+                period = Integer.parseInt(periodInput.getText().toString().trim());
+            } catch (NumberFormatException ex) {
+                periodInput.setError("请输入有效整数（1~300）");
+                return;
+            }
+            try {
+                TotpConfig updatedConfig = new TotpConfig(
+                        effectiveSecret, selectedAlgo[0], selectedDigits[0], period);
+                secretInput.getText().clear();
+                dialog.dismiss();
+                persistUpdatedTotp(target.getEntryId(), issuer, accountName, category, notes, updatedConfig);
+            } catch (VaultException ex) {
+                secretInput.setError(ex.getMessage());
+            }
+        }));
+        showSecureDialog(dialog, d -> secretInput.getText().clear());
+    }
+
+    private Button makeOptionPill(String label, boolean active) {
+        Button b = new Button(this);
+        b.setText(label);
+        b.setAllCaps(false);
+        b.setPadding(dp(8), dp(2), dp(8), dp(2));
+        b.setStateListAnimator(null);
+        styleOptionPill(b, active);
+        return b;
+    }
+
+    private void styleOptionPill(Button b, boolean active) {
+        ToolUi.text(b, active ? surface : ink, 13);
+        b.setBackground(ToolUi.ripple(
+                this,
+                active ? accent : surface,
+                dp(16),
+                active ? Color.TRANSPARENT : outline,
+                active ? 0 : dp(1)));
+    }
+
+    private void persistUpdatedTotp(
+            String entryId,
+            String issuer,
+            String accountName,
+            String category,
+            String notes,
+            TotpConfig config) {
+        if (sessionManager == null || !sessionManager.isUnlocked() || busy) {
+            return;
+        }
+        busy = true;
+        final long generation = sessionGeneration;
+        workers.execute(() -> {
+            String error = null;
+            try {
+                sessionManager.mutate(current -> current.withUpdatedTotpEntry(
+                        entryId, issuer, accountName, category, notes, config, System.currentTimeMillis()));
+            } catch (Exception ex) {
+                error = ex.getMessage();
+            }
+            final String finalError = error;
+            runOnUiThread(() -> {
+                busy = false;
+                if (isDestroyed() || isFinishing() || !sessionManager.isUnlocked() || generation != sessionGeneration) {
+                    return;
+                }
+                if (finalError != null) {
+                    Toast.makeText(this, "保存失败：" + finalError, Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                syncAccountsFromSharedSession();
+                renderAccountCards();
+                Toast.makeText(this, "已更新动态口令并加密保存", Toast.LENGTH_SHORT).show();
             });
         });
     }

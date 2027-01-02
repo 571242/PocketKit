@@ -18,7 +18,7 @@ import org.junit.Test;
 /**
  * Host-JVM contract tests for unified launcher routing:
  * - Zero duplicate canonical tool IDs per rendered tab (Files, Security, and all Categories).
- * - Direct launch of 1-card categories (e.g. 影音工作台 -> V01).
+ * - Direct launch of 1-card categories (e.g. 影音工作台 -> V04).
  * - TotpActivity searchable and present in Security category and Security tab.
  * - 100% manifest-to-catalog parity for launcher tool activities.
  */
@@ -86,9 +86,11 @@ public final class LauncherRoutingTest {
     public void singleToolCategoryLaunchesDirectly() throws Exception {
         List<ToolRegistry.Entry> entries = loadEntries(TestPaths.repoRoot());
         ToolRegistry.Entry avDirect = LauncherRouting.singleToolForCategory(entries, "影音工作台");
-        require(avDirect != null && "V01".equals(avDirect.id),
-                "1-card category 影音工作台 must resolve directly to V01, got "
+        require(avDirect != null && "V04".equals(avDirect.id),
+                "1-card category 影音工作台 must resolve directly to V04, got "
                         + (avDirect == null ? "null" : avDirect.id));
+        require("AvWorkbenchActivity".equals(avDirect.module),
+                "1-card category 影音工作台 must route to AvWorkbenchActivity, got " + avDirect.module);
 
         for (String category : ToolCatalog.CATEGORIES) {
             List<ToolRegistry.Entry> visible = visibleInCategory(entries, category);
