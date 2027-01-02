@@ -36,8 +36,8 @@ android {
         applicationId 'cn.xianhua.pocketkit'
         minSdk 26
         targetSdk 36
-        versionCode 70
-        versionName '0.33.0'
+        versionCode 71
+        versionName '0.33.1'
         testInstrumentationRunner 'cn.xianhua.pocketkit.PocketKitRegressionInstrumentation'
     }
     signingConfigs {

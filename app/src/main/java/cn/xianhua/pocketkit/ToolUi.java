@@ -1,6 +1,7 @@
 package cn.xianhua.pocketkit;
 
 import android.content.res.ColorStateList;
+import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Rect;
 import android.graphics.drawable.GradientDrawable;
@@ -21,6 +22,67 @@ public final class ToolUi {
     public static final int MIN_TOUCH_DP = 48;
 
     private ToolUi() {}
+
+    /** Immutable light/dark theme token bundle shared across PocketKit screens and dialogs. */
+    public static final class Palette {
+        private static final Palette LIGHT = new Palette(
+                false,
+                0xFF172D4D,
+                0xFF61718A,
+                0xFFFFFFFF,
+                0xFFF4F7FC,
+                0xFFF3F6FB,
+                0xFF2264DC,
+                0xFFD7E0ED
+        );
+        private static final Palette DARK = new Palette(
+                true,
+                0xFFE7EEFC,
+                0xFFA8B8D1,
+                0xFF1B293E,
+                0xFF23334D,
+                0xFF101B2B,
+                0xFF9BBCFF,
+                0xFF40516C
+        );
+
+        public final boolean dark;
+        public final int ink;
+        public final int muted;
+        public final int surface;
+        public final int surfaceTonal;
+        public final int base;
+        public final int accent;
+        public final int onAccent;
+        public final int outline;
+        public final int error;
+
+        private Palette(boolean dark, int ink, int muted, int surface, int surfaceTonal,
+                        int base, int accent, int outline) {
+            this.dark = dark;
+            this.ink = ink;
+            this.muted = muted;
+            this.surface = surface;
+            this.surfaceTonal = surfaceTonal;
+            this.base = base;
+            this.accent = accent;
+            this.onAccent = onAccentColor(accent);
+            this.outline = outline;
+            this.error = errorTextColor(surface);
+        }
+
+        public static Palette of(boolean dark) {
+            return dark ? DARK : LIGHT;
+        }
+
+        public static Palette fromUiMode(int uiMode) {
+            return of((uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES);
+        }
+
+        public static Palette from(Configuration config) {
+            return fromUiMode(config == null ? 0 : config.uiMode);
+        }
+    }
     public static int dp(android.content.Context c, float value) { return Math.round(value * c.getResources().getDisplayMetrics().density); }
     public static int enforceTouchPx(int requestedPx, float density) {
         int floor = Math.round(MIN_TOUCH_DP * Math.max(0f, density));

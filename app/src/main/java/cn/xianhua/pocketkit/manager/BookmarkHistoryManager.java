@@ -12,6 +12,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.widget.*;
 import cn.xianhua.pocketkit.ManagerStore;
+import cn.xianhua.pocketkit.SafGrantRegistry;
 import cn.xianhua.pocketkit.ToolUi;
 import java.io.File;
 import java.util.ArrayList;
@@ -354,51 +355,8 @@ public final class BookmarkHistoryManager {
      */
     public static boolean shouldReleaseBookmarkGrant(
             String removedUri, String remainingBookmarksJson, String... savedPanes) {
-        if (removedUri == null || !removedUri.startsWith("content://")) {
-            return false;
-        }
-        if (remainingBookmarksJson != null && !remainingBookmarksJson.isEmpty()) {
-            try {
-                JSONArray remaining = new JSONArray(remainingBookmarksJson);
-                for (int i = 0; i < remaining.length(); i++) {
-                    JSONObject obj = remaining.optJSONObject(i);
-                    if (obj != null && uriReferencesGrant(obj.optString("uri", ""), removedUri)) {
-                        return false;
-                    }
-                }
-            } catch (Exception ignored) {
-                return false;
-            }
-        }
-        if (savedPanes != null) {
-            for (String savedPane : savedPanes) {
-                if (savedPane == null || savedPane.isEmpty()) {
-                    continue;
-                }
-                if (savedPane.startsWith("[")) {
-                    try {
-                        JSONArray chain = new JSONArray(savedPane);
-                        for (int i = 0; i < chain.length(); i++) {
-                            if (uriReferencesGrant(chain.optString(i, ""), removedUri)) {
-                                return false;
-                            }
-                        }
-                    } catch (Exception ignored) {
-                        return false;
-                    }
-                } else if (uriReferencesGrant(savedPane, removedUri)) {
-                    return false;
-                }
-            }
-        }
-        return true;
-    }
-
-    private static boolean uriReferencesGrant(String candidateUri, String grantUri) {
-        if (candidateUri == null || candidateUri.isEmpty()) {
-            return false;
-        }
-        return grantUri.equals(candidateUri) || candidateUri.startsWith(grantUri + "/");
+        return SafGrantRegistry.shouldReleaseForBookmarksAndPanes(
+                removedUri, remainingBookmarksJson, savedPanes);
     }
 
     private void releaseBookmarkGrantIfUnused(String removedUri, String remainingBookmarksJson) {
@@ -407,13 +365,7 @@ public final class BookmarkHistoryManager {
         if (!shouldReleaseBookmarkGrant(removedUri, remainingBookmarksJson, pane0, pane1)) {
             return;
         }
-        try {
-            activity.getContentResolver().releasePersistableUriPermission(
-                    Uri.parse(removedUri),
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
-        } catch (SecurityException | IllegalArgumentException ignored) {
-            // Grant may already be transient or released.
-        }
+        SafGrantRegistry.releaseOrDefer(activity, removedUri);
     }
 
     private void populateHistory(

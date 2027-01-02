@@ -296,13 +296,10 @@ public class LanShareActivity extends BaseToolActivity implements LanSession.Obs
             }
             Uri uri = data.getData();
             Uri previous = receiverTree;
+            receiverTree = uri;
+            getSharedPreferences("lan_share_ui", 0).edit().putString("receiver", uri.toString()).apply();
             if (previous != null && !previous.equals(uri)) {
-                try {
-                    getContentResolver().releasePersistableUriPermission(previous,
-                            Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
-                } catch (SecurityException | IllegalArgumentException ignored) {
-                    // Prior grant may already be transient or released.
-                }
+                SafGrantRegistry.releaseOrDefer(this, previous);
             }
             try {
                 // 目录授权必须持久化：否则重启应用后上传会静默失败。
@@ -311,8 +308,6 @@ public class LanShareActivity extends BaseToolActivity implements LanSession.Obs
             } catch (SecurityException ex) {
                 setFeedback("提示：这个目录无法长期授权，重启应用后需要重新选择。");
             }
-            receiverTree = uri;
-            getSharedPreferences("lan_share_ui", 0).edit().putString("receiver", uri.toString()).apply();
             selectedLabel.setText("接收目录：" + describe(uri));
             if (LanSession.isRunning()) {
                 setFeedback("接收目录已变更：请停止后重新启动共享以启用新接收目录。");

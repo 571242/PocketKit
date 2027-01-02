@@ -7,6 +7,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -14,6 +15,8 @@ import java.util.List;
 import cn.xianhua.pocketkit.av.AvDraftStore;
 import cn.xianhua.pocketkit.av.AvMediaEngine;
 import cn.xianhua.pocketkit.av.AvTimelineMath;
+import cn.xianhua.pocketkit.media.Cancel;
+import cn.xianhua.pocketkit.media.video.VideoTranscoder;
 import cn.xianhua.pocketkit.voice.PcmFrameSource;
 import cn.xianhua.pocketkit.voice.WavFormat;
 
@@ -47,6 +50,20 @@ public final class AvWorkbenchTest {
                 "AvWorkbenchActivity must release replaced SAF read grants");
         require(avActivity.contains("SafQuotaHint.securityExceptionMessage"),
                 "AvWorkbenchActivity must report SAF quota pressure via SafQuotaHint");
+        int hideTabsIdx = avActivity.indexOf("WorkbenchTabBar.EXTRA_HIDE_TABS");
+        int superCreateIdx = avActivity.indexOf("super.onCreate(state);");
+        require(hideTabsIdx > 0 && superCreateIdx > hideTabsIdx,
+                "AvWorkbenchActivity must set WorkbenchTabBar.EXTRA_HIDE_TABS before super.onCreate(state)");
+
+        List<ToolCatalog.TabSpec> specialized = AvWorkbenchActivity.specializedTabs();
+        require(specialized.size() == 4,
+                "Expected 4 specialized AV tabs (V01, V03, A08, 080), got " + specialized.size());
+        java.util.List<String> specializedIds = new java.util.ArrayList<>();
+        for (ToolCatalog.TabSpec tab : specialized) {
+            specializedIds.add(tab.id);
+        }
+        require(specializedIds.equals(Arrays.asList("V01", "V03", "A08", "080")),
+                "Unexpected specialized AV tabs: " + specializedIds);
 
         String avEngine = readUtf8(root.resolve("app/src/main/java/cn/xianhua/pocketkit/av/AvMediaEngine.java"));
         require(avEngine.contains("AndroidAudioIo.exportM4a("),
@@ -55,6 +72,12 @@ public final class AvWorkbenchTest {
                 "AvMediaEngine must delegate lossless trim to PR #96 LosslessRemuxer");
         require(avEngine.contains("VideoTranscoder.transcode("),
                 "AvMediaEngine must delegate video compression to PR #96 VideoTranscoder");
+        require(avEngine.contains("SampleBuffer.forVideo("),
+                "AvMediaEngine must use growable SampleBuffer.forVideo instead of fixed 1 MB buffers");
+        require(avEngine.contains("VideoTranscoder.reorderLimitUs("),
+                "AvMediaEngine must drain B-frames with VideoTranscoder.reorderLimitUs");
+        require(!avEngine.contains("ByteBuffer.allocate("),
+                "AvMediaEngine must not allocate fixed-size ByteBuffers for remuxing");
 
         String avPreview = readUtf8(root.resolve("app/src/main/java/cn/xianhua/pocketkit/av/AvPreviewController.java"));
         require(avPreview.contains("StreamingAudioPlayer"),
@@ -250,6 +273,131 @@ public final class AvWorkbenchTest {
             require(AvDraftStore.TAB_VOICE.equals(fallback.activeTab), "Corrupt JSON falls back to default draft");
         } finally {
             deleteRecursively(tempRoot.toFile());
+        }
+    }
+
+    @Test
+    public void verifyReplaceVideoAudioInterleavesAndCapsAfterBackwardKeyframeSnap() throws Exception {
+        // User requested trim [2_000_000, 3_000_000] us, but SEEK_TO_PREVIOUS_SYNC snapped backward
+        // to baseVideoUs = 1_000_000 us. Actual rebased video runs 0..2_000_000 us (2s, not 1s).
+        long baseVideoUs = 1_000_000L;
+        long endUs = 3_000_000L;
+        long[] videoPts = {
+                1_000_000L, 1_500_000L, 2_000_000L, 2_500_000L, 3_000_000L,
+                3_600_000L // past reorderLimitUs(3_000_000) = 3_500_000
+        };
+        // Replacement audio starts at non-zero base (50_000) and runs longer than the video.
+        long[] audioPts = {
+                50_000L, 550_000L, 1_050_000L, 1_550_000L, 2_050_000L, 2_550_000L, 3_050_000L
+        };
+
+        List<String> written = new ArrayList<>();
+        long videoCount = AvMediaEngine.interleaveReplacedAudio(
+                new FakeSampleStream("V", videoPts, written),
+                new FakeSampleStream("A", audioPts, written),
+                baseVideoUs, endUs, 0L, new Cancel());
+
+        require(videoCount == 5L, "Expected 5 video frames written, got " + videoCount);
+        // Expected audio cap: maxVideoPts (2_000_000) + lastFrameDuration (500_000) = 2_500_000 us.
+        // Audio at raw 3_050_000 -> rebased 3_000_000 > 2_500_000 must be dropped.
+        List<String> expected = Arrays.asList(
+                "V:0", "A:0",
+                "V:500000", "A:500000",
+                "V:1000000", "A:1000000",
+                "V:1500000", "A:1500000",
+                "V:2000000", "A:2000000",
+                "A:2500000");
+        require(written.equals(expected),
+                "Expected chronological interleaving up to rebased video duration, got " + written);
+    }
+
+    @Test
+    public void verifyReplaceVideoAudioRetainsTrailingBFramesWithinReorderMargin() throws Exception {
+        long baseVideoUs = 0L;
+        long endUs = 1_000_000L;
+        // Reference P-frame at 1_100_000 is > endUs but <= reorderLimitUs(1_000_000) = 1_500_000;
+        // trailing B-frame at 966_667 follows in decode order and must be retained.
+        long[] videoPts = {
+                0L, 900_000L, 1_100_000L, 933_333L, 966_667L, 1_000_000L,
+                VideoTranscoder.reorderLimitUs(endUs) + 1L,
+                990_000L // past reorder margin stop, must not be reached
+        };
+        long[] audioPts = { 0L, 500_000L, 1_000_000L, 1_033_333L, 1_100_000L };
+
+        List<String> written = new ArrayList<>();
+        long videoCount = AvMediaEngine.interleaveReplacedAudio(
+                new FakeSampleStream("V", videoPts, written),
+                new FakeSampleStream("A", audioPts, written),
+                baseVideoUs, endUs, 0L, new Cancel());
+
+        require(videoCount == 5L, "Expected 5 video frames (including trailing B-frames), got " + videoCount);
+        require(written.contains("V:933333") && written.contains("V:966667") && written.contains("V:1000000"),
+                "Trailing B-frames <= endUs must be retained: " + written);
+        require(!written.contains("V:1100000"), "Out-of-range reference frame > endUs must be skipped: " + written);
+        require(!written.contains("V:990000"), "Frames past reorderLimitUs must not be read: " + written);
+        // maxVideoPts = 1_000_000, prevMaxVideoPts = 966_667 => lastFrameDuration = 33_333 => cap = 1_033_333
+        require(written.contains("A:1033333"), "Audio within last video frame duration must be kept: " + written);
+        require(!written.contains("A:1100000"), "Audio past maxVideoPts + lastFrameDuration must be capped: " + written);
+    }
+
+    @Test
+    public void verifyReplaceVideoAudioEdgeCasesShortAudioSingleFrameAndUnboundedEnd() throws Exception {
+        // 1. Replacement audio shorter than video: remaining video frames must still be written.
+        List<String> shortAudioOut = new ArrayList<>();
+        long videoCount = AvMediaEngine.interleaveReplacedAudio(
+                new FakeSampleStream("V", new long[]{0L, 33_333L, 66_666L, 100_000L}, shortAudioOut),
+                new FakeSampleStream("A", new long[]{0L, 20_000L}, shortAudioOut),
+                0L, Long.MAX_VALUE, 33_333L, new Cancel());
+        require(videoCount == 4L, "Expected all 4 video frames when audio is shorter, got " + videoCount);
+        require(shortAudioOut.equals(Arrays.asList("V:0", "A:0", "A:20000", "V:33333", "V:66666", "V:100000")),
+                "Unexpected short-audio interleave order: " + shortAudioOut);
+
+        // 2. Single-frame video with no frame-rate metadata: audio cap falls back to maxVideoPts (0).
+        List<String> singleFrameNoFps = new ArrayList<>();
+        AvMediaEngine.interleaveReplacedAudio(
+                new FakeSampleStream("V", new long[]{500_000L}, singleFrameNoFps),
+                new FakeSampleStream("A", new long[]{0L, 20_000L}, singleFrameNoFps),
+                500_000L, Long.MAX_VALUE, 0L, new Cancel());
+        require(singleFrameNoFps.equals(Arrays.asList("V:0", "A:0")),
+                "Single-frame video without FPS should cap audio at maxVideoPts=0, got " + singleFrameNoFps);
+
+        // 3. Single-frame video WITH frame-rate metadata (30 fps -> 33_333 us): audio up to 33_333 is kept.
+        List<String> singleFrameWithFps = new ArrayList<>();
+        AvMediaEngine.interleaveReplacedAudio(
+                new FakeSampleStream("V", new long[]{500_000L}, singleFrameWithFps),
+                new FakeSampleStream("A", new long[]{0L, 30_000L, 50_000L}, singleFrameWithFps),
+                500_000L, Long.MAX_VALUE, 33_333L, new Cancel());
+        require(singleFrameWithFps.equals(Arrays.asList("V:0", "A:0", "A:30000")),
+                "Single-frame video with fallback duration should keep audio <= 33_333, got " + singleFrameWithFps);
+    }
+
+    private static final class FakeSampleStream implements AvMediaEngine.SampleStream {
+        private final String tag;
+        private final long[] timestampsUs;
+        private final List<String> sink;
+        private int index = 0;
+
+        FakeSampleStream(String tag, long[] timestampsUs, List<String> sink) {
+            this.tag = tag;
+            this.timestampsUs = timestampsUs;
+            this.sink = sink;
+        }
+
+        @Override
+        public long sampleTimeUs() {
+            return index < timestampsUs.length ? timestampsUs[index] : -1L;
+        }
+
+        @Override
+        public boolean writeSample(long rebasedPtsUs) {
+            if (index >= timestampsUs.length) return false;
+            sink.add(tag + ":" + rebasedPtsUs);
+            return true;
+        }
+
+        @Override
+        public void advance() {
+            index++;
         }
     }
 

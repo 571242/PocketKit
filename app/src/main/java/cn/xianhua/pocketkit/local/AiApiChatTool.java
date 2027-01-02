@@ -63,7 +63,8 @@ public final class AiApiChatTool implements LocalTool {
     private static final int COLOR_DANGER = 0xFFB3261E;
     private static final int COLOR_OUTLINE_SUBTLE = 0x338091AF;
     private static final int COLOR_USER_TINT = 0x1A2264DC;
-    private static final int COLOR_ERROR_TINT = 0x1AB3261E;
+    private static final int COLOR_ERROR_TINT_LIGHT = 0x1AB3261E;
+    private static final int COLOR_ERROR_TINT_DARK = 0x1AF2B8B5;
 
     private LocalToolsActivity hostRef;
     private ApiProfileStore profileStore;
@@ -71,6 +72,7 @@ public final class AiApiChatTool implements LocalTool {
     private ExecutorService networkExecutor;
     private final ChatMessage.ChatSession session = new ChatMessage.ChatSession();
     private final AtomicReference<OpenAiCompatClient.StreamHandle> activeStream = new AtomicReference<>();
+    private AlertDialog activeDialog;
     private volatile boolean released;
 
     private final List<ApiProfile> profiles = new ArrayList<>();
@@ -101,6 +103,18 @@ public final class AiApiChatTool implements LocalTool {
         return Collections.singletonMap(
                 TOOL_ID,
                 "支持 OpenAI 兼容接口连通性测试与多轮流式对话；API Key 仅使用本机 AndroidKeyStore AES/GCM 加密保存于设备本地，暂未接入 PKV1 密码保险库同步，活跃期间自动启用防截屏与禁自动填充。");
+    }
+
+    /** Returns a WCAG 2.1 AA danger foreground color adapted to the given surface luminance. */
+    public static int dangerForegroundColor(int surfaceColor) {
+        return ToolUi.errorTextColor(surfaceColor);
+    }
+
+    /** Returns a theme-aware translucent error card tint color adapted to the given surface luminance. */
+    public static int errorCardTintColor(int surfaceColor) {
+        return ToolUi.relativeLuminance(surfaceColor) < 0.30
+                ? COLOR_ERROR_TINT_DARK
+                : COLOR_ERROR_TINT_LIGHT;
     }
 
     /** Formats the profile summary banner shown in the D05 UI (pure Java for host JVM tests). */
@@ -216,6 +230,7 @@ public final class AiApiChatTool implements LocalTool {
     @Override
     public void release() {
         released = true;
+        dismissActiveDialog();
         OpenAiCompatClient.StreamHandle handle = activeStream.getAndSet(null);
         if (handle != null) {
             handle.cancel();
@@ -609,7 +624,7 @@ public final class AiApiChatTool implements LocalTool {
             card.setOrientation(LinearLayout.VERTICAL);
             card.setPadding(host.uiDp(12), host.uiDp(10), host.uiDp(12), host.uiDp(10));
             int bgColor = msg.error
-                    ? COLOR_ERROR_TINT
+                    ? errorCardTintColor(host.uiSurface())
                     : (msg.isUser() ? COLOR_USER_TINT : host.uiSurface());
             card.setBackground(ToolUi.fill(bgColor, host.uiDp(12), COLOR_OUTLINE_SUBTLE, host.uiDp(1)));
 
@@ -626,13 +641,19 @@ public final class AiApiChatTool implements LocalTool {
                 if (msg.latencyMs > 0) metaText.append(" · ").append(msg.latencyMs).append(" ms");
             }
             meta.setText(metaText.toString());
-            ToolUi.text(meta, msg.error ? COLOR_DANGER : (msg.isUser() ? host.uiAccent() : host.uiMuted()), 12.5f);
+            ToolUi.text(meta, msg.error ? dangerForegroundColor(host.uiSurface()) : (msg.isUser() ? host.uiAccent() : host.uiMuted()), 12.5f);
             meta.setTypeface(null, Typeface.BOLD);
             topRow.addView(meta, new LinearLayout.LayoutParams(0, -2, 1));
 
             TextView copyBtn = new TextView(host);
             copyBtn.setText("复制");
+            copyBtn.setGravity(Gravity.CENTER);
             ToolUi.text(copyBtn, host.uiAccent(), 12.5f);
+            int minTouchPx = host.uiDp(ToolUi.MIN_TOUCH_DP);
+            ToolUi.touch(copyBtn, minTouchPx);
+            copyBtn.setMinWidth(minTouchPx);
+            copyBtn.setMinimumWidth(minTouchPx);
+            copyBtn.setContentDescription(msg.isUser() ? "复制用户消息" : "复制助手回复");
             copyBtn.setPadding(host.uiDp(8), host.uiDp(4), host.uiDp(8), host.uiDp(4));
             copyBtn.setBackground(ToolUi.ripple(host, Color.TRANSPARENT, host.uiDp(8), COLOR_OUTLINE_SUBTLE, host.uiDp(1)));
             final String contentToCopy = msg.content;
@@ -665,6 +686,9 @@ public final class AiApiChatTool implements LocalTool {
     }
 
     private void showProfileDialog(LocalToolsActivity host, ApiProfile existing) {
+        if (!canShowDialog(host)) {
+            return;
+        }
         boolean isEdit = existing != null && !existing.id.startsWith("tpl-");
         LinearLayout form = new LinearLayout(host);
         form.setOrientation(LinearLayout.VERTICAL);
@@ -710,34 +734,44 @@ public final class AiApiChatTool implements LocalTool {
                 .setNegativeButton("取消", null)
                 .setPositiveButton("保存", null)
                 .create();
-        applySecureWindow(dialog);
-        dialog.show();
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
-            String id = isEdit ? existing.id : ApiProfileStore.newProfileId();
-            ApiProfile candidate = new ApiProfile(
-                    id,
-                    nameEt.getText().toString(),
-                    urlEt.getText().toString(),
-                    keyEt.getText().toString(),
-                    defaultModelEt.getText().toString(),
-                    ApiProfile.parseModelCsv(modelsEt.getText().toString()));
-            String err = candidate.validationError();
-            if (!err.isEmpty()) {
-                Toast.makeText(host, err, Toast.LENGTH_SHORT).show();
-                return;
-            }
-            if (!profileStore.upsertProfile(candidate)) {
-                Toast.makeText(host, "保存失败：系统密钥库加密不可用，已拒绝明文落盘。", Toast.LENGTH_LONG).show();
-                return;
-            }
-            profileStore.setSelectedProfileId(candidate.id);
-            reloadProfiles(host, candidate.id);
-            dialog.dismiss();
-            Toast.makeText(host, "已保存配置：" + candidate.name, Toast.LENGTH_SHORT).show();
-        });
+        if (!showTrackedDialog(host, dialog)) {
+            return;
+        }
+        Button positiveBtn = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        if (positiveBtn != null) {
+            positiveBtn.setOnClickListener(v -> {
+                if (!canShowDialog(host)) {
+                    return;
+                }
+                String id = isEdit ? existing.id : ApiProfileStore.newProfileId();
+                ApiProfile candidate = new ApiProfile(
+                        id,
+                        nameEt.getText().toString(),
+                        urlEt.getText().toString(),
+                        keyEt.getText().toString(),
+                        defaultModelEt.getText().toString(),
+                        ApiProfile.parseModelCsv(modelsEt.getText().toString()));
+                String err = candidate.validationError();
+                if (!err.isEmpty()) {
+                    Toast.makeText(host, err, Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                if (!profileStore.upsertProfile(candidate)) {
+                    Toast.makeText(host, "保存失败：系统密钥库加密不可用，已拒绝明文落盘。", Toast.LENGTH_LONG).show();
+                    return;
+                }
+                profileStore.setSelectedProfileId(candidate.id);
+                reloadProfiles(host, candidate.id);
+                dialog.dismiss();
+                Toast.makeText(host, "已保存配置：" + candidate.name, Toast.LENGTH_SHORT).show();
+            });
+        }
     }
 
     private void confirmDeleteProfile(LocalToolsActivity host) {
+        if (!canShowDialog(host)) {
+            return;
+        }
         ApiProfile selected = selectedProfile();
         if (selected == null || selected.id.startsWith("tpl-")) {
             Toast.makeText(host, "当前为内置示例模板，无需删除。", Toast.LENGTH_SHORT).show();
@@ -748,13 +782,56 @@ public final class AiApiChatTool implements LocalTool {
                 .setMessage("确定删除配置「" + selected.name + "」及其加密密钥吗？")
                 .setNegativeButton("取消", null)
                 .setPositiveButton("删除", (d, which) -> {
+                    if (!canShowDialog(host)) {
+                        return;
+                    }
                     profileStore.deleteProfile(selected.id);
                     reloadProfiles(host, "");
                     Toast.makeText(host, "已删除配置", Toast.LENGTH_SHORT).show();
                 })
                 .create();
+        showTrackedDialog(host, dialog);
+    }
+
+    private boolean canShowDialog(LocalToolsActivity host) {
+        return !released && host != null && !host.isFinishing() && !host.isDestroyed();
+    }
+
+    private boolean showTrackedDialog(LocalToolsActivity host, AlertDialog dialog) {
+        if (dialog == null || !canShowDialog(host)) {
+            return false;
+        }
+        dismissActiveDialog();
+        activeDialog = dialog;
+        dialog.setOnDismissListener(d -> {
+            if (activeDialog == dialog) {
+                activeDialog = null;
+            }
+        });
         applySecureWindow(dialog);
-        dialog.show();
+        try {
+            dialog.show();
+            return true;
+        } catch (WindowManager.BadTokenException | IllegalStateException ignored) {
+            if (activeDialog == dialog) {
+                activeDialog = null;
+            }
+            return false;
+        }
+    }
+
+    private void dismissActiveDialog() {
+        AlertDialog dialog = activeDialog;
+        activeDialog = null;
+        if (dialog != null) {
+            try {
+                if (dialog.isShowing()) {
+                    dialog.dismiss();
+                }
+            } catch (IllegalArgumentException | IllegalStateException ignored) {
+                // Window token may already be detached during activity teardown or rotation.
+            }
+        }
     }
 
     private static void applySecureWindow(AlertDialog dialog) {
@@ -900,12 +977,13 @@ public final class AiApiChatTool implements LocalTool {
         b.setMinHeight(host.uiDp(48));
         b.setPadding(host.uiDp(10), host.uiDp(8), host.uiDp(10), host.uiDp(8));
         b.setStateListAnimator(null);
-        ToolUi.text(b, destructive ? COLOR_DANGER : host.uiAccent(), 13.5f);
+        int dangerColor = dangerForegroundColor(host.uiSurface());
+        ToolUi.text(b, destructive ? dangerColor : host.uiAccent(), 13.5f);
         b.setBackground(ToolUi.ripple(
                 host,
                 host.uiSurface(),
                 host.uiDp(12),
-                destructive ? COLOR_DANGER : COLOR_OUTLINE_SUBTLE,
+                destructive ? dangerColor : COLOR_OUTLINE_SUBTLE,
                 host.uiDp(1)));
         b.setOnClickListener(v -> {
             try {

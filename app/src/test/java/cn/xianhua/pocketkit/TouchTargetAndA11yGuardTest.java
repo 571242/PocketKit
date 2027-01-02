@@ -207,6 +207,12 @@ public final class TouchTargetAndA11yGuardTest {
 
         String ledger = TestPaths.readUtf8(root.resolve("app/src/main/java/cn/xianhua/pocketkit/local/LedgerWorkbenchUi.java"));
         assertTrue(ledger.contains("removeBtn.setContentDescription("));
+
+        String aiChat = TestPaths.readUtf8(root.resolve("app/src/main/java/cn/xianhua/pocketkit/local/AiApiChatTool.java"));
+        assertTrue(aiChat.contains("ToolUi.touch(copyBtn,"));
+        assertTrue(aiChat.contains("copyBtn.setMinWidth("));
+        assertTrue(aiChat.contains("copyBtn.setMinimumWidth("));
+        assertTrue(aiChat.contains("copyBtn.setContentDescription("));
     }
 
     static List<String> findSub48MinTouchViolations(String relPath, String source) {

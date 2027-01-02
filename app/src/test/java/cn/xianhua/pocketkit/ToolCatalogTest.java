@@ -217,8 +217,17 @@ public final class ToolCatalogTest {
             }
         }
         require(totpMatchedInSearch, "D07 TOTP entry must exist in selected-tools.json");
-        require(ToolCatalog.canonicalId("V04").equals("V01") && ToolCatalog.tabKeyFor("V04").equals("V04"),
-                "V04 AvWorkbenchActivity must alias to V01 workbench");
+        require(ToolCatalog.canonicalId("V04").equals("V04") && ToolCatalog.visible("V04")
+                        && ToolCatalog.tabKeyFor("V04").equals("V04"),
+                "V04 AvWorkbenchActivity must be the visible canonical AV workbench anchor");
+        require(ToolCatalog.name("V04", "").equals("影音工作台") && ToolCatalog.name("V01", "").equals("声音工作台"),
+                "V04 must display as 影音工作台 and V01 as 声音工作台");
+        for (String avId : Arrays.asList("048", "080", "A08", "V01", "V02", "V03", "V04")) {
+            require(found.contains(avId), "AV tool must remain in selected-tools.json: " + avId);
+            require(ToolCatalog.visibleInSearch(avId, false) && ToolCatalog.visibleInSearch(avId, true),
+                    "AV tool must remain searchable: " + avId);
+            require(ToolCatalog.canonicalId(avId).equals("V04"), "AV tool must canonicalize to V04: " + avId);
+        }
         require(found.contains("D05") && ToolCatalog.category("D05", "").equals("开发与文本"), "AI chat and API tester entry");
         require(ToolCatalog.keywords("D05").contains("openai") && ToolCatalog.keywords("D05").contains("sse"), "AI chat and API tester searchable");
         String[][] legacyWorkbenchNames = {
@@ -243,8 +252,10 @@ public final class ToolCatalogTest {
             }
             require(matched, "legacy raw name '" + pair[0] + "' must match canonical workbench " + expectedId + " in search");
         }
-        require(ToolCatalog.canonicalId("048").equals("V01") && ToolCatalog.canonicalId("V02").equals("V01"), "legacy voice pins");
-        require(ToolCatalog.canonicalId("V03").equals("V01") && ToolCatalog.canonicalId("080").equals("V01") && ToolCatalog.canonicalId("A08").equals("V01"), "AV workbench aliases");
+        require(ToolCatalog.canonicalId("048").equals("V04") && ToolCatalog.canonicalId("V02").equals("V04")
+                && ToolCatalog.canonicalId("V01").equals("V04"), "legacy voice pins canonicalize to V04");
+        require(ToolCatalog.canonicalId("V03").equals("V04") && ToolCatalog.canonicalId("080").equals("V04")
+                && ToolCatalog.canonicalId("A08").equals("V04"), "AV workbench aliases canonicalize to V04");
         require(ToolCatalog.canonicalId("015").equals("I03"), "legacy watermark pin redirects to unified stamp studio");
         require(ToolCatalog.keywords("I03").contains("水印") && ToolCatalog.keywords("I03").contains("加密"), "unified stamp/watermark/PDF security searchable");
         require(ToolCatalog.canonicalId("020").equals("020"), "normal pin preserved");
@@ -264,10 +275,10 @@ public final class ToolCatalogTest {
         require(ToolCatalog.canonicalId("073").equals("D04") && ToolCatalog.canonicalId("077").equals("D04"), "hardware test aliases");
         require(ToolCatalog.canonicalId("072").equals("067") && ToolCatalog.resolveLaunchToolId("072").equals("072"), "ruler workbench alias");
         require(ToolCatalog.resolveLaunchToolId("A02").equals("A02") && ToolCatalog.resolveLaunchToolId("074").equals("074")
-                && ToolCatalog.resolveLaunchToolId("023").equals("011") && ToolCatalog.resolveLaunchToolId("015").equals("I03"), "legacy deep-link resolution");
+                && ToolCatalog.resolveLaunchToolId("023").equals("011") && ToolCatalog.resolveLaunchToolId("015").equals("015"), "legacy deep-link resolution");
         require(ToolCatalog.tabKeyFor("048").equals("V01") && ToolCatalog.tabKeyFor("023").equals("011")
                 && ToolCatalog.tabKeyFor("A02").equals("A02"), "workbench tab key resolution");
-        String[] anchors = {"V01", "011", "013", "002", "A01", "A03", "N04", "N01", "M01", "F03",
+        String[] anchors = {"V04", "011", "013", "002", "A01", "A03", "N04", "N01", "M01", "F03",
                 "075", "076", "D02", "094", "C01", "D04", "L01", "067", "051", "064"};
         for (String anchor : anchors) {
             require(ToolCatalog.visible(anchor), "canonical anchor must be visible: " + anchor);
@@ -300,6 +311,7 @@ public final class ToolCatalogTest {
         require(!json.contains("OpenVoice"), "catalog names no AI engine");
         require(AiVoiceToolsActivity.class.getSuperclass() == VoiceToolsActivity.class, "legacy voice route aliases VoiceToolsActivity");
         Set<String> voiceRouted = new HashSet<>();
+        boolean watermarkRouted = false;
         for (int i = 0; i < array.length(); i++) {
             ToolRegistry.Entry entry = new ToolRegistry.Entry(array.getJSONObject(i));
             if ("048".equals(entry.id) || "V01".equals(entry.id) || "V02".equals(entry.id)) {
@@ -311,8 +323,17 @@ public final class ToolCatalogTest {
                 require(!VoiceToolsActivity.limitation(entry.id).isEmpty(), "VoiceToolsActivity must describe " + entry.id);
                 voiceRouted.add(entry.id);
             }
+            if ("015".equals(entry.id)) {
+                require("StampStudioActivity".equals(entry.module),
+                        "expected 015 to route to StampStudioActivity, got " + entry.module);
+                require(entry.activityClass() == StampStudioActivity.class,
+                        "expected 015 activityClass to be StampStudioActivity");
+                require(StampStudioActivity.supports(entry.id), "StampStudioActivity must support 015");
+                watermarkRouted = true;
+            }
         }
         require(voiceRouted.size() == 3, "expected 048, V01, and V02 in catalog, found " + voiceRouted);
+        require(watermarkRouted, "expected 015 in catalog routed to StampStudioActivity");
         require(!LocalToolsActivity.supports("048"), "dead 048 TTS code must be removed from LocalToolsActivity");
         require(ToolCatalog.keywords("D04").contains("坏点") && ToolCatalog.keywords("D04").contains("gamepad"), "screen and input test searchable");
         require(found.contains("I02") && ToolCatalog.category("I02", "").equals("图片处理"), "picture text repair entry");
@@ -322,7 +343,8 @@ public final class ToolCatalogTest {
         require(manifest.contains("android:name=\".PatchEditorActivity\""), "picture text repair activity registered");
         require(manifest.contains("android:name=\".ScreenTestActivity\""), "screen test activity registered");
         require(manifest.contains("android:name=\".VaultActivity\""), "vault activity registered");
-        require(ToolCatalog.keywords("V01").contains("文字转语音") && ToolCatalog.keywords("V01").contains("视频提取音频"), "merged AV search aliases");
+        require(ToolCatalog.keywords("V04").contains("文字转语音") && ToolCatalog.keywords("V04").contains("视频提取音频")
+                && ToolCatalog.keywords("V04").contains("声音工作台"), "merged AV search aliases on V04");
         String main = new String(Files.readAllBytes(root.resolve("app/src/main/java/cn/xianhua/pocketkit/MainActivity.java")), java.nio.charset.StandardCharsets.UTF_8);
         require(main.contains("ToolCatalog.canonicalId(id)") && main.contains("putStringSet(\"pinned\""), "pin migration/persistence");
         require(main.contains("ToolCatalog.canonicalId(holder.entry.id)") && main.contains("ToolCatalog.canonicalId(entry.id)"),
