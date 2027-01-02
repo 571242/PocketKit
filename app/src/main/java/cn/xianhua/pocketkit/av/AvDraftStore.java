@@ -84,11 +84,6 @@ public final class AvDraftStore {
                 obj.put("videoResolutionIndex", Math.max(0, Math.min(3, videoResolutionIndex)));
                 obj.put("videoBitrateIndex", Math.max(0, Math.min(4, videoBitrateIndex)));
                 obj.put("convertFormat", safe(convertFormat));
-                JSONArray batch = new JSONArray();
-                for (String uri : batchUris) {
-                    if (uri != null && !uri.trim().isEmpty()) batch.put(uri);
-                }
-                obj.put("batchUris", batch);
                 obj.put("batchAction", safe(batchAction));
                 obj.put("updatedAtMs", updatedAtMs);
             } catch (Exception ignored) {
@@ -137,13 +132,6 @@ public final class AvDraftStore {
             d.videoResolutionIndex = Math.max(0, Math.min(3, obj.optInt("videoResolutionIndex", 0)));
             d.videoBitrateIndex = Math.max(0, Math.min(4, obj.optInt("videoBitrateIndex", 0)));
             d.convertFormat = obj.optString("convertFormat", "wav");
-            JSONArray batch = obj.optJSONArray("batchUris");
-            if (batch != null) {
-                for (int i = 0; i < batch.length(); i++) {
-                    String u = batch.optString(i, "");
-                    if (!u.trim().isEmpty()) d.batchUris.add(u);
-                }
-            }
             d.batchAction = obj.optString("batchAction", "extract_audio");
             d.updatedAtMs = obj.optLong("updatedAtMs", 0L);
             return d;

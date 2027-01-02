@@ -519,7 +519,27 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
         startActivityForResult(intent, REQ_PICK_MEDIA);
     }
 
+    private void releaseSourceUriPermissionIfReplaced(String previousUriString, String nextUriString) {
+        if (previousUriString == null) return;
+        String prev = previousUriString.trim();
+        if (prev.isEmpty()) return;
+        String next = nextUriString == null ? "" : nextUriString.trim();
+        if (prev.equals(next)) return;
+        Uri previous = Uri.parse(prev);
+        if (!"content".equals(previous.getScheme())) return;
+        try {
+            getContentResolver().releasePersistableUriPermission(previous,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        } catch (SecurityException | IllegalArgumentException ignored) {
+            // Prior grant may already be transient, revoked, or released.
+        }
+    }
+
     private void loadMediaIntoWorkbench(Uri uri, String displayName, boolean isVideo, boolean restoringDraft) {
+        loadMediaIntoWorkbench(uri, displayName, isVideo, restoringDraft, null);
+    }
+
+    private void loadMediaIntoWorkbench(Uri uri, String displayName, boolean isVideo, boolean restoringDraft, String grantWarning) {
         activeSourceUri = uri;
         activeSourceIsVideo = isVideo;
         lastSavedMediaStoreUri = null;
@@ -529,7 +549,9 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
         draft.sourceDisplayName = name;
         draft.mediaType = isVideo ? "video" : "audio";
         if (!"file".equals(uri.getScheme())) {
-            draft.sourceUri = uri.toString();
+            String nextUri = uri.toString();
+            releaseSourceUriPermissionIfReplaced(draft.sourceUri, nextUri);
+            draft.sourceUri = nextUri;
         }
 
         if (isVideo) {
@@ -585,7 +607,11 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
                         timelineView.setThumbnails(thumbs);
                         updateAbToggleLabel();
                         scheduleDraftSave();
-                        show("已加载：" + name + (finalDur > 0L ? "（时长 " + VideoTool.formatDuration(finalDur) + "）" : ""));
+                        String loadedMsg = "已加载：" + name + (finalDur > 0L ? "（时长 " + VideoTool.formatDuration(finalDur) + "）" : "");
+                        if (grantWarning != null && !grantWarning.isEmpty()) {
+                            loadedMsg = loadedMsg + "\n" + grantWarning;
+                        }
+                        show(loadedMsg);
                     });
                 } finally {
                     if (!kept && decoded != null) decoded.close();
@@ -852,6 +878,7 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
                                     activeSourceIsVideo = false;
                                     videoFrame.setVisibility(View.GONE);
                                     sourceBadge.setText("配音素材：TTS（" + VideoTool.formatDuration(durMs) + "）");
+                                    releaseSourceUriPermissionIfReplaced(draft.sourceUri, "");
                                     draft.sourceScratchPath = audioFile.getAbsolutePath();
                                     draft.sourceUri = "";
                                     draft.sourceDisplayName = "TTS 配音";
@@ -1015,6 +1042,7 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
                     activeSourceIsVideo = false;
                     videoFrame.setVisibility(View.GONE);
                     sourceBadge.setText("麦克风录音（" + VideoTool.formatDuration(durMs) + "）");
+                    releaseSourceUriPermissionIfReplaced(draft.sourceUri, "");
                     draft.sourceScratchPath = scratchWav.getAbsolutePath();
                     draft.sourceUri = "";
                     draft.sourceDisplayName = "麦克风录音";
@@ -1436,13 +1464,28 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
         if (resultCode != RESULT_OK || data == null) return;
         if (requestCode == REQ_PICK_MEDIA && data.getData() != null) {
             Uri uri = data.getData();
+            String nextUri = uri.toString();
+            releaseSourceUriPermissionIfReplaced(draft.sourceUri, nextUri);
+            if (!nextUri.equals(draft.sourceUri)) {
+                draft.sourceUri = "";
+            }
+            String grantHint = null;
             try {
                 getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            } catch (SecurityException ex) {
+                int persistedCount = 0;
+                try {
+                    persistedCount = getContentResolver().getPersistedUriPermissions().size();
+                } catch (RuntimeException ignoredCount) {
+                    // Fall back to default message if persisted grants cannot be queried.
+                }
+                grantHint = SafQuotaHint.securityExceptionMessage(persistedCount, Build.VERSION.SDK_INT);
+                show(grantHint);
             } catch (RuntimeException ignored) { }
             String mime = getContentResolver().getType(uri);
             boolean isVideo = (mime != null && mime.startsWith("video/")) || AvMediaEngine.hasVideoTrack(this, uri);
             draft.sourceScratchPath = "";
-            loadMediaIntoWorkbench(uri, MediaIo.displayName(this, uri), isVideo, false);
+            loadMediaIntoWorkbench(uri, MediaIo.displayName(this, uri), isVideo, false, grantHint);
         } else if (requestCode == REQ_PICK_REPLACE_AUDIO && data.getData() != null) {
             runReplaceVideoAudioWithUri(data.getData());
         } else if (requestCode == REQ_PICK_BATCH) {

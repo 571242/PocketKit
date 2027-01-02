@@ -43,6 +43,10 @@ public final class AvWorkbenchTest {
                 "AvWorkbenchActivity must integrate PR #108 AudioWorkbenchEngine");
         require(avActivity.contains("PcmTrackStore.create("),
                 "AvWorkbenchActivity must use disk-backed streaming PcmTrackStore recording");
+        require(avActivity.contains("releasePersistableUriPermission"),
+                "AvWorkbenchActivity must release replaced SAF read grants");
+        require(avActivity.contains("SafQuotaHint.securityExceptionMessage"),
+                "AvWorkbenchActivity must report SAF quota pressure via SafQuotaHint");
 
         String avEngine = readUtf8(root.resolve("app/src/main/java/cn/xianhua/pocketkit/av/AvMediaEngine.java"));
         require(avEngine.contains("AndroidAudioIo.exportM4a("),
@@ -209,7 +213,10 @@ public final class AvWorkbenchTest {
             draft.speed = 1.15f;
             draft.abProcessed = false;
             draft.ttsText = "你好拾用";
+            draft.batchAction = "normalize_audio";
             draft.batchUris.add("content://example/1");
+
+            require(!draft.toJson().has("batchUris"), "Transient batchUris must not be serialized to draft JSON");
 
             AvDraftStore.save(filesDir, draft);
             AvDraftStore.AvDraft restored = AvDraftStore.load(filesDir);
@@ -220,7 +227,17 @@ public final class AvWorkbenchTest {
             require(restored.voicePreset == 7 && Math.abs(restored.pitchSemitones + 3f) < 0.01f, "Voice DSP params restored");
             require(Math.abs(restored.speed - 1.15f) < 0.01f && !restored.abProcessed, "Speed & A/B restored");
             require("你好拾用".equals(restored.ttsText), "TTS text restored");
-            require(restored.batchUris.size() == 1, "Batch URIs restored");
+            require("normalize_audio".equals(restored.batchAction), "Batch action restored");
+            require(restored.batchUris.isEmpty(), "Transient batchUris must not survive save/load");
+
+            // Legacy draft JSON containing batchUris must ignore them on load
+            org.json.JSONObject legacyJson = draft.toJson();
+            legacyJson.put("batchUris", new org.json.JSONArray(Collections.singletonList("content://example/legacy")));
+            Files.write(AvDraftStore.draftFile(filesDir).toPath(),
+                    legacyJson.toString(2).getBytes(StandardCharsets.UTF_8));
+            AvDraftStore.AvDraft legacyRestored = AvDraftStore.load(filesDir);
+            require(legacyRestored.batchUris.isEmpty(), "Legacy batchUris array must be ignored on load");
+            require("normalize_audio".equals(legacyRestored.batchAction), "Legacy batchAction still restored");
 
             int cleaned = AvDraftStore.cleanupOrphanedScratch(filesDir);
             require(cleaned == 1, "Expected 1 orphaned scratch deleted, got " + cleaned);
