@@ -5,6 +5,8 @@ import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
 
+import cn.xianhua.pocketkit.SafGrantRegistry;
+
 import java.io.IOException;
 import java.io.InputStream;
 import java.security.SecureRandom;
@@ -38,6 +40,8 @@ public final class LanSession {
     private static State state = State.IDLE;
     private static String lastError = "";
     private static String url = "";
+    private static Context appContext;
+    private static long receiverLeaseId = SafGrantRegistry.NO_LEASE;
     private static final List<Observer> observers = new ArrayList<>();
     /** 用户挑选的 URI → 服务端条目 id。移除共享时用它精确撤下那一条。 */
     private static final java.util.Map<String, String> sharedIds = new java.util.LinkedHashMap<>();
@@ -213,6 +217,11 @@ public final class LanSession {
             }
             state = State.STARTING;
         }
+        Context leaseContext = context == null ? null
+                : (context.getApplicationContext() != null ? context.getApplicationContext() : context);
+        long leaseId = receiverTree != null
+                ? SafGrantRegistry.acquireLease(receiverTree)
+                : SafGrantRegistry.NO_LEASE;
         try {
             String token = newToken();
             LanServer.Store store = receiverTree != null
@@ -226,12 +235,19 @@ public final class LanSession {
                 server = created;
                 url = address;
                 lastError = "";
+                appContext = leaseContext;
+                receiverLeaseId = leaseId;
             }
             notifyState(State.RUNNING, null);
         } catch (IOException | RuntimeException ex) {
+            if (leaseId != SafGrantRegistry.NO_LEASE) {
+                SafGrantRegistry.releaseLease(leaseId, leaseContext);
+            }
             synchronized (LOCK) {
                 server = null;
                 url = "";
+                appContext = null;
+                receiverLeaseId = SafGrantRegistry.NO_LEASE;
             }
             notifyState(State.ERROR, ex.getMessage() == null ? ex.getClass().getSimpleName()
                     : ex.getMessage());
@@ -255,16 +271,25 @@ public final class LanSession {
     /** 停止并释放端口。可重复调用。 */
     public static void stop() {
         LanServer active;
+        long leaseToRelease;
+        Context leaseContext;
         synchronized (LOCK) {
             active = server;
             server = null;
             url = "";
+            leaseToRelease = receiverLeaseId;
+            receiverLeaseId = SafGrantRegistry.NO_LEASE;
+            leaseContext = appContext;
+            appContext = null;
             if (state != State.IDLE) {
                 state = State.STOPPED;
             }
         }
         if (active != null) {
             active.stop();
+        }
+        if (leaseToRelease != SafGrantRegistry.NO_LEASE) {
+            SafGrantRegistry.releaseLease(leaseToRelease, leaseContext);
         }
         synchronized (LOCK) {
             sharedIds.clear();
