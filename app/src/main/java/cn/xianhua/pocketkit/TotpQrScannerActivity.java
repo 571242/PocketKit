@@ -29,6 +29,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import cn.xianhua.pocketkit.vault.SecureDialogTracker;
 import cn.xianhua.pocketkit.vault.TotpQrDecoder;
 import cn.xianhua.pocketkit.vault.VaultDocument;
 import cn.xianhua.pocketkit.vault.VaultSessionManager;
@@ -63,6 +64,7 @@ public final class TotpQrScannerActivity extends Activity {
     private static final long INVALID_FEEDBACK_COOLDOWN_MS = 1200L;
 
     private final ExecutorService decodeWorker = Executors.newSingleThreadExecutor();
+    private final SecureDialogTracker dialogTracker = new SecureDialogTracker();
     private final TotpQrDecoder qrDecoder = new TotpQrDecoder();
     private final AtomicBoolean decoding = new AtomicBoolean(false);
     private final AtomicBoolean decodedOnce = new AtomicBoolean(false);
@@ -98,6 +100,7 @@ public final class TotpQrScannerActivity extends Activity {
                 @Override
                 public void onVaultLocked(VaultSessionManager.LockReason reason) {
                     runOnUiThread(() -> {
+                        dialogTracker.dismissAll();
                         if (!isFinishing() && !isDestroyed()) {
                             releaseCamera();
                             setResult(RESULT_CANCELED);
@@ -238,10 +241,10 @@ public final class TotpQrScannerActivity extends Activity {
 
     @Override
     protected void onStart() {
-        super.onStart();
         sessionManager.addListener(sessionListener);
-        sessionManager.onForegroundActivityStarted(this);
+        super.onStart();
         if (!sessionManager.isUnlocked()) {
+            dialogTracker.dismissAll();
             setResult(RESULT_CANCELED);
             finish();
         }
@@ -267,13 +270,13 @@ public final class TotpQrScannerActivity extends Activity {
 
     @Override
     protected void onStop() {
-        sessionManager.removeListener(sessionListener);
-        sessionManager.onForegroundActivityStopped(this, isChangingConfigurations());
         super.onStop();
+        sessionManager.removeListener(sessionListener);
     }
 
     @Override
     protected void onDestroy() {
+        dialogTracker.dismissAll();
         sessionManager.removeListener(sessionListener);
         releaseCamera();
         decodeWorker.shutdownNow();
@@ -341,10 +344,7 @@ public final class TotpQrScannerActivity extends Activity {
                             requestPermissions(new String[]{Manifest.permission.CAMERA}, REQUEST_CAMERA_PERMISSION))
                     .setNegativeButton("暂不授权", null)
                     .create();
-            if (dialog.getWindow() != null) {
-                dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
-            }
-            dialog.show();
+            dialogTracker.show(dialog);
             return;
         }
         hideBlocked();

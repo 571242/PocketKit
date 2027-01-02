@@ -410,27 +410,33 @@ public class VaultSessionManagerTest {
         assertTrue("Switching between PocketKit activities must keep session unlocked", manager.isUnlocked());
         assertFalse("Timer must not be armed while another PocketKit activity is started", scheduler.hasPendingTask());
 
-        // Configuration change on Activity B must also NOT background or lock.
+        // Configuration change on Activity B must also NOT background or lock, and Android
+        // recreates the Activity as a distinct instance (activityB2).
         assertFalse(manager.onForegroundActivityStopped(activityB, true));
         assertTrue(manager.isUnlocked());
         assertFalse(scheduler.hasPendingTask());
 
-        // Now user leaves the app (Activity B stops without config change).
+        Object activityB2 = new Object();
+        assertFalse(manager.onForegroundActivityStarted(activityB2));
+        assertTrue(manager.isUnlocked());
+        assertFalse(scheduler.hasPendingTask());
+
+        // Now user leaves the app (recreated Activity B2 stops without config change).
         clockMs.set(10_000L);
-        assertFalse(manager.onForegroundActivityStopped(activityB, false));
+        assertFalse(manager.onForegroundActivityStopped(activityB2, false));
         assertTrue("Session remains unlocked during 30s grace window", manager.isUnlocked());
         assertTrue("Background timeout task must be scheduled", scheduler.hasPendingTask());
         assertEquals(VaultSessionManager.GRACE_30_SECONDS_MS, scheduler.getLastDelayMs());
 
         // User returns before timeout (t=39_999ms < 40_000ms): stays unlocked and cancels timer.
         clockMs.set(39_999L);
-        assertFalse(manager.onForegroundActivityStarted(activityB));
+        assertFalse(manager.onForegroundActivityStarted(activityB2));
         assertTrue(manager.isUnlocked());
         assertFalse(scheduler.hasPendingTask());
 
         // User leaves app again at t=50_000ms and timer fires at t=80_000ms -> locks and zeroizes!
         clockMs.set(50_000L);
-        assertFalse(manager.onForegroundActivityStopped(activityB, false));
+        assertFalse(manager.onForegroundActivityStopped(activityB2, false));
         assertTrue(scheduler.hasPendingTask());
 
         clockMs.set(80_000L);
@@ -490,5 +496,130 @@ public class VaultSessionManagerTest {
         assertFalse(manager.isUnlocked());
         assertEquals(VaultSessionManager.LockReason.BACKGROUND_IMMEDIATE, reasonRef.get());
         assertArrayEquals(new char[heldBuf.length], heldBuf);
+    }
+
+    @Test
+    public void configurationChangeWithRecreatedActivityTokenTriggersGracePeriodAutoLock() throws Exception {
+        File dir = tempFolder.newFolder("config-change-grace");
+        VaultStore store = newFastStore(dir);
+        FakeScheduler scheduler = new FakeScheduler();
+        AtomicLong clockMs = new AtomicLong(5_000L);
+        VaultSessionManager manager = VaultSessionManager.createForTesting(store, scheduler, clockMs::get);
+        manager.setGracePeriodMs(VaultSessionManager.GRACE_15_SECONDS_MS);
+
+        char[] pw = "RotateGrace!2026".toCharArray();
+        VaultSession session = manager.createAndUnlock(VaultDocument.createEmpty(), pw);
+        VaultKeyDerivation.wipe(pw);
+
+        AtomicReference<VaultSessionManager.LockReason> reasonRef = new AtomicReference<>();
+        manager.addListener(new VaultSessionManager.SessionListener() {
+            @Override
+            public void onDocumentUpdated(VaultDocument document) {
+                // no-op
+            }
+
+            @Override
+            public void onVaultLocked(VaultSessionManager.LockReason reason) {
+                reasonRef.set(reason);
+            }
+        });
+
+        Object activityB = new Object();
+        assertFalse(manager.onForegroundActivityStarted(activityB));
+
+        // Rotate / dark-mode toggle: activityB stops with changingConfigurations=true,
+        // Android creates a distinct activityB2 instance.
+        assertFalse(manager.onForegroundActivityStopped(activityB, true));
+        assertTrue("Vault must remain unlocked across configuration change", manager.isUnlocked());
+        assertFalse("Grace timer must not arm during configuration change", scheduler.hasPendingTask());
+
+        Object activityB2 = new Object();
+        assertFalse(manager.onForegroundActivityStarted(activityB2));
+
+        // User backgrounds the app: activityB2 stops with changingConfigurations=false.
+        // Stale activityB token must NOT block background detection.
+        clockMs.set(10_000L);
+        assertFalse(manager.onForegroundActivityStopped(activityB2, false));
+        assertTrue("Background timeout task must be scheduled after rotated activity stops",
+                scheduler.hasPendingTask());
+        assertEquals(VaultSessionManager.GRACE_15_SECONDS_MS, scheduler.getLastDelayMs());
+
+        clockMs.set(25_000L);
+        scheduler.fire();
+        assertFalse("Vault must lock after grace period expires", manager.isUnlocked());
+        assertTrue(session.isLocked());
+        assertEquals(VaultSessionManager.LockReason.BACKGROUND_TIMEOUT, reasonRef.get());
+    }
+
+    @Test
+    public void configurationChangeWithRecreatedActivityTokenTriggersImmediateLock() throws Exception {
+        File dir = tempFolder.newFolder("config-change-immediate");
+        VaultStore store = newFastStore(dir);
+        FakeScheduler scheduler = new FakeScheduler();
+        AtomicLong clockMs = new AtomicLong(1_000L);
+        VaultSessionManager manager = VaultSessionManager.createForTesting(store, scheduler, clockMs::get);
+        manager.setGracePeriodMs(VaultSessionManager.GRACE_IMMEDIATE_MS);
+
+        char[] pw = "RotateImmediate!2026".toCharArray();
+        VaultSession session = manager.createAndUnlock(VaultDocument.createEmpty(), pw);
+        VaultKeyDerivation.wipe(pw);
+        char[] heldBuf = session.internalPasswordBufferForTest();
+
+        AtomicReference<VaultSessionManager.LockReason> reasonRef = new AtomicReference<>();
+        manager.addListener(new VaultSessionManager.SessionListener() {
+            @Override
+            public void onDocumentUpdated(VaultDocument document) {
+                // no-op
+            }
+
+            @Override
+            public void onVaultLocked(VaultSessionManager.LockReason reason) {
+                reasonRef.set(reason);
+            }
+        });
+
+        Object activityB = new Object();
+        assertFalse(manager.onForegroundActivityStarted(activityB));
+
+        // Configuration change: stays unlocked and does not lock immediately.
+        assertFalse(manager.onForegroundActivityStopped(activityB, true));
+        assertTrue("Vault must remain unlocked during configuration change", manager.isUnlocked());
+        assertNull(reasonRef.get());
+
+        // Recreated activity starts and later stops when user presses Home.
+        Object activityB2 = new Object();
+        assertFalse(manager.onForegroundActivityStarted(activityB2));
+        assertTrue("Immediate lock must trigger when recreated activity backgrounds",
+                manager.onForegroundActivityStopped(activityB2, false));
+        assertFalse(manager.isUnlocked());
+        assertEquals(VaultSessionManager.LockReason.BACKGROUND_IMMEDIATE, reasonRef.get());
+        assertArrayEquals(new char[heldBuf.length], heldBuf);
+    }
+
+    @Test
+    public void onForegroundActivityDestroyedRemovesStaleTokenWithoutTriggeringBackgroundLock() throws Exception {
+        File dir = tempFolder.newFolder("destroy-fallback");
+        VaultStore store = newFastStore(dir);
+        FakeScheduler scheduler = new FakeScheduler();
+        AtomicLong clockMs = new AtomicLong(1_000L);
+        VaultSessionManager manager = VaultSessionManager.createForTesting(store, scheduler, clockMs::get);
+        manager.setGracePeriodMs(VaultSessionManager.GRACE_IMMEDIATE_MS);
+
+        char[] pw = "DestroyFallback!2026".toCharArray();
+        manager.createAndUnlock(VaultDocument.createEmpty(), pw);
+        VaultKeyDerivation.wipe(pw);
+
+        Object staleActivity = new Object();
+        Object activeActivity = new Object();
+        manager.onForegroundActivityStarted(staleActivity);
+        manager.onForegroundActivityDestroyed(staleActivity);
+
+        assertTrue("Destroying an activity token must not trigger background lock", manager.isUnlocked());
+        assertFalse(scheduler.hasPendingTask());
+
+        manager.onForegroundActivityStarted(activeActivity);
+        assertTrue("Stopping the remaining active activity must now trigger immediate background lock",
+                manager.onForegroundActivityStopped(activeActivity, false));
+        assertFalse(manager.isUnlocked());
     }
 }

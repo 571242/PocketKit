@@ -5,6 +5,7 @@ import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipDescription;
 import android.content.ClipboardManager;
+import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.res.Configuration;
 import android.graphics.Color;
@@ -19,7 +20,6 @@ import android.text.Editable;
 import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
-import android.view.Window;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.EditText;
@@ -32,6 +32,7 @@ import cn.xianhua.pocketkit.ToolUi;
 import cn.xianhua.pocketkit.TotpQrScannerActivity;
 import cn.xianhua.pocketkit.WindowInsetsHelper;
 import cn.xianhua.pocketkit.media.Cancel;
+import cn.xianhua.pocketkit.vault.SecureDialogTracker;
 import cn.xianhua.pocketkit.vault.TotpConfig;
 import cn.xianhua.pocketkit.vault.TotpQrDecoder;
 import cn.xianhua.pocketkit.vault.VaultAuthenticatorItem;
@@ -90,6 +91,7 @@ public final class TotpActivity extends Activity {
 
     private final List<TotpSessionState.SessionAuthenticatorItem> renderedItems = new ArrayList<>();
     private final ExecutorService workers = Executors.newSingleThreadExecutor();
+    private final SecureDialogTracker dialogTracker = new SecureDialogTracker();
     private Handler mainHandler;
     private VaultSessionManager sessionManager;
 
@@ -204,15 +206,12 @@ public final class TotpActivity extends Activity {
             sessionManager.addListener(vaultListener);
         }
         super.onStart();
-        if (sessionManager.onForegroundActivityStarted(this)) {
-            wipeRenderedAccounts();
-            clearSensitiveViewsAndLockUi("后台超时，已自动锁定并清空内存密钥");
-        } else if (sessionManager.isUnlocked()) {
+        if (sessionManager != null && sessionManager.isUnlocked()) {
             syncAccountsFromSharedSession();
             showUnlockedUi();
         } else {
             wipeRenderedAccounts();
-            showLockedUi(lockStatusText != null ? lockStatusText.getText().toString() : "");
+            clearSensitiveViewsAndLockUi(lockStatusText != null ? lockStatusText.getText().toString() : "");
         }
     }
 
@@ -226,17 +225,18 @@ public final class TotpActivity extends Activity {
 
     @Override
     protected void onStop() {
+        boolean wasUnlocked = sessionManager != null && sessionManager.isUnlocked();
         super.onStop();
         stopTicker();
         if (sessionManager != null) {
-            sessionManager.removeListener(vaultListener);
-            boolean lockedImmediately = sessionManager.onForegroundActivityStopped(
-                    this, isChangingConfigurations());
-            if (lockedImmediately) {
+            if (!sessionManager.isUnlocked()) {
                 wipeRenderedAccounts();
-                clearSensitiveViewsAndLockUi("切入后台，已立即锁定并清空密钥");
-                return;
+                clearSensitiveViewsAndLockUi(
+                        wasUnlocked
+                                ? "切入后台，已立即锁定并清空密钥"
+                                : (lockStatusText != null ? lockStatusText.getText().toString() : ""));
             }
+            sessionManager.removeListener(vaultListener);
         }
         wipeRenderedAccounts();
     }
@@ -244,6 +244,7 @@ public final class TotpActivity extends Activity {
     @Override
     protected void onDestroy() {
         sessionGeneration++;
+        dialogTracker.dismissAll();
         if (mainHandler != null) {
             mainHandler.removeCallbacks(totpTickRunnable);
         }
@@ -597,6 +598,7 @@ public final class TotpActivity extends Activity {
     }
 
     private void clearSensitiveViewsAndLockUi(String message) {
+        dialogTracker.dismissAll();
         if (accountListContainer != null) {
             accountListContainer.removeAllViews();
         }
@@ -769,14 +771,15 @@ public final class TotpActivity extends Activity {
     }
 
     /**
-     * Applies {@link WindowManager.LayoutParams#FLAG_SECURE} to an {@link AlertDialog} before showing it.
+     * Applies {@link WindowManager.LayoutParams#FLAG_SECURE} and tracks an {@link AlertDialog}
+     * via {@link SecureDialogTracker}.
      */
     private void showSecureDialog(AlertDialog dialog) {
-        Window window = dialog.getWindow();
-        if (window != null) {
-            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE);
-        }
-        dialog.show();
+        dialogTracker.show(dialog);
+    }
+
+    private void showSecureDialog(AlertDialog dialog, DialogInterface.OnDismissListener onDismiss) {
+        dialogTracker.show(dialog, onDismiss);
     }
 
     private void showAddAccountDialog() {
@@ -998,11 +1001,10 @@ public final class TotpActivity extends Activity {
                 secretInput.setError(ex.getMessage());
             }
         }));
-        dialog.setOnDismissListener(d -> {
+        showSecureDialog(dialog, d -> {
             uriInput.getText().clear();
             secretInput.getText().clear();
         });
-        showSecureDialog(dialog);
     }
 
     private void persistAddedTotp(String issuer, String accountName, TotpConfig config) {

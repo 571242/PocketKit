@@ -21,7 +21,6 @@ import android.text.InputType;
 import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.View;
-import android.view.Window;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.CheckBox;
@@ -56,6 +55,7 @@ import cn.xianhua.pocketkit.vault.CredentialFieldSuggester;
 import cn.xianhua.pocketkit.vault.GitHubVaultSyncTransport;
 import cn.xianhua.pocketkit.vault.PasswordGenerator;
 import cn.xianhua.pocketkit.vault.Pkv1Header;
+import cn.xianhua.pocketkit.vault.SecureDialogTracker;
 import cn.xianhua.pocketkit.vault.SecureNoteLineEditor;
 import cn.xianhua.pocketkit.vault.SensitiveClipboardHelper;
 import cn.xianhua.pocketkit.vault.VaultBiometricKeyStore;
@@ -119,6 +119,7 @@ public final class VaultActivity extends Activity {
     };
 
     private final ExecutorService workers = Executors.newSingleThreadExecutor();
+    private final SecureDialogTracker dialogTracker = new SecureDialogTracker();
     private VaultSessionManager sessionManager;
     private VaultStore vaultStore;
     private VaultBiometricKeyStore biometricKeyStore;
@@ -260,18 +261,16 @@ public final class VaultActivity extends Activity {
 
     @Override
     protected void onStart() {
-        super.onStart();
         sessionManager.addListener(sessionListener);
-        sessionManager.onForegroundActivityStarted(this);
+        super.onStart();
         syncUiWithSession();
     }
 
     @Override
     protected void onStop() {
         cancelActiveBiometric();
-        sessionManager.removeListener(sessionListener);
-        sessionManager.onForegroundActivityStopped(this, isChangingConfigurations());
         super.onStop();
+        sessionManager.removeListener(sessionListener);
     }
 
     @Override
@@ -282,6 +281,7 @@ public final class VaultActivity extends Activity {
     @Override
     protected void onDestroy() {
         cancelActiveBiometric();
+        dialogTracker.dismissAll();
         sessionManager.removeListener(sessionListener);
         pendingStagedDocument = null;
         currentDocument = null;
@@ -726,6 +726,7 @@ public final class VaultActivity extends Activity {
 
     private void handleLockedUi(String message) {
         cancelActiveBiometric();
+        dialogTracker.dismissAll();
         pendingStagedDocument = null;
         currentDocument = null;
         searchQuery = "";
@@ -2787,15 +2788,7 @@ public final class VaultActivity extends Activity {
     }
 
     private void showSecureDialog(AlertDialog dialog) {
-        Window preWindow = dialog.getWindow();
-        if (preWindow != null) {
-            preWindow.addFlags(WindowManager.LayoutParams.FLAG_SECURE);
-        }
-        dialog.show();
-        Window postWindow = dialog.getWindow();
-        if (postWindow != null) {
-            postWindow.addFlags(WindowManager.LayoutParams.FLAG_SECURE);
-        }
+        dialogTracker.show(dialog);
     }
 
     private int dp(float n) {
