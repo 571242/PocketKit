@@ -123,6 +123,41 @@ public final class VaultSession implements AutoCloseable {
         return Arrays.copyOf(masterKeyCopy, masterKeyCopy.length);
     }
 
+    /**
+     * Returns a freshly copied master password buffer for password-gated sync or rollback
+     * operations. The caller is responsible for wiping the returned array immediately after use.
+     */
+    public synchronized char[] copyMasterPassword() throws VaultException {
+        ensureMasterPasswordAvailable();
+        return Arrays.copyOf(masterPasswordCopy, masterPasswordCopy.length);
+    }
+
+    /**
+     * Reloads the authoritative {@link VaultDocument} and derived 32-byte master key from
+     * {@link VaultStore} after an external coordinator operation (such as pull, conflict merge,
+     * or rollback) updates the encrypted vault file on disk, then broadcasts the updated document
+     * to all registered listeners.
+     */
+    public VaultDocument reloadFromStore() throws VaultException {
+        VaultDocument refreshedDoc;
+        List<DocumentListener> listenersToNotify;
+        synchronized (this) {
+            ensureMasterPasswordAvailable();
+            VaultStore.UnlockedVault unlocked = store.unlockWithKey(masterPasswordCopy);
+            try {
+                VaultKeyDerivation.wipe(masterKeyCopy);
+                this.masterKeyCopy = Arrays.copyOf(unlocked.masterKey, unlocked.masterKey.length);
+                this.currentDocument = unlocked.document;
+                refreshedDoc = unlocked.document;
+                listenersToNotify = new ArrayList<>(documentListeners);
+            } finally {
+                unlocked.wipeKey();
+            }
+        }
+        notifyDocumentListeners(listenersToNotify, refreshedDoc);
+        return refreshedDoc;
+    }
+
     public synchronized VaultDocument getDocument() throws VaultException {
         ensureUnlocked();
         return currentDocument;

@@ -109,6 +109,7 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
     private volatile Cancel activeCancel = new Cancel();
     private volatile AudioRecord audioRecord;
     private volatile PcmTrackStore processedStore;
+    private volatile boolean processedStoreTrimmed;
     private TtsHelper ttsHelper;
     private AvPreviewController previewController;
 
@@ -559,16 +560,17 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
         } catch (RejectedExecutionException ignored) { }
     }
 
-    private synchronized void setProcessedStore(PcmTrackStore next) {
+    private synchronized void setProcessedStore(PcmTrackStore next, boolean trimmed) {
         PcmTrackStore old = processedStore;
         processedStore = next;
+        processedStoreTrimmed = next != null && trimmed;
         if (old != null && old != next) {
             old.close();
         }
     }
 
     private void clearProcessedStore() {
-        setProcessedStore(null);
+        setProcessedStore(null, false);
     }
 
     private PcmFrameSource currentActiveAudioSource() {
@@ -591,7 +593,27 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
         UiLifecycle.startActivityForResultSafe(this, intent, REQ_PICK_MEDIA, null, this::fail);
     }
 
+    private void releaseSourceUriPermissionIfReplaced(String previousUriString, String nextUriString) {
+        if (previousUriString == null) return;
+        String prev = previousUriString.trim();
+        if (prev.isEmpty()) return;
+        String next = nextUriString == null ? "" : nextUriString.trim();
+        if (prev.equals(next)) return;
+        Uri previous = Uri.parse(prev);
+        if (!"content".equals(previous.getScheme())) return;
+        try {
+            getContentResolver().releasePersistableUriPermission(previous,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        } catch (SecurityException | IllegalArgumentException ignored) {
+            // Prior grant may already be transient, revoked, or released.
+        }
+    }
+
     private void loadMediaIntoWorkbench(Uri uri, String displayName, boolean isVideo, boolean restoringDraft) {
+        loadMediaIntoWorkbench(uri, displayName, isVideo, restoringDraft, null);
+    }
+
+    private void loadMediaIntoWorkbench(Uri uri, String displayName, boolean isVideo, boolean restoringDraft, String grantWarning) {
         activeSourceUri = uri;
         activeSourceIsVideo = isVideo;
         lastSavedMediaStoreUri = null;
@@ -601,7 +623,9 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
         draft.sourceDisplayName = name;
         draft.mediaType = isVideo ? "video" : "audio";
         if (!"file".equals(uri.getScheme())) {
-            draft.sourceUri = uri.toString();
+            String nextUri = uri.toString();
+            releaseSourceUriPermissionIfReplaced(draft.sourceUri, nextUri);
+            draft.sourceUri = nextUri;
         }
 
         if (isVideo) {
@@ -657,7 +681,11 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
                         timelineView.setThumbnails(thumbs);
                         updateAbToggleLabel();
                         scheduleDraftSave();
-                        show("已加载：" + name + (finalDur > 0L ? "（时长 " + VideoTool.formatDuration(finalDur) + "）" : ""));
+                        String loadedMsg = "已加载：" + name + (finalDur > 0L ? "（时长 " + VideoTool.formatDuration(finalDur) + "）" : "");
+                        if (grantWarning != null && !grantWarning.isEmpty()) {
+                            loadedMsg = loadedMsg + "\n" + grantWarning;
+                        }
+                        show(loadedMsg);
                     });
                 } finally {
                     if (!kept && decoded != null) decoded.close();
@@ -693,7 +721,9 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
     private void runAudioTrim() {
         long start = timelineView.getTrimStartMs();
         long end = timelineView.getTrimEndMs();
-        PcmFrameSource activeSource = currentActiveAudioSource();
+        PcmFrameSource activeSource = (processedStoreTrimmed && !workbenchEngine.isEmpty())
+                ? workbenchEngine.asFrameSource()
+                : currentActiveAudioSource();
         if (activeSource != null && activeSource.totalFrames() > 0L) {
             runJob("裁剪音频", cancel -> {
                 PcmFrameSource sliced = AvMediaEngine.sliceFrameSource(activeSource, start, end);
@@ -704,15 +734,15 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
                     File outFile = MediaIo.scratch(this, ".wav");
                     AvMediaEngine.writePcmToWav(outFile, outStore, cancel::isCancelled);
                     setPreparedExport(outFile, "PocketKit-audio-trim.wav", "audio/wav", false);
-                    float[] peaks = outStore.waveformPeaks().sampleForWidth(96);
-                    setProcessedStore(outStore);
+                    setProcessedStore(outStore, true);
                     kept = true;
                     PcmFrameSource orig = workbenchEngine.isEmpty() ? outStore : workbenchEngine.asFrameSource();
                     UiLifecycle.runIfAlive(AvWorkbenchActivity.this, () -> {
-                        previewController.loadAudio(orig, outStore);
+                        previewController.loadAudio(orig, outStore, true);
                         previewController.setUseProcessed(true);
-                        timelineView.setWaveform(peaks);
+                        draft.abProcessed = true;
                         updateAbToggleLabel();
+                        scheduleDraftSave();
                         show("音频裁剪完成（" + VideoTool.formatDuration(start) + " – " + VideoTool.formatDuration(end)
                                 + "，大小 " + SizeFmt.bytes(outFile.length()) + "）。可点击下方「保存到媒体库」导出。");
                     });
@@ -739,12 +769,14 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
             show("请先导入音频、或先录音/配音。");
             return;
         }
+        final boolean normalizingProcessed = processedStore != null && previewController.isUseProcessed();
+        final boolean nextTrimmed = normalizingProcessed && processedStoreTrimmed;
         runJob("响度归一化", cancel -> {
             VoiceProcessor.Params neutral = new VoiceProcessor.Params(VoiceProcessor.Preset.ORIGINAL, 0f, 1.0f);
             DspNodes.MasterSettings normMaster = new DspNodes.MasterSettings(
                     0f, 0f, 0f, DspNodes.FadeCurve.EQUAL_POWER, true);
             PcmTrackStore outStore;
-            if (processedStore != null && previewController.isUseProcessed()) {
+            if (normalizingProcessed) {
                 outStore = PcmTrackStore.create(getCacheDir(), activeSource.sampleRate(), activeSource.channels());
                 try {
                     voiceProcessor.processStream(activeSource, outStore, neutral, normMaster, null, cancel::isCancelled);
@@ -761,13 +793,19 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
                 File outFile = MediaIo.scratch(this, ".wav");
                 AvMediaEngine.writePcmToWav(outFile, outStore, cancel::isCancelled);
                 setPreparedExport(outFile, "PocketKit-normalized.wav", "audio/wav", false);
-                float[] peaks = outStore.waveformPeaks().sampleForWidth(96);
-                setProcessedStore(outStore);
+                float[] peaks = nextTrimmed ? null : outStore.waveformPeaks().sampleForWidth(96);
+                setProcessedStore(outStore, nextTrimmed);
                 kept = true;
+                PcmFrameSource origSource = workbenchEngine.isEmpty() ? outStore : workbenchEngine.asFrameSource();
                 UiLifecycle.runIfAlive(AvWorkbenchActivity.this, () -> {
-                    previewController.setProcessedAudio(outStore);
-                    timelineView.setWaveform(peaks);
+                    previewController.loadAudio(origSource, outStore, nextTrimmed);
+                    previewController.setUseProcessed(true);
+                    draft.abProcessed = true;
+                    if (!nextTrimmed && peaks != null) {
+                        timelineView.setWaveform(peaks);
+                    }
                     updateAbToggleLabel();
+                    scheduleDraftSave();
                     show("响度已归一化至 -1 dBFS（" + SizeFmt.bytes(outFile.length()) + "）。可用 A/B 按钮对比原声并导出。");
                 });
             } finally {
@@ -924,6 +962,7 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
                                     activeSourceIsVideo = false;
                                     videoFrame.setVisibility(View.GONE);
                                     sourceBadge.setText("配音素材：TTS（" + VideoTool.formatDuration(durMs) + "）");
+                                    releaseSourceUriPermissionIfReplaced(draft.sourceUri, "");
                                     draft.sourceScratchPath = audioFile.getAbsolutePath();
                                     draft.sourceUri = "";
                                     draft.sourceDisplayName = "TTS 配音";
@@ -1087,6 +1126,7 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
                     activeSourceIsVideo = false;
                     videoFrame.setVisibility(View.GONE);
                     sourceBadge.setText("麦克风录音（" + VideoTool.formatDuration(durMs) + "）");
+                    releaseSourceUriPermissionIfReplaced(draft.sourceUri, "");
                     draft.sourceScratchPath = scratchWav.getAbsolutePath();
                     draft.sourceUri = "";
                     draft.sourceDisplayName = "麦克风录音";
@@ -1160,17 +1200,20 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
                 File outFile = MediaIo.scratch(this, ".wav");
                 AvMediaEngine.writePcmToWav(outFile, outStore, cancel::isCancelled);
                 setPreparedExport(outFile, "PocketKit-voice.wav", "audio/wav", false);
-                float[] peaks = outStore.waveformPeaks().sampleForWidth(96);
+                float[] peaks = fullSpan ? outStore.waveformPeaks().sampleForWidth(96) : null;
                 double sec = outStore.durationSeconds();
                 int outRate = outStore.sampleRate();
-                setProcessedStore(outStore);
+                boolean trimmed = !fullSpan;
+                setProcessedStore(outStore, trimmed);
                 kept = true;
                 PcmFrameSource origSource = workbenchEngine.asFrameSource();
                 UiLifecycle.runIfAlive(AvWorkbenchActivity.this, () -> {
-                    previewController.loadAudio(origSource, outStore);
+                    previewController.loadAudio(origSource, outStore, trimmed);
                     previewController.setUseProcessed(true);
                     draft.abProcessed = true;
-                    timelineView.setWaveform(peaks);
+                    if (fullSpan && peaks != null) {
+                        timelineView.setWaveform(peaks);
+                    }
                     updateAbToggleLabel();
                     scheduleDraftSave();
                     show(String.format(Locale.ROOT, "变声完成：%.1f 秒，%d Hz。可点击「对比:效果B」与原声 A 实时切换试听。",
@@ -1508,13 +1551,28 @@ public final class AvWorkbenchActivity extends BaseToolActivity {
         if (resultCode != RESULT_OK || data == null) return;
         if (requestCode == REQ_PICK_MEDIA && data.getData() != null) {
             Uri uri = data.getData();
+            String nextUri = uri.toString();
+            releaseSourceUriPermissionIfReplaced(draft.sourceUri, nextUri);
+            if (!nextUri.equals(draft.sourceUri)) {
+                draft.sourceUri = "";
+            }
+            String grantHint = null;
             try {
                 getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            } catch (SecurityException ex) {
+                int persistedCount = 0;
+                try {
+                    persistedCount = getContentResolver().getPersistedUriPermissions().size();
+                } catch (RuntimeException ignoredCount) {
+                    // Fall back to default message if persisted grants cannot be queried.
+                }
+                grantHint = SafQuotaHint.securityExceptionMessage(persistedCount, Build.VERSION.SDK_INT);
+                show(grantHint);
             } catch (RuntimeException ignored) { }
             String mime = getContentResolver().getType(uri);
             boolean isVideo = (mime != null && mime.startsWith("video/")) || AvMediaEngine.hasVideoTrack(this, uri);
             draft.sourceScratchPath = "";
-            loadMediaIntoWorkbench(uri, MediaIo.displayName(this, uri), isVideo, false);
+            loadMediaIntoWorkbench(uri, MediaIo.displayName(this, uri), isVideo, false, grantHint);
         } else if (requestCode == REQ_PICK_REPLACE_AUDIO && data.getData() != null) {
             runReplaceVideoAudioWithUri(data.getData());
         } else if (requestCode == REQ_PICK_BATCH) {
